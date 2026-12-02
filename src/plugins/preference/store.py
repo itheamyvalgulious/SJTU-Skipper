@@ -277,13 +277,6 @@ class PreferenceStore:
         with self._lock:
             return list(self._pending)
 
-    def snapshot(self) -> dict[str, Any]:
-        with self._lock:
-            return {
-                "items": [item.to_dict() for item in self._items],
-                "pending": [proposal.to_dict() for proposal in self._pending],
-            }
-
     # ------------------------------------------------------------------
     # Profile mutations
     # ------------------------------------------------------------------

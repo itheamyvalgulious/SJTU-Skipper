@@ -625,7 +625,8 @@ class ReaderPlugin(Plugin):
             text = path.read_text("utf-8")
         except OSError:
             return [{"type": BlockType.TEXT, "text": "文稿读取失败。"}]
-        html = render_toc(text)
+        source, _, _ = _document_source(text)
+        html = render_toc(source, document_id=doc["path"])
         if not html:
             return [{"type": BlockType.TEXT, "text": "这份文稿没有足够的标题。"}]
         return [{"type": BlockType.HTML, "html": html}]
@@ -689,21 +690,25 @@ class ReaderPlugin(Plugin):
         ]
 
 
-def _document_blocks(text: str, path: str) -> list[dict[str, Any]]:
-    """Parse the whole note before separating its Q&A components."""
+def _document_source(text: str) -> tuple[str, list[tuple[BlockType, object]], str]:
+    segments = qa.segments(text)
+    if all(kind != BlockType.QA for kind, _ in segments):
+        return text, segments, ""
+    prefix = f"<!--reader-qa-{sha256(text.encode()).hexdigest()}-"
+    # Keep footnote definitions in the same parse as references across Q&A blocks.
+    source = "\n\n".join(
+        str(payload) if kind == BlockType.MARKDOWN else f"{prefix}{index}-->"
+        for index, (kind, payload) in enumerate(segments)
+    )
+    return source, segments, prefix
 
+
+def _document_blocks(text: str, path: str) -> list[dict[str, Any]]:
     if not text.strip():
         return [{"type": BlockType.TEXT, "text": "（暂无内容）"}]
 
-    segments = qa.segments(text)
-    prefix = f"<!--reader-qa-{sha256(text.encode()).hexdigest()}-"
-    source = []
-    for index, (kind, payload) in enumerate(segments):
-        source.append(
-            str(payload) if kind == BlockType.MARKDOWN else f"{prefix}{index}-->"
-        )
-    # Footnote definitions must remain visible to references across Q&A boundaries.
-    remaining_html = render_markdown("\n\n".join(source), document_id=path)
+    source, segments, prefix = _document_source(text)
+    remaining_html = render_markdown(source, document_id=path)
     blocks: list[dict[str, Any]] = []
     markdown_text = ""
     for index, (kind, payload) in enumerate(segments):
@@ -731,7 +736,9 @@ def _document_blocks(text: str, path: str) -> list[dict[str, Any]]:
                 "answer": block.answer,
                 "answer_html": (
                     render_markdown(
-                        block.answer, document_id=f"{path}:{block.id}:answer"
+                        block.answer,
+                        document_id=f"{path}:{block.id}:answer",
+                        heading_prefix=f"qa:{block.id}:",
                     )
                     if block.answer
                     else ""

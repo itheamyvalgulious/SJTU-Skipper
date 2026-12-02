@@ -351,6 +351,7 @@
         if (version !== state.navigationVersion) return;
         if (JSON.stringify(navigationFromUrl()) !== JSON.stringify(navigation)) return;
         if (navigationVersion === null && state.navigationPending) return;
+        syncNavigation(ui.navigation, HISTORY_MODE.REPLACE);
         const previousPage = state.ui?.active_page;
         state.ui = ui;
         state.lastLoad = Date.now();
@@ -2148,6 +2149,11 @@
     if (focused && !agentDraft(focused).composing) restoreAgentEditor(focused, true);
   }
 
+  function updateConversationComposer(node, block) {
+    node.querySelector(".conv-status").textContent = block.composer_status;
+    node.querySelector(".conv-send").disabled = block.composer_disabled;
+  }
+
   function updateBlocks(parent, blocks) {
     if (parent.querySelector("[data-ask-editor]")) {
       parent._deferred = true;
@@ -2181,7 +2187,9 @@
         else if (block.type === BLOCK_TYPE.TABLE) renderTable(block, node.firstElementChild);
         else if (block.type === BLOCK_TYPE.SCHEMA_FORM)
           renderSchemaForm(block, node.firstElementChild);
-        else if (node._blockSignature !== signature) {
+        else if (block.composer_status !== undefined) {
+          updateConversationComposer(node, block);
+        } else if (node._blockSignature !== signature) {
           const focused = document.activeElement;
           if (
             !(node.contains(focused) && ["INPUT", "TEXTAREA", "SELECT"].includes(focused.tagName))
@@ -2204,7 +2212,10 @@
       if (node.firstElementChild?._deferred) deferred = true;
       wanted.add(node);
       const current = parent.children[index];
-      if (current !== node) {
+      // The composer is last. Remove stale controls without moving its editor.
+      const retainComposer =
+        block.composer_status !== undefined && node === parent.lastElementChild;
+      if (current !== node && !retainComposer) {
         if (composingWithin(node) || (current && composingWithin(current))) deferred = true;
         else moveActivityNode(parent, node, current || null);
       }
@@ -3054,8 +3065,11 @@
           renderQueue(block.items),
         ],
       );
-    if (type === BLOCK_TYPE.HTML)
-      return openLinksInNewTab(el("div", { class: "block", html: block.html || "" }));
+    if (type === BLOCK_TYPE.HTML) {
+      const node = openLinksInNewTab(el("div", { class: "block", html: block.html || "" }));
+      if (block.composer_status !== undefined) updateConversationComposer(node, block);
+      return node;
+    }
     if (type === BLOCK_TYPE.MARKDOWN) {
       return openLinksInNewTab(
         el("div", {
@@ -4052,10 +4066,8 @@
   function renderPageContent() {
     const container = $("#page-content");
     const active = state.ui.active_page || "";
-    container.classList.toggle(
-      "conversation-page",
-      active.startsWith("conversation:") || active.startsWith("teaching:"),
-    );
+    const conversationPage = active.startsWith("conversation:");
+    container.classList.toggle("conversation-page", conversationPage);
     const blocks = active ? state.ui.page_content?.[active] : null;
     const previousPage = container.dataset.pageId;
     const samePage = previousPage === active;
@@ -4079,6 +4091,7 @@
     if (
       samePage &&
       sameDocument &&
+      !conversationPage &&
       !activityPage &&
       container.contains(focused) &&
       ["INPUT", "TEXTAREA", "SELECT"].includes(focused?.tagName)
@@ -4349,21 +4362,31 @@
     const form = event.target.closest("form[data-action]");
     if (!form) return;
     event.preventDefault();
-    const result = await postAction(form.dataset.action, formValues(form));
-    if (form.classList.contains("conv-composer") && result?.ok) {
+    const composer = form.classList.contains("conv-composer");
+    const values = formValues(form);
+    if (!composer) {
+      await postAction(form.dataset.action, values);
+      return;
+    }
+    if (form._submitting || form.querySelector(".conv-send").disabled) return;
+    form._submitting = true;
+    try {
+      const result = await postAction(form.dataset.action, values, null, null, true);
       const textarea = form.querySelector("textarea");
-      if (textarea) {
+      if (result?.ok && textarea.value === values.message) {
         textarea.value = "";
         textarea.style.height = "";
         textarea.style.overflowY = "hidden";
       }
+    } finally {
+      form._submitting = false;
     }
   });
 
   document.addEventListener("keydown", (event) => {
     const textarea = event.target.closest?.(".conv-composer textarea");
     if (!textarea) return;
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
       textarea.closest("form")?.requestSubmit();
     }
@@ -4376,19 +4399,6 @@
     const height = Math.min(textarea.scrollHeight, 160);
     textarea.style.height = `${height}px`;
     textarea.style.overflowY = textarea.scrollHeight > 160 ? "auto" : "hidden";
-  });
-
-  document.addEventListener("click", (event) => {
-    const plus = event.target.closest?.(".conv-plus");
-    if (plus) {
-      event.preventDefault();
-      const wrap = plus.closest(".conv-plus-wrap");
-      wrap?.classList.toggle("open");
-      return;
-    }
-    if (!event.target.closest?.(".conv-plus-wrap")) {
-      for (const wrap of $$(".conv-plus-wrap.open")) wrap.classList.remove("open");
-    }
   });
 
   let refreshTimer = null;
@@ -4449,19 +4459,6 @@
   }
 
   document.addEventListener("click", (event) => {
-    const filler = event.target?.closest?.("[data-fill-text]");
-    if (filler) {
-      const text = filler.getAttribute("data-fill-text") || "";
-      const root = filler.closest(".block")?.parentElement || document;
-      const target = root.querySelector("form textarea, form input[type=text]");
-      if (target) {
-        target.value = text;
-        target.dispatchEvent(new Event("input", { bubbles: true }));
-        target.focus();
-        event.preventDefault();
-        return;
-      }
-    }
     const link = event.target?.closest?.('a[href^="#"]');
     if (!link) return;
     const href = link.getAttribute("href") || "";

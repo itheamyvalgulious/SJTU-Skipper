@@ -61,23 +61,9 @@ def _field(
     }
 
 
-class PreferenceService:
-    __slots__ = ("_plugin",)
-
-    def __init__(self, plugin: "PreferencePlugin") -> None:
-        self._plugin = plugin
-
-    def block(self, scopes=("both", "ask", "notes")) -> str:
-        return self._plugin.store.block(scopes)
-
-    def snapshot(self):
-        return self._plugin.store.snapshot()
-
-
 class PreferencePlugin(Plugin):
     id = "preference"
     requires = ("settings", "agent")
-    provides = ("preference",)
     action_namespace = "preference"
 
     def __init__(self) -> None:
@@ -109,7 +95,6 @@ class PreferencePlugin(Plugin):
                 ),
                 plugin_id=self.id,
             )
-        ctx.register_service("preference", PreferenceService(self))
         self.agent.register_prompt_provider(self.id, self._prompt_context)
         for action, handler in (
             ("preference.add", self._add),
@@ -513,4 +498,4 @@ class PreferencePlugin(Plugin):
         return blocks
 
 
-__all__ = ["PreferencePlugin", "PreferenceService"]
+__all__ = ["PreferencePlugin"]

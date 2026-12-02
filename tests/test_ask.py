@@ -81,6 +81,22 @@ def _open_note(runtime, tmp_path: Path) -> Path:
 def test_instant_ask_answers_and_persists_fold(tmp_path: Path) -> None:
     snapshots = []
 
+    def rendered_qa(qa_id):
+        page_id = "reader:notes:ask-session"
+        with navigation_scope(
+            Navigation(page=page_id, pages=[page_id], doc="knowledge")
+        ):
+            blocks = runtime.ui.state()["page_content"][page_id]
+        tabs = next(
+            block["tabs"] for block in blocks if block["type"] == BlockType.TABS
+        )
+        return next(
+            block
+            for tab in tabs
+            for block in tab["blocks"]
+            if block["type"] == BlockType.QA and block["id"] == qa_id
+        )
+
     def script(sdk, params):
         yield {
             "type": RuntimeFrameType.EVENT,
@@ -96,22 +112,7 @@ def test_instant_ask_answers_and_persists_fold(tmp_path: Path) -> None:
             },
         }
         assert runtime.bus.flush()
-        qa_id = events[0]["id"]
-        snapshots.append(runtime.services.require("ask").activity(str(note), qa_id))
-        page_id = "reader:notes:ask-session"
-        with navigation_scope(
-            Navigation(page=page_id, pages=[page_id], doc="knowledge")
-        ):
-            pages = runtime.ui.state()["page_content"]
-
-        def activities(blocks):
-            for block in blocks:
-                if block.get("type") == BlockType.QA:
-                    yield block.get("activity")
-                for tab in block.get("tabs", []):
-                    yield from activities(tab.get("blocks", []))
-
-        assert snapshots[-1] in list(activities(next(iter(pages.values()))))
+        snapshots.append(rendered_qa(events[0]["id"])["activity"])
         yield {
             "type": RuntimeFrameType.RESULT,
             "result": {"final_message": "Answer", "steps": 1},
@@ -165,11 +166,9 @@ def test_instant_ask_answers_and_persists_fold(tmp_path: Path) -> None:
         assert events[0]["activity"]["agents"][0]["blocks"] == []
         assert snapshots[0]["agents"][0]["model"] == "test-model"
         assert snapshots[0]["agents"][0]["role"] == ExecutionRole.QUESTION_ANSWER
-        assert _wait_until(
-            lambda: (
-                runtime.services.require("ask").activity(str(note), final["id"]) is None
-            )
-        )
+        completed = rendered_qa(final["id"])
+        assert completed["status"] == QaStatus.DONE
+        assert "activity" not in completed
     finally:
         runtime.stop()
 

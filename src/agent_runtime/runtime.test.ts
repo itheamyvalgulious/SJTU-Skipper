@@ -783,7 +783,7 @@ test("writer cannot complete before a passing review", async () => {
     ++writerCalls;
     if (writerCalls === 1) return sse(modelText("Premature completion"));
     if (writerCalls === 2) {
-      expect(userTexts(body).at(-1)).toContain("do not have a passing review");
+      expect(userTexts(body).at(-1)).toContain("The saved files do not have a passing review.");
       return sse(modelTool("review_notes", {}, "required-review"));
     }
     return sse(modelText("Reviewed completion"));
@@ -874,7 +874,7 @@ test.each([false, undefined])("writer cannot finish without approval (%s)", asyn
             events.push(data);
         },
       ),
-    ).rejects.toThrow("Review round limit reached without approval");
+    ).rejects.toThrow("The saved files did not pass review within the round limit.");
     expect(events.map((event) => event.finished)).toEqual([false, true]);
     if (correct === undefined) expect(events[1]).not.toHaveProperty("content");
     else expect(JSON.parse(String(events[1]?.content)).correct).toBe(false);

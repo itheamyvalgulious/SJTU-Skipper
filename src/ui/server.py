@@ -256,6 +256,13 @@ def create_app(runtime: Runtime) -> FastAPI:
                         raise KeyError(result.get("message", "Cannot open chunk notes"))
                 else:
                     service.open_notes(sid, doc or "knowledge")
+        if page.startswith("conversation:"):
+            service = runtime.services.get("conversation")
+            conversation = (
+                service.get(page.removeprefix("conversation:")) if service else None
+            )
+            if conversation is not None:
+                sid = str(conversation.context.get("session_id") or "")
         if page and not runtime.ui.has_page(page):
             raise KeyError("Page not found")
         return sid
@@ -269,19 +276,26 @@ def create_app(runtime: Runtime) -> FastAPI:
         )
         with navigation_scope(navigation):
             for page in navigation.pages.copy():
-                if page != request.page:
+                if page.startswith("conversation:") and not runtime.ui.has_page(page):
+                    navigation.pages.remove(page)
+                    if page == navigation.page:
+                        navigation.page = ""
+                elif page != navigation.page:
                     prepare_page(page)
-            sid = prepare_page(request.page, request.doc)
+            if request.page and not navigation.page:
+                navigation.page = navigation.pages[-1] if navigation.pages else ""
+            sid = prepare_page(navigation.page, request.doc)
             navigation.class_id = sid or request.class_id
             if navigation.class_id:
                 navigation.class_meta = runtime.services.require("input").resolve_class(
                     navigation.class_id
                 )
-            navigation.page = request.page
-            navigation.doc = request.doc if request.page.startswith("reader:") else ""
-            if request.page.startswith("reader:"):
+            navigation.doc = (
+                request.doc if navigation.page.startswith("reader:") else ""
+            )
+            if navigation.page.startswith("reader:"):
                 navigation.doc = runtime.services.require("reader").navigation(
-                    request.page
+                    navigation.page
                 )
             if navigation.page and navigation.page not in navigation.pages:
                 navigation.pages.append(navigation.page)
@@ -305,7 +319,9 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         navigation = request_navigation(navigation_request)
         with navigation_scope(navigation):
-            return JSONResponse(runtime.ui.state())
+            return JSONResponse(
+                {**runtime.ui.state(), "navigation": navigation.to_dict()}
+            )
 
     @app.post("/api/ui/navigate")
     def navigate(request: NavigationRequest) -> JSONResponse:

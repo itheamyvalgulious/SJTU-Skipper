@@ -42,26 +42,10 @@ SELECTION_ID = "ask.ask"
 MESSAGE_ACTION = "agent.message"
 
 
-class AskService:
-    __slots__ = ("_plugin",)
-
-    def __init__(self, plugin: "AskPlugin") -> None:
-        self._plugin = plugin
-
-    def ask(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Ask one question (same payload as the ``ask.ask`` UI action)."""
-
-        return self._plugin._on_ask(payload)  # noqa: SLF001 - the plugin owns it
-
-    def activity(self, path: str, qa_id: str) -> dict[str, Any] | None:
-        return self._plugin._activity(path, qa_id)
-
-
 class AskPlugin(Plugin):
     id = "ask"
     requires = ("settings", "agent", "reader")
     optional_requires = ("notes",)
-    provides = ("ask",)
     uses_actions = (MESSAGE_ACTION,)
 
     def setup(self, ctx: PluginContext) -> None:
@@ -79,7 +63,6 @@ class AskPlugin(Plugin):
         for spec in _SETTING_SPECS:
             self._settings.register(spec)
 
-        ctx.register_service("ask", AskService(self))
         ctx.ui.register_action(ACTION, self._on_ask, plugin_id=self.id)
         self._reader.register_activity_provider(self.id, self._activity)
 

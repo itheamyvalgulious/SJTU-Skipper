@@ -175,7 +175,7 @@ export class ReviewGate {
     operation.state = ReviewOperationState.COMPLETED_DELIVERED;
   }
   private start(message?: string): ReviewOperation {
-    if (this.exhausted()) throw new Error("Lecture review round limit reached");
+    if (this.exhausted()) throw new Error("The review reached its round limit.");
     const preparation = Promise.withResolvers<void>();
     const operation: ReviewOperation = {
       round: this.rounds + 1,
@@ -244,11 +244,11 @@ export class ReviewGate {
   tool(): ToolDefinition {
     return {
       name: WorkspaceTool.REVIEW_NOTES,
-      label: "Review notes",
+      label: "Review saved files",
       approval: "read",
       loadMode: "essential",
       description:
-        "Review the saved notes independently. Use message to describe fixes or dispute findings with evidence.",
+        "Review the saved files independently. Use message to describe fixes or dispute findings with evidence.",
       parameters: requestSchema,
       execute: async (_id, params, signal) => {
         const request = requestSchema.assert(params);

@@ -21,6 +21,7 @@ from core.agent_types import (
     ExecutionBlockStatus,
     GenerationErrorCode,
 )
+from core.class_material import collect_material, read_log, render
 from core.file_access import publication_lock
 from core.events import Event
 from core.navigation import current_navigation
@@ -30,7 +31,7 @@ from core.settings_spec import SettingsSpec, SettingType
 from core.workspace import FileWorkspace
 from core.note_document import parse_blocks, strip_blocks
 
-from .material import chunk_material, collect_material, digest, read_log, render
+from .material import chunk_material, digest
 from .types import (
     ChunkState,
     ContinuationStage,

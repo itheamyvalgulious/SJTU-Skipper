@@ -896,7 +896,6 @@ export class Runtime {
         const declaredReview = (params.meta as { review?: ReviewOptions } | undefined)?.review;
         const reviewOptions = declaredReview ? { ...declaredReview } : undefined;
         if (reviewOptions) {
-          if (!reviewOptions.targets.length) throw new Error("Review requires a target");
           for (const name of [...reviewOptions.targets, ...reviewOptions.sources]) {
             if (!workspace.files.has(path.resolve(cwd, name)))
               throw new Error(`Unknown review file: ${name}`);
@@ -952,7 +951,6 @@ export class Runtime {
                   await this.dispatch(IpcMethod.CANCEL, { session_id: child }, emit);
                   signal.throwIfAborted();
                 }
-                signal?.throwIfAborted();
                 const result = (await this.dispatch(
                   IpcMethod.RUN,
                   { session_id: child, instruction: prompt },
@@ -1320,9 +1318,9 @@ export class Runtime {
             continue;
           if (!reviewPassed) {
             if (conversation.review?.exhausted())
-              throw new Error("Review round limit reached without approval of the saved notes");
+              throw new Error("The saved files did not pass review within the round limit.");
             prompts = [
-              "The saved notes do not have a passing review. Call review_notes, address its findings, and obtain approval for the saved notes before completing.",
+              "The saved files do not have a passing review. Call review_notes. Address its findings. Obtain approval for the saved files before you finish.",
             ];
             continue;
           }

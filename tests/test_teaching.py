@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from config import load_config
+from core.agent_types import AgentEventType, IpcMethod
+from core.navigation import Navigation, navigation_scope
+from core.runtime import build_runtime
+from plugins.agent import AgentPlugin
+from plugins.conversation import ConversationPlugin
+from plugins.reader import ReaderPlugin
+from plugins.settings import SettingsPlugin
+from plugins.teaching import TeachingPlugin
+from test_agent import ScriptedRuntime, StubLLMPlugin
+
+
+class TeachingRuntime(ScriptedRuntime):
+    def __init__(self, script):
+        super().__init__(script)
+        self.steering = None
+
+    def call(self, method, **params):
+        if method == IpcMethod.MESSAGE and self.steering is not None:
+            return {"accepted": self.steering(params["session_id"], params["message"])}
+        return super().call(method, **params)
+
+
+@contextmanager
+def teaching(data, sdk):
+    runtime = build_runtime(
+        load_config(data_dir=data),
+        llm=sdk,
+        plugins=[
+            SettingsPlugin(),
+            StubLLMPlugin(),
+            AgentPlugin(),
+            ReaderPlugin(),
+            ConversationPlugin(),
+            TeachingPlugin(),
+        ],
+    )
+    runtime.start()
+    try:
+        yield runtime
+    finally:
+        runtime.stop()
+
+
+def source(data, sid, text):
+    root = data / "sessions" / sid
+    root.mkdir(parents=True)
+    (root / "transcript.jsonl").write_text(
+        json.dumps({"start": 0, "end": 4, "text": text}) + "\n", "utf-8"
+    )
+
+
+def start(runtime, sid):
+    with navigation_scope(Navigation(class_id=sid)):
+        result = runtime.ui.dispatch_action("teaching.start")
+    assert result.ok, result.message
+    return result.open_page.removeprefix("conversation:")
+
+
+def send(runtime, conversation_id, text):
+    return runtime.ui.dispatch_action(
+        "conversation.send", {"conversation_id": conversation_id, "message": text}
+    )
+
+
+def answer(text):
+    return {"type": "result", "result": {"final_message": text}}
+
+
+def ready():
+    return {"type": "event", "name": AgentEventType.RUN_READY, "data": {}}
+
+
+def action_and_wait(runtime, conversation_id, action):
+    updates = queue.Queue()
+    subscription = runtime.bus.on("ui.changed", updates.put)
+    try:
+        result = action()
+        assert result.ok, result.message
+        wait_for_idle(runtime, conversation_id, updates)
+    finally:
+        subscription.cancel()
+
+
+def wait_for_idle(runtime, conversation_id, updates):
+    service = runtime.services.require("conversation")
+    deadline = time.monotonic() + 5
+    while service.is_busy(conversation_id):
+        updates.get(timeout=max(0, deadline - time.monotonic()))
+
+
+def test_plan_is_published_only_after_review(tmp_path):
+    source(tmp_path, "lecture", "The independence criterion")
+    verdicts = iter((True, False))
+
+    def plan(sdk, params):
+        session = sdk.sessions[params["session_id"]]
+        (target,) = session["meta"]["review"]["targets"]
+        assert (
+            "The independence criterion"
+            in Path(session["files"]["source.md"]).read_text()
+        )
+        passed = next(verdicts)
+        yield {
+            "type": "event",
+            "name": AgentEventType.FILE,
+            "data": {
+                "file": target,
+                "previous": "",
+                "content": "# Approved plan\n" if passed else "# Rejected plan\n",
+            },
+        }
+        yield {"type": "result", "result": {"review_passed": passed}}
+
+    with teaching(tmp_path, TeachingRuntime(plan)) as runtime:
+        conversation_id = start(runtime, "lecture")
+        service = runtime.services.require("conversation")
+        conversation = service.get(conversation_id)
+        plan_path = conversation.directory / "plan.md"
+
+        def generate():
+            return runtime.ui.dispatch_action(
+                "teaching.plan", {"conversation_id": conversation_id}
+            )
+
+        action_and_wait(runtime, conversation_id, generate)
+        assert plan_path.read_text() == "# Approved plan\n"
+        action_and_wait(runtime, conversation_id, generate)
+        assert plan_path.read_text() == "# Approved plan\n"
+        assert "教案未通过审阅" in conversation.messages()[-1]["text"]
+        assert service.delete(conversation_id)
+        assert not plan_path.exists()
+
+
+def test_restore_message_history_and_delete(tmp_path):
+    source(tmp_path, "lecture", "Lecture-specific material")
+    with teaching(
+        tmp_path, TeachingRuntime(lambda _sdk, _params: iter([answer("Earlier reply")]))
+    ) as runtime:
+        conversation_id = start(runtime, "lecture")
+        action_and_wait(
+            runtime,
+            conversation_id,
+            lambda: send(runtime, conversation_id, "Earlier question"),
+        )
+
+    def resume(sdk, params):
+        session = sdk.sessions[params["session_id"]]
+        files = session["files"]
+        assert set(session["readonly"]) == set(files) == {"source.md", "history.jsonl"}
+        assert "Lecture-specific material" in Path(files["source.md"]).read_text()
+        history = [
+            json.loads(line)
+            for line in Path(files["history.jsonl"]).read_text().splitlines()
+        ]
+        assert history == [
+            {"role": "user", "text": "Earlier question"},
+            {"role": "assistant", "text": "Earlier reply"},
+        ]
+        assert params["instruction"] == "Follow-up"
+        yield answer("Continued reply")
+
+    sdk = TeachingRuntime(resume)
+    with teaching(tmp_path, sdk) as runtime:
+        action_and_wait(
+            runtime,
+            conversation_id,
+            lambda: send(runtime, conversation_id, "Follow-up"),
+        )
+        service = runtime.services.require("conversation")
+        conversation = service.get(conversation_id)
+        assert conversation.messages()[-1]["text"] == "Continued reply"
+        result = runtime.ui.dispatch_action(
+            "conversation.delete", {"id": conversation_id}
+        )
+        assert result.ok, result.message
+        assert not conversation.directory.exists()
+        assert not send(runtime, conversation_id, "New message").ok
+    with teaching(tmp_path, TeachingRuntime(resume)) as restored:
+        assert not restored.ui.has_page(f"conversation:{conversation_id}")
+
+
+def test_steering_before_and_during_reply(tmp_path):
+    source(tmp_path, "lecture", "Transcript")
+    started = threading.Event()
+    allow_ready = threading.Event()
+    queued_delivered = threading.Event()
+    interrupted = threading.Event()
+    sdk_active = threading.Event()
+    received = []
+
+    def steer(session_id, text):
+        if not sdk_active.is_set():
+            return False
+        received.append((session_id, text))
+        if text == "Queued before ready":
+            queued_delivered.set()
+        else:
+            interrupted.set()
+        return True
+
+    def respond(_sdk, _params):
+        started.set()
+        assert allow_ready.wait(5)
+        sdk_active.set()
+        yield ready()
+        assert interrupted.wait(5)
+        yield answer("Answer after interruption")
+
+    sdk = TeachingRuntime(respond)
+    sdk.steering = steer
+    with teaching(tmp_path, sdk) as runtime:
+        conversation_id = start(runtime, "lecture")
+        updates = queue.Queue()
+        runtime.bus.on("ui.changed", updates.put)
+        try:
+            assert send(runtime, conversation_id, "Initial question").ok
+            assert started.wait(5)
+            assert send(runtime, conversation_id, "Queued before ready").ok
+            allow_ready.set()
+            assert queued_delivered.wait(5)
+            assert send(runtime, conversation_id, "Change the question").ok
+            wait_for_idle(runtime, conversation_id, updates)
+        finally:
+            allow_ready.set()
+            interrupted.set()
+        assert received == [
+            (sdk.runs[0]["session_id"], text)
+            for text in ("Queued before ready", "Change the question")
+        ]
+        conversation = runtime.services.require("conversation").get(conversation_id)
+        assert [row["text"] for row in conversation.messages()] == [
+            "Initial question",
+            "Queued before ready",
+            "Change the question",
+            "Answer after interruption",
+        ]
+
+
+def test_question_interrupts_plan_without_publishing(tmp_path):
+    source(tmp_path, "lecture", "Transcript")
+    planning = threading.Event()
+
+    def respond(sdk, params):
+        session_id = params["session_id"]
+        if sdk.sessions[session_id]["role"] == "teaching_plan":
+            planning.set()
+            assert sdk.cancelled[session_id].wait(5)
+            yield {"type": "result", "result": {"error": "Cancelled"}}
+        else:
+            assert params["instruction"] == "Answer this first"
+            yield answer("Reply to question")
+
+    with teaching(tmp_path, TeachingRuntime(respond)) as runtime:
+        conversation_id = start(runtime, "lecture")
+        assert runtime.ui.dispatch_action(
+            "teaching.plan", {"conversation_id": conversation_id}
+        ).ok
+        assert planning.wait(5)
+        assert not runtime.ui.dispatch_action(
+            "conversation.delete", {"id": conversation_id}
+        ).ok
+        action_and_wait(
+            runtime,
+            conversation_id,
+            lambda: send(runtime, conversation_id, "Answer this first"),
+        )
+        conversation = runtime.services.require("conversation").get(conversation_id)
+        assert not (conversation.directory / "plan.md").exists()
+        assert conversation.messages()[-1]["text"] == "Reply to question"

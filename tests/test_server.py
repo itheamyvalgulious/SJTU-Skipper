@@ -149,7 +149,7 @@ def test_navigation_restores_dynamic_pages(navigation_client):
         assert response.status_code == 200
         assert response.json()["navigation"] == route
         state = state_for(test_client, route).json()
-        assert "navigation" not in state
+        assert state["navigation"] == route
         assert state["active_page"] == page
         assert state["open_pages"] == route["pages"]
     assert (
@@ -180,6 +180,37 @@ def test_notes_navigation_resolves_class(navigation_client, page):
     response = test_client.post("/api/ui/navigate", json=route)
     assert response.status_code == 200
     assert response.json()["navigation"] == {**route, "class": sid, "pages": [page]}
+
+
+def test_conversation_navigation_uses_its_class(navigation_client):
+    from types import SimpleNamespace
+
+    test_client, sid, _opened = navigation_client
+    runtime = test_client.app.state.runtime
+    runtime.services.register(
+        "conversation",
+        SimpleNamespace(get=lambda _: SimpleNamespace(context={"session_id": sid})),
+    )
+    page = "conversation:lesson"
+    runtime.ui.add_page(page, "Teaching")
+    route = {
+        "page": page,
+        "class": "other-class",
+        "doc": "",
+        "pages": ["input:session", page],
+    }
+    state = state_for(test_client, route)
+    assert state.status_code == 200
+    assert state.json()["navigation"] == {**route, "class": sid}
+
+    runtime.ui.remove_page(page)
+    state = state_for(test_client, route)
+    assert state.status_code == 200
+    assert state.json()["navigation"] == {
+        **route,
+        "page": "input:session",
+        "pages": ["input:session"],
+    }
 
 
 def test_navigation_does_not_retain_request_state(navigation_client):

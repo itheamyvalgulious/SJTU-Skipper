@@ -1,9 +1,4 @@
-"""Generic chat UI: one page per conversation; providers own behavior.
-
-Conversations are persisted under ``data/agent/conversations/<id>/`` and
-restored when the plugin loads.  A provider is registered by kind (ask,
-teaching, ...) so restored conversations can be sent to after a restart.
-"""
+"""Store conversation history and route messages to the active provider."""
 
 from __future__ import annotations
 
@@ -14,18 +9,20 @@ import shutil
 import threading
 import time
 import uuid
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from core.plugin import Plugin, PluginContext
-from core.ui import BlockType, FormInputType, Side, render_markdown
+from core.ui import BlockType, Side, render_markdown
 
 LOG = logging.getLogger("lecture_agent.plugin.conversation")
 LIST_TAB = "conversations"
 PAGE_PREFIX = "conversation:"
 
-SendHandler = Callable[[str, str, Mapping[str, Any]], None]
-ExtraHandler = Callable[[str, Mapping[str, Any]], list[dict[str, Any]]]
+BUSY_MESSAGE = "对话正在处理请求．请等待处理完成后重试．"
 
 
 def _values(payload):
@@ -48,8 +45,6 @@ class Conversation:
 
     def messages(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
-        if not self.path.exists():
-            return rows
         try:
             lines = self.path.read_text("utf-8", errors="replace").splitlines()
         except OSError:
@@ -62,53 +57,17 @@ class Conversation:
         return rows
 
 
-class ConversationService:
-    __slots__ = ("_plugin",)
+ConversationWork = Callable[[Conversation], None]
+SendHandler = Callable[[Conversation, str], None]
+ControlsHandler = Callable[[Conversation], list[dict[str, Any]]]
+InterruptHandler = Callable[[Conversation, str], bool]
 
-    def __init__(self, plugin: "ConversationPlugin") -> None:
-        self._plugin = plugin
 
-    def register_provider(
-        self,
-        kind: str,
-        send: SendHandler,
-        extra: ExtraHandler | None = None,
-        composer=None,
-    ) -> None:
-        self._plugin.register_provider(kind, send, extra, composer)
-
-    def unregister_provider(self, kind: str, send: SendHandler | None = None) -> None:
-        self._plugin.unregister_provider(kind)
-
-    def create(self, kind, title, context, *, transient=False) -> str:
-        return self._plugin.create(kind, title, context, transient=transient)
-
-    def delete(self, conversation_id) -> bool:
-        return self._plugin.delete(conversation_id)
-
-    def append(self, conversation_id, role, text) -> None:
-        self._plugin.append(conversation_id, role, text)
-
-    def append_choice(self, conversation_id, question_id, prompt, choices) -> None:
-        self._plugin.append_choice(conversation_id, question_id, prompt, choices)
-
-    def get(self, conversation_id):
-        return self._plugin.get(conversation_id)
-
-    def for_class(self, class_id):
-        return self._plugin.for_class(class_id)
-
-    def open(self, conversation_id) -> bool:
-        return self._plugin.open(conversation_id)
-
-    def preset_html(self, presets) -> str:
-        return self._plugin.preset_html(presets)
-
-    def update_context(self, conversation_id, updates) -> None:
-        self._plugin.update_context(conversation_id, updates)
-
-    def render(self, conversation_id):
-        return self._plugin._render(str(conversation_id))
+@dataclass(frozen=True)
+class _Provider:
+    send: SendHandler
+    controls: ControlsHandler | None
+    interrupt: InterruptHandler | None
 
 
 class ConversationPlugin(Plugin):
@@ -118,84 +77,201 @@ class ConversationPlugin(Plugin):
     provides = ("conversation",)
     action_namespace = "conversation"
 
-    def __init__(self):
-        self.ctx: PluginContext | None = None
-        self._items: dict[str, Conversation] = {}
-        self._providers: dict[str, tuple[SendHandler, ExtraHandler | None, Any]] = {}
-        self._pages: set[str] = set()
-        self._lock = threading.RLock()
+    def __init__(self) -> None:
+        self._conversations: _Conversations | None = None
 
     def setup(self, ctx: PluginContext) -> None:
+        self._conversations = _Conversations(ctx)
+        ctx.register_service("conversation", self._conversations)
+        self._conversations._register_ui()
+
+    def teardown(self) -> None:
+        if self._conversations is not None:
+            self._conversations._close()
+            self._conversations = None
+
+
+class _Conversations:
+    def __init__(self, ctx: PluginContext) -> None:
         self.ctx = ctx
-        ctx.register_service("conversation", ConversationService(self))
+        self._items: dict[str, Conversation] = {}
+        self._providers: dict[str, _Provider] = {}
+        self._operations: dict[str, deque[str]] = {}
+        self._draining: set[str] = set()
+        self._pool: ThreadPoolExecutor | None = ThreadPoolExecutor(
+            thread_name_prefix="conversation"
+        )
+        self._lock = threading.RLock()
+        self._idle = threading.Condition(self._lock)
+
+    def _register_ui(self) -> None:
+        ctx = self.ctx
         for action, handler in (
             ("conversation.send", self._send),
             ("conversation.open", self._open_action),
             ("conversation.delete", self._delete_action),
         ):
-            ctx.ui.register_action(action, handler, plugin_id=self.id)
-        ctx.ui.add_tab(Side.LEFT, LIST_TAB, "对话", order=10, plugin_id=self.id)
+            ctx.ui.register_action(action, handler, plugin_id=ctx.plugin_id)
+        ctx.ui.add_tab(Side.LEFT, LIST_TAB, "对话", order=10, plugin_id=ctx.plugin_id)
         ctx.ui.add_toolbox_item(
             LIST_TAB,
             "conversation.list",
             "",
             render=self._render_list,
             order=0,
-            plugin_id=self.id,
+            plugin_id=ctx.plugin_id,
         )
         input_service = ctx.service("input")
         if input_service is not None:
-            input_service.register_class_children(self.id, self._tree_children)
+            input_service.register_class_children(ctx.plugin_id, self._tree_children)
         self._load_existing()
 
-    def teardown(self) -> None:
+    def _close(self) -> None:
         ctx = self.ctx
-        if ctx is None:
-            return
-        for action in ("send", "open", "delete"):
-            try:
-                ctx.ui.unregister_action(f"conversation.{action}")
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            ctx.ui.remove_tab(LIST_TAB)
-        except Exception:  # noqa: BLE001
-            pass
+        with self._lock:
+            pool = self._pool
+            self._pool = None
+            self._providers.clear()
+        if pool is not None:
+            pool.shutdown(wait=True)
         input_service = ctx.service("input")
         if input_service is not None:
-            input_service.unregister_class_children(self.id)
+            input_service.unregister_class_children(ctx.plugin_id)
         with self._lock:
-            pages = list(self._pages)
-            self._pages.clear()
             self._items.clear()
-            self._providers.clear()
-        for page in pages:
-            try:
-                ctx.ui.remove_page(page)
-            except Exception:  # noqa: BLE001
-                pass
-        self.ctx = None
 
     # -- providers -----------------------------------------------------
     def register_provider(
         self,
         kind: str,
         send: SendHandler,
-        extra: ExtraHandler | None = None,
-        composer=None,
+        controls: ControlsHandler | None = None,
+        *,
+        interrupt: InterruptHandler | None = None,
     ) -> None:
         with self._lock:
+            if self._pool is None or kind in self._draining:
+                raise RuntimeError(f"Cannot register conversation provider: {kind}")
             if kind in self._providers:
                 raise ValueError(f"Conversation provider is already registered: {kind}")
-            self._providers[str(kind)] = (send, extra, composer)
+            self._providers[kind] = _Provider(send, controls, interrupt)
+        self.ctx.ui.refresh("conversation.provider")
 
     def unregister_provider(self, kind: str) -> None:
-        with self._lock:
-            self._providers.pop(str(kind), None)
+        with self._idle:
+            self._providers.pop(kind, None)
+            self._draining.add(kind)
+            self._idle.wait_for(
+                lambda: (
+                    not any(self._items[cid].kind == kind for cid in self._operations)
+                )
+            )
+            self._draining.discard(kind)
+        self.ctx.ui.refresh("conversation.provider")
 
-    def _provider(self, kind: str):
+    def is_busy(self, conversation_id: str) -> bool:
         with self._lock:
-            return self._providers.get(str(kind))
+            return str(conversation_id) in self._operations
+
+    def submit(self, conversation_id: str, work: ConversationWork) -> dict[str, Any]:
+        with self._lock:
+            return self._submit_locked(conversation_id, work, "")
+
+    def _submit_locked(
+        self, conversation_id: str, work: ConversationWork, message: str
+    ) -> dict[str, Any]:
+        conversation = self._items.get(conversation_id)
+        provider = self._providers.get(conversation.kind) if conversation else None
+        pool = self._pool
+        if provider is None or pool is None:
+            return {"ok": False, "message": "对话不可用．请重新打开对话．"}
+        if conversation_id in self._operations:
+            return {"ok": False, "message": BUSY_MESSAGE}
+        pending: deque[str] = deque()
+        self._operations[conversation_id] = pending
+        try:
+            if message:
+                self._write_message(conversation, "user", message)
+            pool.submit(self._run_operation, conversation, provider, work, pending)
+        except BaseException:
+            del self._operations[conversation_id]
+            raise
+        self.ctx.ui.refresh("conversation.start")
+        return {"ok": True, "refresh": True}
+
+    def _run_operation(
+        self,
+        conversation: Conversation,
+        provider: _Provider,
+        work: ConversationWork,
+        pending: deque[str],
+    ) -> None:
+        conversation_id = conversation.id
+        text = None
+        try:
+            while True:
+                try:
+                    if text is None:
+                        work(conversation)
+                    else:
+                        provider.send(conversation, text)
+                except Exception as exc:
+                    self._record_failure(conversation, exc)
+                with self._lock:
+                    while pending:
+                        text = pending.popleft()
+                        try:
+                            self._write_message(conversation, "user", text)
+                        except OSError as exc:
+                            self._record_failure(conversation, exc)
+                        else:
+                            break
+                    else:
+                        del self._operations[conversation_id]
+                        self._idle.notify_all()
+                        return
+                self.ctx.ui.refresh("conversation.start")
+        except BaseException:
+            with self._lock:
+                del self._operations[conversation_id]
+                self._idle.notify_all()
+            raise
+        finally:
+            self.ctx.ui.refresh("conversation.finish")
+
+    def _record_failure(self, conversation: Conversation, exc: Exception) -> None:
+        LOG.exception("Conversation operation failed: %s", conversation.id)
+        try:
+            self.append(conversation.id, "system", f"处理失败：{exc}")
+        except OSError:
+            LOG.exception("Cannot save conversation error: %s", conversation.id)
+
+    def interrupt_pending(self, conversation_id: str) -> None:
+        with self._lock:
+            conversation = self._items.get(str(conversation_id))
+            if conversation is not None:
+                self._interrupt_pending_locked(conversation)
+
+    def _interrupt_pending_locked(self, conversation: Conversation) -> None:
+        provider = self._providers.get(conversation.kind)
+        pending = self._operations.get(conversation.id)
+        if provider is None or provider.interrupt is None or not pending:
+            return
+        while pending:
+            text = pending[0]
+            try:
+                accepted = provider.interrupt(conversation, text)
+            except Exception:
+                LOG.exception("Conversation interrupt failed: %s", conversation.id)
+                return
+            if not accepted:
+                return
+            pending.popleft()
+            try:
+                self._write_message(conversation, "user", text)
+            except OSError as exc:
+                self._record_failure(conversation, exc)
+            self.ctx.ui.refresh("conversation.interrupt")
 
     # -- persistence ---------------------------------------------------
     def _root(self) -> Path:
@@ -234,21 +310,13 @@ class ConversationPlugin(Plugin):
             self._add_page(conversation)
 
     def _add_page(self, conversation: Conversation) -> None:
-        page = PAGE_PREFIX + conversation.id
-        try:
-            if self.ctx.ui.has_page(page):
-                return
-            self.ctx.ui.add_page(
-                page,
-                conversation.title,
-                render=lambda cid=conversation.id: self._render(cid),
-                order=9,
-                plugin_id=self.id,
-            )
-            with self._lock:
-                self._pages.add(page)
-        except Exception:  # noqa: BLE001
-            LOG.debug("cannot register conversation page %s", page, exc_info=True)
+        self.ctx.ui.add_page(
+            PAGE_PREFIX + conversation.id,
+            conversation.title,
+            render=lambda: self._render(conversation.id),
+            order=9,
+            plugin_id=self.ctx.plugin_id,
+        )
 
     def create(self, kind, title, context, *, transient=False) -> str:
         conversation_id = uuid.uuid4().hex[:12]
@@ -285,21 +353,14 @@ class ConversationPlugin(Plugin):
         return conversation_id
 
     def delete(self, conversation_id) -> bool:
-        conversation = self.get(conversation_id)
-        if conversation is None:
-            return False
-        page = PAGE_PREFIX + conversation.id
         with self._lock:
-            self._items.pop(conversation.id, None)
-            self._pages.discard(page)
-        try:
-            shutil.rmtree(conversation.directory, ignore_errors=True)
-        except OSError:
-            pass
-        try:
-            self.ctx.ui.remove_page(page)
-        except Exception:  # noqa: BLE001
-            pass
+            conversation = self._items.get(str(conversation_id))
+            if conversation is None or conversation.id in self._operations:
+                return False
+            shutil.rmtree(conversation.directory)
+            del self._items[conversation.id]
+            page = PAGE_PREFIX + conversation.id
+        self.ctx.ui.remove_page(page)
         self.ctx.ui.refresh("conversation.delete")
         return True
 
@@ -308,81 +369,22 @@ class ConversationPlugin(Plugin):
             return self._items.get(str(conversation_id))
 
     def append(self, conversation_id, role, text) -> None:
-        conversation = self.get(conversation_id)
-        if conversation is None:
-            return
+        with self._lock:
+            conversation = self._items.get(str(conversation_id))
+            if conversation is None:
+                return
+            self._write_message(conversation, role, text)
+        self.ctx.ui.refresh("conversation")
+
+    @staticmethod
+    def _write_message(conversation: Conversation, role: str, text: str) -> None:
         entry = {
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
             "role": str(role),
             "text": str(text),
         }
-        with self._lock:
-            conversation.directory.mkdir(parents=True, exist_ok=True)
-            with conversation.path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        self.ctx.ui.refresh("conversation")
-
-    def append_choice(self, conversation_id, question_id, prompt, choices) -> None:
-        conversation = self.get(conversation_id)
-        if conversation is None:
-            return
-        entry = {
-            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "role": "assistant",
-            "kind": "choice",
-            "question_id": str(question_id),
-            "prompt": str(prompt),
-            "choices": [
-                {"value": str(item.get("value")), "label": str(item.get("label"))}
-                for item in choices
-            ],
-        }
-        with self._lock:
-            conversation.directory.mkdir(parents=True, exist_ok=True)
-            with conversation.path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        self.ctx.ui.refresh("conversation.choice")
-
-    def open(self, conversation_id) -> bool:
-        conversation = self.get(conversation_id)
-        if conversation is None:
-            return False
-        class_id = str(conversation.context.get("session_id") or "")
-        if class_id:
-            try:
-                input_service = (
-                    self.ctx.service("input") if self.ctx is not None else None
-                )
-                if input_service is not None:
-                    input_service.open_class(class_id)
-            except Exception:  # noqa: BLE001
-                LOG.debug("cannot select class for conversation", exc_info=True)
-        self.ctx.ui.open_page(PAGE_PREFIX + str(conversation_id))
-        return True
-
-    def update_context(self, conversation_id, updates) -> None:
-        conversation = self.get(conversation_id)
-        if conversation is None:
-            return
-        with self._lock:
-            conversation.context.update(
-                {str(key): value for key, value in dict(updates).items()}
-            )
-            meta_path = conversation.directory / "meta.json"
-            meta = {
-                "id": conversation.id,
-                "kind": conversation.kind,
-                "title": conversation.title,
-                "context": conversation.context,
-                "transient": conversation.transient,
-            }
-            try:
-                meta_path.write_text(
-                    json.dumps(meta, ensure_ascii=False, indent=2) + "\n", "utf-8"
-                )
-            except OSError:
-                LOG.debug("cannot persist conversation context", exc_info=True)
-        self.ctx.ui.refresh("conversation.context")
+        with conversation.path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def for_class(self, class_id):
         with self._lock:
@@ -391,7 +393,7 @@ class ConversationPlugin(Plugin):
         for item in items:
             if str(item.context.get("session_id") or "") != str(class_id):
                 continue
-            kind = "教学" if item.kind == "teaching" else "提问"
+            kind = "教学对话" if item.kind == "teaching" else "提问"
             rows.append(
                 {"id": item.id, "label": kind, "title": item.title, "kind": item.kind}
             )
@@ -414,57 +416,43 @@ class ConversationPlugin(Plugin):
         values = _values(payload)
         conversation_id = str(values.get("conversation_id") or "")
         text = str(values.get("message") or "").strip()
-        conversation = self.get(conversation_id)
-        if conversation is None or not text:
-            return {"ok": False, "message": "会话或消息不可用"}
-        provider = self._provider(conversation.kind)
-        if provider is None:
-            return {
-                "ok": False,
-                "message": f"没有为 {conversation.kind} 注册会话 provider",
-            }
-        self.append(conversation_id, "user", text)
-        try:
-            provider[0](conversation_id, text, conversation.context)
-        except Exception as exc:  # noqa: BLE001
-            self.append(conversation_id, "system", f"发送失败：{exc}")
-        self.ctx.ui.refresh("conversation.send")
-        return {"ok": True, "refresh": True}
+        if not text:
+            return {"ok": False, "message": "请输入消息．"}
+        with self._lock:
+            conversation = self._items.get(conversation_id)
+            provider = self._providers.get(conversation.kind) if conversation else None
+            if provider is None:
+                return {"ok": False, "message": "对话不可用．请重新打开对话．"}
+            pending = self._operations.get(conversation_id)
+            if pending is not None:
+                if provider.interrupt is None:
+                    return {"ok": False, "message": BUSY_MESSAGE}
+                pending.append(text)
+                self._interrupt_pending_locked(conversation)
+                return {"ok": True, "refresh": True}
+            return self._submit_locked(
+                conversation_id, lambda item: provider.send(item, text), text
+            )
 
     def _delete_action(self, payload):
         conversation_id = str(_values(payload).get("id") or "")
-        if not conversation_id:
-            return {"ok": False, "message": "没有指定对话"}
-        return {
-            "ok": self.delete(conversation_id),
-            "refresh": True,
-            "message": "已删除对话",
-        }
+        if not self.delete(conversation_id):
+            if self.is_busy(conversation_id):
+                return {"ok": False, "message": BUSY_MESSAGE}
+            return {"ok": False, "message": "对话已不存在．"}
+        return {"ok": True, "refresh": True, "message": "已删除对话"}
 
     def _open_action(self, payload):
         conversation_id = str(_values(payload).get("id") or "")
-        return {
-            "ok": self.open(conversation_id),
-            "open_page": PAGE_PREFIX + conversation_id,
-        }
+        if self.get(conversation_id) is None:
+            return {"ok": False, "message": "对话已不存在．"}
+        return {"ok": True, "open_page": PAGE_PREFIX + conversation_id}
 
     # -- UI ------------------------------------------------------------
-    @staticmethod
-    def preset_html(presets):
-        buttons = "".join(
-            f'<button type="button" class="btn btn-sm conv-preset" data-fill-text="{html.escape(item, quote=True)}">{html.escape(item)}</button>'
-            for item in presets
-        )
-        return (
-            '<details class="conv-presets">'
-            '<summary class="btn btn-sm">提示 ▾</summary>'
-            f'<div class="conv-preset-menu">{buttons}</div>'
-            "</details>"
-        )
-
     def _render_list(self):
         with self._lock:
             items = [item for item in self._items.values() if not item.transient]
+            busy = set(self._operations)
         groups: dict[str, dict[str, list[Conversation]]] = {}
         for item in items:
             course = str(item.context.get("course") or "未归属课程")
@@ -497,13 +485,14 @@ class ConversationPlugin(Plugin):
                     payload = html.escape(
                         json.dumps({"id": item.id}, ensure_ascii=False), quote=True
                     )
+                    disabled = " disabled" if item.id in busy else ""
                     rows.append(
                         '<div class="conv-list-row">'
                         f'<button type="button" class="conv-list-item" data-action="conversation.open" data-value="{payload}">'
                         f'<span class="conv-list-title">{html.escape(item.title)}</span>'
                         f'<span class="conv-list-kind">{html.escape("教学" if item.kind == "teaching" else "提问")}</span>'
                         "</button>"
-                        f'<button type="button" class="conv-list-delete" data-action="conversation.delete" data-value="{payload}" title="删除对话">×</button>'
+                        f'<button type="button" class="conv-list-delete" data-action="conversation.delete" data-value="{payload}" title="删除对话"{disabled}>×</button>'
                         "</div>"
                     )
                 blocks.append(
@@ -515,98 +504,64 @@ class ConversationPlugin(Plugin):
         return blocks
 
     def _render(self, conversation_id: str):
-        conversation = self.get(conversation_id)
-        if conversation is None:
-            return [{"type": BlockType.TEXT, "text": "对话已不存在。"}]
+        with self._lock:
+            conversation = self._items.get(conversation_id)
+            if conversation is None:
+                return [{"type": BlockType.TEXT, "text": "对话已不存在．"}]
+            provider = self._providers.get(conversation.kind)
+            pending = self._operations.get(conversation_id)
+            busy = pending is not None
+            queued = len(pending) if pending is not None else 0
+            entries = conversation.messages()
         blocks = [{"type": BlockType.MARKDOWN, "text": f"### {conversation.title}"}]
         bubbles = []
-        with self._lock:
-            entries = conversation.messages()
         for entry in entries:
+            if "text" not in entry:
+                continue
             role = str(entry.get("role") or "")
             label = {"user": "你", "assistant": "助教", "system": "系统"}.get(
                 role, role
             )
-            if entry.get("kind") == "choice":
-                buttons = "".join(
-                    f'<button type="button" class="conv-choice-option" '
-                    f'data-action="learning.answer_choice" '
-                    f'data-value="{html.escape(json.dumps({"question_id": entry.get("question_id"), "value": choice.get("value")}, ensure_ascii=False), quote=True)}">'
-                    f"{html.escape(str(choice.get('label') or ''))}</button>"
-                    for choice in (entry.get("choices") or [])
-                )
-                bubbles.append(
-                    f'<div class="conv-row conv-{html.escape(role)}">'
-                    f'<div class="conv-role">{html.escape(label)}</div>'
-                    f'<div class="conv-bubble conv-choice">{render_markdown(str(entry.get("prompt") or ""))}'
-                    f'<div class="conv-choice-options">{buttons}</div></div>'
-                    f"</div>"
-                )
-                continue
             bubbles.append(
                 f'<div class="conv-row conv-{html.escape(role)}">'
                 f'<div class="conv-role">{html.escape(label)}</div>'
                 f'<div class="conv-bubble">{render_markdown(str(entry.get("text", "")))}</div>'
                 f"</div>"
             )
-        if bubbles:
-            blocks.append(
-                {
-                    "type": BlockType.HTML,
-                    "html": '<div class="markdown prose conv-messages">'
-                    + "".join(bubbles)
-                    + "</div>",
-                }
-            )
-        provider = self._provider(conversation.kind)
-        commands = []
-        if provider is not None and provider[2] is not None:
-            try:
-                commands = list(
-                    provider[2](conversation.id, conversation.context) or []
-                )
-            except Exception:  # noqa: BLE001
-                LOG.debug("conversation composer failed", exc_info=True)
-        menu = []
-        for command in commands:
-            label = html.escape(str(command.get("label") or ""), quote=True)
-            if command.get("action"):
-                value = html.escape(
-                    json.dumps(command.get("value") or {}, ensure_ascii=False),
-                    quote=True,
-                )
-                menu.append(
-                    f'<button type="button" class="conv-command" data-action="{html.escape(str(command["action"]), quote=True)}" data-value="{value}">{label}</button>'
-                )
-            else:
-                menu.append(
-                    f'<button type="button" class="conv-command" data-fill-text="{html.escape(str(command.get("text") or command.get("label") or ""), quote=True)}">{label}</button>'
-                )
-        plus = (
-            (
-                '<div class="conv-plus-wrap">'
-                '<button type="button" class="conv-plus" aria-label="更多">+</button>'
-                '<div class="conv-plus-menu">' + "".join(menu) + "</div>"
-                "</div>"
-            )
-            if menu
-            else ""
-        )
         blocks.append(
             {
                 "type": BlockType.HTML,
+                "id": "conversation.messages",
+                "html": '<div class="markdown prose conv-messages">'
+                + "".join(bubbles)
+                + "</div>",
+            }
+        )
+        if provider is not None and provider.controls is not None:
+            blocks.extend(provider.controls(conversation))
+        status = ""
+        if queued:
+            status = f"正在处理请求（{queued} 条消息等待处理）"
+        elif busy:
+            status = "正在处理请求"
+        elif provider is None:
+            status = "对话暂不可用"
+        blocks.append(
+            {
+                "type": BlockType.HTML,
+                "id": "conversation.composer",
+                "composer_status": status,
+                "composer_disabled": provider is None
+                or (busy and provider.interrupt is None),
                 "html": (
                     '<form class="conv-composer" data-action="conversation.send">'
                     f'<input type="hidden" name="conversation_id" value="{html.escape(conversation_id, quote=True)}">'
+                    '<div class="conv-status" role="status"></div>'
                     '<div class="conv-composer-row">'
-                    + plus
-                    + '<textarea name="message" rows="1" placeholder="输入你的问题…"></textarea>'
-                    '<button type="submit" class="conv-send" aria-label="发送">发送</button>'
+                    '<textarea name="message" rows="1" placeholder="输入消息" aria-label="消息" required></textarea>'
+                    '<button type="submit" class="conv-send">发送</button>'
                     "</div></form>"
                 ),
             }
         )
         return blocks
-
-
-__all__ = ["ConversationPlugin", "ConversationService"]

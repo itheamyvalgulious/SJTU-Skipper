@@ -143,6 +143,10 @@ Python 与 Bun 使用带请求 ID 的 JSON Lines 通信．stdout 传 IPC 消息�
 
 `summarize` 管理笔记页面和课后策略：`direct` 请求生成，`fill` 请求录播补录，`skip` 不自动生成．手动生成等待来源终止．`instant-summarize` 管理片段预览与开关，关闭预览不停止来源日志保存．
 
+## 交互式教学
+
+教学对话优先使用课次的转写和板书，没有识别记录时使用已发布的知识笔记．教案单独生成，审阅通过后才发布．
+
 ## UI 与文稿阅读
 
 `UIManager` 管理侧边栏、工具箱、页面、声明式 block 和 action．前端渲染 block 并回传 action．后台任务通过刷新事件和通知更新页面．笔记执行视图显示写作者、审阅者、模型输出与工具执行记录．
@@ -192,5 +196,6 @@ HTTP 和 WebSocket 共用 `auth.json` 登录保护．登录页允许未登录访
 | `sessions/<sid>/lecture_source.md`                               | 发布使用的完整来源             |
 | `sessions/<sid>/notes/note_{knowledge,gossip,notice}.md`         | 知识、闲话与通知笔记           |
 | `sessions/<sid>/notes/instant_note_{knowledge,gossip,notice}.md` | 片段预览                       |
+| `conversations/<id>/`                                            | 教学对话、消息和已发布的教案   |
 
 媒体流保存在内存，文本日志与覆盖记录供补录和笔记生成使用．退出时先停止输入，再取消分析和笔记任务，关闭 SDK 会话与 Bun 子进程，最后停止时钟和事件总线．

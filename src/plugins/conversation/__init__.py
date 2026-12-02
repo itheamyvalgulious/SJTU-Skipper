@@ -1,3 +1,3 @@
-from .plugin import ConversationPlugin, ConversationService
+from .plugin import ConversationPlugin
 
-__all__ = ["ConversationPlugin", "ConversationService"]
+__all__ = ["ConversationPlugin"]

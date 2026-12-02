@@ -34,7 +34,7 @@ from tests.support import FakeLLM, FakeSettings
 
 
 def test_read_log_ignores_partial_trailing_line(tmp_path):
-    from plugins.notes.material import read_log
+    from core.class_material import read_log
 
     path = tmp_path / "transcript.jsonl"
     path.write_text(
@@ -55,7 +55,7 @@ def test_read_log_ignores_partial_trailing_line(tmp_path):
 def test_visual_gap_survives_reload(tmp_path):
     import json
     from core.events import Event
-    from plugins.notes.material import collect_material, render
+    from core.class_material import collect_material, render
 
     hub = StreamHub()
     session = hub.start_session("visual-gap")
@@ -147,7 +147,7 @@ def test_gap_reaches_chunk_and_final_source(tmp_path):
 
 def test_fill_material_uses_class_directory(tmp_path):
     import json
-    from plugins.notes.material import collect_material, render
+    from core.class_material import collect_material, render
 
     primary = tmp_path / "sessions" / "primary"
     primary.mkdir(parents=True)
@@ -601,7 +601,7 @@ def test_log_and_stream_record_once(tmp_path):
     import json
     from types import SimpleNamespace
     from core.streams import StreamHub
-    from plugins.notes.material import collect_material
+    from core.class_material import collect_material
 
     hub = StreamHub()
     session = hub.start_session("log-and-stream")
@@ -901,7 +901,7 @@ def test_manual_entries_keep_incremental_occurrences(tmp_path):
         session.transcript.append("Repeated condition")
         env.wait_until(lambda: len(sources) == 2)
         assert all(source.count("Repeated condition") == 1 for source in sources)
-        from plugins.notes.material import collect_material
+        from core.class_material import collect_material
 
         assert len(collect_material(env.pipeline.ctx, session.session_id)) == 2
 

@@ -4,20 +4,26 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
-import time
-import uuid
-from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from core.agent_extensions import AgentExtension, AgentExtensionTool
 from core.plugin import Plugin, PluginContext
 from core.ui import BlockType, FormInputType
 
-from .store import MAX_KEYWORDS, VALUES, VALUE_LABELS, LearningStore, value_label
+from .store import VALUES, VALUE_LABELS, LearningStore, value_label
+
+if TYPE_CHECKING:
+    from plugins.conversation.plugin import Conversation
 
 LOG = logging.getLogger("lecture_agent.plugin.learning")
-READ_ONLY_ROLES = {"note_chunk", "note_writer", "note_review", "teaching_review"}
+READ_ONLY_ROLES = {
+    "note_chunk",
+    "note_writer",
+    "note_review",
+    "teaching",
+    "teaching_plan",
+    "teaching_review",
+}
 
 
 def _values(payload: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -34,25 +40,11 @@ def _text(payload: Mapping[str, Any], *names: str) -> str:
     return ""
 
 
-class LearningService:
-    __slots__ = ("_plugin",)
-
-    def __init__(self, plugin: "LearningPlugin") -> None:
-        self._plugin = plugin
-
-    def search(self, keywords, *, limit=20):
-        return self._plugin.store.search(keywords, limit=limit)
-
-    def upsert(self, keywords, value, *, mode="insert", entry_id=None):
-        return self._plugin.store.upsert(keywords, value, mode=mode, entry_id=entry_id)
-
-
 class LearningPlugin(Plugin):
     id = "learning"
     requires = ("settings", "agent")
-    provides = ("learning",)
     action_namespace = "learning"
-    optional_requires = ("conversation", "teaching")
+    optional_requires = ("conversation",)
 
     def __init__(self) -> None:
         self.ctx: PluginContext | None = None
@@ -60,29 +52,24 @@ class LearningPlugin(Plugin):
         self.store: LearningStore | None = None
         self._query = ""
         self._admin_sessions: dict[str, str] = {}
-        self._pending: dict[str, dict[str, Any]] = {}
-        self._pending_lock = threading.RLock()
 
     def setup(self, ctx: PluginContext) -> None:
         self.ctx = ctx
         self.agent = ctx.require("agent")
         self.settings = ctx.require("settings")
         self.store = LearningStore(ctx.data_dir / "learning" / "learning.db")
-        self._load_pending()
-        ctx.register_service("learning", LearningService(self))
         for action, handler in (
             ("learning.remove", self._remove),
             ("learning.update_value", self._update_value),
             ("learning.search", self._search_action),
             ("learning.admin_open", self._admin_open),
             ("learning.close_admin", self._close_admin),
-            ("learning.answer_choice", self._answer_choice),
         ):
             ctx.ui.register_action(action, handler, plugin_id=self.id)
         conversation_service = ctx.service("conversation")
         if conversation_service is not None:
             conversation_service.register_provider(
-                "learning-admin", self._admin_send, self._admin_extra
+                "learning-admin", self._admin_send, self._admin_controls
             )
         self.settings.register_section("learning", "学情记忆", self._render_settings)
         self._register()
@@ -91,30 +78,11 @@ class LearningPlugin(Plugin):
         ctx = self.ctx
         if ctx is None:
             return
-        try:
-            self.agent.unregister_extensions(self.id)
-        except Exception:  # noqa: BLE001
-            pass
-        for action in (
-            "remove",
-            "update_value",
-            "search",
-            "admin_open",
-            "close_admin",
-            "answer_choice",
-        ):
-            try:
-                ctx.ui.unregister_action(f"learning.{action}")
-            except Exception:  # noqa: BLE001
-                pass
+        service = ctx.service("conversation")
+        if service is not None:
+            service.unregister_provider("learning-admin")
         try:
             self.settings.unregister_section("learning")
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            service = ctx.service("conversation")
-            if service is not None:
-                service.unregister_provider("learning-admin")
         except Exception:  # noqa: BLE001
             pass
         for session_id in list(self._admin_sessions.values()):
@@ -211,60 +179,6 @@ class LearningPlugin(Plugin):
             )
         except Exception:  # noqa: BLE001
             LOG.warning("learning extension registration failed", exc_info=True)
-        # The choice-card tool only makes sense for the teaching conversation.
-        try:
-            roles = {str(item.get("id")) for item in self.agent.list_roles()}
-            if (
-                "teaching" in roles
-                and self.ctx is not None
-                and self.ctx.service("conversation") is not None
-            ):
-                self.agent.register_extension(
-                    self.id,
-                    AgentExtension(
-                        id="learning-ask",
-                        roles=("teaching",),
-                        tools=(self._ask_tool(),),
-                    ),
-                )
-        except Exception:  # noqa: BLE001
-            LOG.warning("learning ask tool registration failed", exc_info=True)
-
-    def _ask_tool(self) -> AgentExtensionTool:
-        return AgentExtensionTool(
-            name="learning_ask",
-            label="向学生发学情选择题",
-            description=(
-                "当你不确定学生对某个“方法”的掌握程度、且它会影响接下来怎么讲时，"
-                "向学生发送选择题。一次只问一个方法；学生点击选项后会直接写入学情记忆，"
-                "不需要你再调用 learning_upsert。\n"
-                "keywords 的第一个必须是完整方法名，不能是“仿射簇”“域论”这类纯概念。"
-                "原因：概念没有可执行的掌握程度，只有“会不会做某个方法”才有教学意义。"
-                "如果 learning_search 已有该方法，把它的 id 一并传入，选择题答案会更新原条目；"
-                "没有 id 就按新方法 insert。display_name 是给学生看的简短方法名。\n"
-                "学生可选：A. 不了解；B. 有大概印象；C. 肯定能看懂；D. 比较熟练；E. 喜欢用这个。\n"
-                "调用后等待学生选择，不要猜测答案，也不要继续追问同一方法。"
-            ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "keywords": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                        "maxItems": MAX_KEYWORDS,
-                    },
-                    "display_name": {"type": "string"},
-                    "id": {
-                        "type": "string",
-                        "description": "已有方法的 learning_search id；新方法可省略",
-                    },
-                },
-                "required": ["keywords"],
-                "additionalProperties": False,
-            },
-            handler=self._ask,
-        )
 
     def _search_tool(self, context: Mapping[str, Any]):
         params = context.get("parameters") or {}
@@ -302,173 +216,6 @@ class LearningPlugin(Plugin):
             "details": result,
         }
 
-    def _ask(self, context: Mapping[str, Any]):
-        params = context.get("parameters") or {}
-        session_id = str(context.get("session_id") or "")
-        sid, conversation_id = self._teaching_context(session_id)
-        if not sid or not conversation_id:
-            return {
-                "content": [
-                    {"type": "text", "text": "当前没有可用的教学对话，无法发送选择题。"}
-                ],
-                "isError": True,
-                "details": {},
-            }
-        keywords = [
-            str(item).strip()
-            for item in (params.get("keywords") or [])
-            if str(item).strip()
-        ][:MAX_KEYWORDS]
-        if not keywords:
-            return {
-                "content": [{"type": "text", "text": "需要至少一个知识点关键词。"}],
-                "isError": True,
-                "details": {},
-            }
-        display_name = str(params.get("display_name") or keywords[0]).strip()
-        entry_id = str(params.get("id") or "").strip()
-        question_id = uuid.uuid4().hex[:10]
-        pending = {
-            "question_id": question_id,
-            "session_id": session_id,
-            "teaching_session": sid,
-            "conversation_id": conversation_id,
-            "keywords": keywords,
-            "display_name": display_name,
-            "entry_id": entry_id,
-            "created_at": time.time(),
-        }
-        with self._pending_lock:
-            self._pending[question_id] = pending
-            self._save_pending()
-        service = self.ctx.service("conversation") if self.ctx is not None else None
-        if service is None:
-            return {
-                "content": [{"type": "text", "text": "conversation 插件未启用。"}],
-                "isError": True,
-                "details": {},
-            }
-        service.append_choice(
-            conversation_id,
-            question_id,
-            f"关于「{display_name}」，你目前属于哪一种？",
-            [
-                {"value": value, "label": f"{letter}. {VALUE_LABELS[value]}"}
-                for letter, value in zip("ABCDE", VALUES)
-            ],
-        )
-        self.refresh()
-        return {
-            "content": [
-                {
-                    "type": "text",
-                    "text": "已向学生发送选择题。等待学生选择，不要继续猜测或重复提问。",
-                }
-            ],
-            "details": {"question_id": question_id},
-        }
-
-    # -- choice answers -------------------------------------------------
-    def _answer_choice(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        values = _values(payload)
-        question_id = str(values.get("question_id") or "")
-        value = str(values.get("value") or "")
-        with self._pending_lock:
-            pending = self._pending.pop(question_id, None)
-            if pending is not None:
-                self._save_pending()
-        if pending is None:
-            return {"ok": False, "message": "这道选择题已失效或已回答"}
-        if value not in VALUES:
-            return {"ok": False, "message": "未知的掌握程度"}
-        entry_id = str(pending.get("entry_id") or "")
-        result = self.store.upsert(
-            pending["keywords"],
-            value,
-            mode="replace" if entry_id else "insert",
-            entry_id=entry_id or None,
-        )
-        if not result.get("ok"):
-            return {"ok": False, "message": str(result.get("message") or "写入失败")}
-        service = self.ctx.service("conversation") if self.ctx is not None else None
-        label = f"{VALUE_LABELS[value]}"
-        answer = f"[选择题] {pending['display_name']}：{label}"
-        if service is not None:
-            service.append(pending["conversation_id"], "user", answer)
-        threading.Thread(
-            target=self._resume_after_choice,
-            args=(pending, value),
-            name=f"learning-choice-{question_id}",
-            daemon=True,
-        ).start()
-        return {"ok": True, "refresh": True, "message": f"已记录为「{label}」"}
-
-    def _resume_after_choice(self, pending: Mapping[str, Any], value: str) -> None:
-        session_id = str(pending.get("session_id") or "")
-        conversation_id = str(pending.get("conversation_id") or "")
-        service = self.ctx.service("conversation") if self.ctx is not None else None
-        if not session_id or self.agent.get_session(session_id) is None:
-            if service is not None:
-                service.append(
-                    conversation_id, "system", "该学情已记录；当前教学会话已结束。"
-                )
-            return
-        label = VALUE_LABELS.get(value, value)
-        prompt = (
-            f"学生对「{pending.get('display_name')}」的选择是：{label}（{value}）。"
-            "该学情已直接写入学情记忆，不要重复调用 learning_upsert。"
-            "请根据这个回答继续教学。"
-        )
-        try:
-            result = self.agent.run(session_id, prompt)
-            if service is not None:
-                service.append(
-                    conversation_id, "assistant", result.final_message or "（没有回答）"
-                )
-        except Exception as exc:  # noqa: BLE001
-            if service is not None:
-                service.append(
-                    conversation_id, "system", f"选择题已记录，但继续教学失败：{exc}"
-                )
-
-    # -- pending persistence -------------------------------------------
-    def _pending_path(self) -> Path:
-        return self.ctx.data_dir / "learning" / "pending.json"
-
-    def _load_pending(self) -> None:
-        try:
-            raw = json.loads(self._pending_path().read_text("utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return
-        if isinstance(raw, dict):
-            self._pending = {
-                str(key): value for key, value in raw.items() if isinstance(value, dict)
-            }
-
-    def _save_pending(self) -> None:
-        if self.ctx is None:
-            return
-        path = self._pending_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(
-            json.dumps(self._pending, ensure_ascii=False, indent=2) + "\n", "utf-8"
-        )
-        temp.replace(path)
-
-    def _teaching_context(self, session_id: str) -> tuple[str, str]:
-        root = self.ctx.data_dir / "sessions" if self.ctx is not None else None
-        if root is None or not root.is_dir():
-            return "", ""
-        for path in root.glob("*/teaching/state.json"):
-            try:
-                state = json.loads(path.read_text("utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if str(state.get("session_id") or "") == session_id:
-                return path.parent.parent.name, str(state.get("conversation_id") or "")
-        return "", ""
-
     # -- UI actions -----------------------------------------------------
     def _remove(self, payload):
         ok = self.store.remove(int(_text(payload, "id") or 0))
@@ -505,7 +252,7 @@ class LearningPlugin(Plugin):
         conversation_id = service.create(
             "learning-admin",
             "修改学情记忆",
-            {"session_id": "", "session_title": "学情记忆"},
+            {},
             transient=True,
         )
         return {
@@ -514,15 +261,18 @@ class LearningPlugin(Plugin):
             "refresh": True,
         }
 
-    def _admin_extra(self, conversation_id: str, context: Mapping[str, Any]):
+    def _admin_controls(self, conversation: Conversation):
+        service = self.ctx.service("conversation")
         return [
             {
+                "id": "learning-admin.controls",
                 "type": BlockType.BUTTONS,
                 "buttons": [
                     {
                         "label": "结束修改对话",
                         "action": "learning.close_admin",
-                        "value": {"conversation_id": conversation_id},
+                        "value": {"conversation_id": conversation.id},
+                        "disabled": service.is_busy(conversation.id),
                         "class": "btn btn-sm",
                     }
                 ],
@@ -531,49 +281,43 @@ class LearningPlugin(Plugin):
 
     def _close_admin(self, payload):
         conversation_id = str(_values(payload).get("conversation_id") or "")
+        service = self.ctx.service("conversation")
+        conversation = service.get(conversation_id) if service is not None else None
+        if conversation is None or conversation.kind != "learning-admin":
+            return {"ok": False, "message": "修改对话已不存在．"}
+        if not service.delete(conversation_id):
+            return {"ok": False, "message": "对话正在处理请求．请等待处理完成后重试．"}
         session_id = self._admin_sessions.pop(conversation_id, "")
         if session_id:
             try:
                 self.agent.close(session_id)
             except Exception:  # noqa: BLE001
                 pass
-        service = self.ctx.service("conversation") if self.ctx is not None else None
-        if service is not None:
-            service.delete(conversation_id)
         return {"ok": True, "refresh": True, "message": "已结束修改对话"}
 
-    def _admin_send(
-        self, conversation_id: str, text: str, context: Mapping[str, Any]
-    ) -> None:
+    def _admin_send(self, conversation: Conversation, text: str) -> None:
         service = self.ctx.service("conversation")
-        if service is None:
-            return
-        session_id = self._admin_sessions.get(conversation_id, "")
+        session_id = self._admin_sessions.get(conversation.id, "")
         if not session_id:
-            try:
-                session = self.agent.create_session(
-                    name="学情修改对话",
-                    role="default",
-                    system_prompt=(
-                        "你是学情记忆管理员。用户会描述要修改的学情；先调用 learning_search "
-                        "找到条目，再用 learning_upsert 修改 value（keywords 由你按 tool "
-                        "描述维护，不要凭空改无关条目）。value 只能是 unknown/impression/"
-                        "understand/proficient/preferred。每次只做用户要求的修改，完成后简短说明。"
-                    ),
-                    tools=[],
-                )
-                session_id = session.id
-                self._admin_sessions[conversation_id] = session_id
-            except Exception as exc:  # noqa: BLE001
-                service.append(conversation_id, "system", f"无法创建对话：{exc}")
-                return
-        try:
-            result = self.agent.run(session_id, text)
-            service.append(
-                conversation_id, "assistant", result.final_message or "（没有回答）"
+            session = self.agent.create_session(
+                name="学情修改对话",
+                role="default",
+                system_prompt=(
+                    "你是学情记忆管理员。用户会描述要修改的学情；先调用 learning_search "
+                    "找到条目，再用 learning_upsert 修改 value（keywords 由你按 tool "
+                    "描述维护，不要凭空改无关条目）。value 只能是 unknown/impression/"
+                    "understand/proficient/preferred。每次只做用户要求的修改，完成后简短说明。"
+                ),
+                tools=[],
             )
-        except Exception as exc:  # noqa: BLE001
-            service.append(conversation_id, "system", f"修改失败：{exc}")
+            session_id = session.id
+            self._admin_sessions[conversation.id] = session_id
+        result = self.agent.run(session_id, text)
+        if result.error:
+            raise RuntimeError(result.error)
+        service.append(
+            conversation.id, "assistant", result.final_message or "（没有回答）"
+        )
         self.refresh()
 
     # -- settings page --------------------------------------------------
@@ -674,4 +418,4 @@ class LearningPlugin(Plugin):
         return blocks
 
 
-__all__ = ["LearningPlugin", "LearningService"]
+__all__ = ["LearningPlugin"]
