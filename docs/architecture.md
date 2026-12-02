@@ -180,17 +180,17 @@ HTTP 和 WebSocket 共用 `auth.json` 登录保护．登录页允许未登录访
 
 ## 持久化与退出
 
-| 路径（相对 `data_dir`）                                          | 内容                                              |
-| ---------------------------------------------------------------- | ------------------------------------------------- |
-| `settings.json`、`auth.json`                                     | 插件设置、登录账号与签名密钥                      |
-| `llm_runtime/`                                                   | 模型与角色 YAML、提供方凭据、SDK 会话、授权工作区 |
-| `sessions/<sid>/meta.json`                                       | 会话元信息                                        |
-| `sessions/<sid>/coverage.json`                                   | 音频与视频处理覆盖区间                            |
-| `sessions/<sid>/transcript.jsonl`、`visual.jsonl`                | 转写与板书记录                                    |
-| `sessions/<sid>/media/`、`vlm/`                                  | 本地录像与融合图                                  |
-| `sessions/<sid>/note_work/`                                      | 片段底稿、笔记工作区与任务状态                    |
-| `sessions/<sid>/lecture_source.md`                               | 发布使用的完整来源                                |
-| `sessions/<sid>/notes/note_{knowledge,gossip,notice}.md`         | 知识、闲话与通知笔记                              |
-| `sessions/<sid>/notes/instant_note_{knowledge,gossip,notice}.md` | 片段预览                                          |
+| 路径（相对 `data_dir`）                                          | 内容                           |
+| ---------------------------------------------------------------- | ------------------------------ |
+| `settings.json`                                                  | 插件设置、模型配置和角色选择器 |
+| `auth.json`                                                      | 登录账号、签名密钥和提供方凭据 |
+| `sessions/<sid>/meta.json`                                       | 会话元信息                     |
+| `sessions/<sid>/coverage.json`                                   | 音频与视频处理覆盖区间         |
+| `sessions/<sid>/transcript.jsonl`、`visual.jsonl`                | 转写与板书记录                 |
+| `sessions/<sid>/media/`、`vlm/`                                  | 本地录像与融合图               |
+| `sessions/<sid>/note_work/`                                      | 片段底稿、笔记工作区与任务状态 |
+| `sessions/<sid>/lecture_source.md`                               | 发布使用的完整来源             |
+| `sessions/<sid>/notes/note_{knowledge,gossip,notice}.md`         | 知识、闲话与通知笔记           |
+| `sessions/<sid>/notes/instant_note_{knowledge,gossip,notice}.md` | 片段预览                       |
 
 媒体流保存在内存，文本日志与覆盖记录供补录和笔记生成使用．退出时先停止输入，再取消分析和笔记任务，关闭 SDK 会话与 Bun 子进程，最后停止时钟和事件总线．

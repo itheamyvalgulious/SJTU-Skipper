@@ -446,7 +446,7 @@ agent.close(writer.id)
 
 `message(session_id, message)` 返回 `{accepted, reason?}`．消息只进入活动 run，立即中断目标回合并在同一任务中继续；`agent.run.ready` 表示开始接纳．关闭目标拒绝消息，不创建空会话．`cancel` 终止整个任务；`close` 取消执行并释放会话．SDK 保存模型历史，Python 的显示记录用于界面展示．
 
-`reopen(session_id, *, name, workspace, system_prompt, role, tools, meta)` 恢复已关闭的 Agent 会话．指针或 transcript 缺失时失败，不回退到创建．业务所有者负责重新进入原任务流程；笔记流水线只恢复已发布的笔记写作，已完成的分段笔记、笔记审阅和问答任务不恢复．
+`reopen(session_id, *, name, workspace, system_prompt, role, tools, meta)` 从同一 Bun 进程保留的记录恢复已关闭的 Agent 会话．记录不可用时，业务插件可用已保存的文稿或消息创建 Agent 会话．
 
 `can_resume(session_id)` 返回 `(bool, reason)`：会话仍活动或运行时已无可用 transcript 时为 `False`．恢复前用它判断，不要直接读取运行时目录．
 

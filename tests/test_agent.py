@@ -447,7 +447,7 @@ def test_runtime_json_survives_restart(tmp_path):
     client = RuntimeClient(tmp_path)
     client.register_role("ask", "ask_instant", "快速问答")
     try:
-        initial = client.call(IpcMethod.INFO)
+        client.call(IpcMethod.INFO)
         directory = client.runtime_dir
         client.call(IpcMethod.CREDENTIALS, provider="deepseek", key="test-key")
         client.call(
@@ -470,13 +470,12 @@ def test_runtime_json_survives_restart(tmp_path):
         assert (tmp_path / "auth.json").stat().st_mode & 0o777 == 0o600
     finally:
         client.close()
-    assert directory.exists()
-    assert directory == tmp_path / "llm_runtime"
-    assert (tmp_path / "llm_runtime" / "bootstrap.json").exists()
+    assert not directory.exists()
     replacement = RuntimeClient(tmp_path)
     replacement.register_role("ask", "ask_instant", "快速问答")
     try:
         restored = replacement.call(IpcMethod.INFO)
+        assert replacement.runtime_dir != directory
         assert (
             json.loads((tmp_path / "settings.json").read_text())["llm.models"]
             == saved["llm.models"]
@@ -495,6 +494,28 @@ def test_runtime_json_survives_restart(tmp_path):
         )
     finally:
         replacement.close()
+
+
+def test_runtime_replaces_directory_after_child_exit(tmp_path):
+    from agent_runtime.client import RuntimeClient
+
+    if shutil.which("bun") is None:
+        pytest.skip("Bun is required for the runtime")
+    client = RuntimeClient(tmp_path)
+    try:
+        client.call(IpcMethod.INFO)
+        directory = client.runtime_dir
+        client.call(IpcMethod.CREATE_SESSION, id="writer")
+        assert (directory / "workspaces" / "writer").is_dir()
+        client._process.terminate()
+        client._process.wait(timeout=5)
+        client.call(IpcMethod.INFO)
+        assert client.runtime_dir != directory
+        assert not directory.exists()
+        with pytest.raises(RuntimeError, match="Unknown session"):
+            client.call(IpcMethod.RUN, session_id="writer", instruction="Continue")
+    finally:
+        client.close()
 
 
 def test_cleanup_does_not_start_runtime(tmp_path, monkeypatch):

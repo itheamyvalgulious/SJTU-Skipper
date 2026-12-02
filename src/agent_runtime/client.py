@@ -20,7 +20,7 @@ class RuntimeClient:
     def __init__(self, data_dir: Path, *, settings=None):
         self.data_dir = Path(data_dir).resolve()
         self._settings = settings
-        self._runtime_dir: Path | None = None
+        self._temporary: tempfile.TemporaryDirectory | None = None
         self._reader: threading.Thread | None = None
         self._process = None
         self._lock = threading.RLock()
@@ -261,9 +261,9 @@ class RuntimeClient:
 
     @property
     def runtime_dir(self) -> Path:
-        if self._runtime_dir is None:
+        if self._temporary is None:
             raise RuntimeError("Agent runtime has not started")
-        return self._runtime_dir
+        return Path(self._temporary.name)
 
     def _settings_store(self):
         from plugins.settings.store import SettingsStore
@@ -333,28 +333,34 @@ class RuntimeClient:
             self.data_dir.mkdir(parents=True, exist_ok=True)
             if self._reader is not None:
                 self._reader.join()
-            # Agent transcripts and session pointers must survive backend
-            # restarts so reopen_session can restore full agent context.
-            self._runtime_dir = self.data_dir / "llm_runtime"
-            self._runtime_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            bootstrap = self.runtime_dir / "bootstrap.json"
-            bootstrap.write_text(
-                json.dumps(self._bootstrap(), ensure_ascii=False), "utf-8"
-            )
-            bootstrap.chmod(0o600)
+            if self._temporary is not None:
+                self._temporary.cleanup()
+                self._temporary = None
+            temporary = tempfile.TemporaryDirectory(prefix="skipper-llm-")
+            root = Path(temporary.name)
+            try:
+                bootstrap = root / "bootstrap.json"
+                bootstrap.write_text(
+                    json.dumps(self._bootstrap(), ensure_ascii=False), "utf-8"
+                )
+                bootstrap.chmod(0o600)
+                entry = Path(__file__).with_name("main.ts")
+                process = subprocess.Popen(
+                    ["bun", str(entry), str(root)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    bufsize=1,
+                )
+            except BaseException:
+                temporary.cleanup()
+                raise
+            self._temporary = temporary
+            self._process = process
             self._reader_error = None
-            entry = Path(__file__).with_name("main.ts")
             self._roles_ready.clear()
-            self._process = subprocess.Popen(
-                ["bun", str(entry), str(self.runtime_dir)],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                bufsize=1,
-            )
-            process = self._process
             self._reader = threading.Thread(
                 target=self._read, args=(process,), daemon=True
             )
@@ -510,7 +516,6 @@ class RuntimeClient:
             process = self._process
             self._closed = True
         if process is None:
-            self._runtime_dir = None
             return
         if process.poll() is None:
             assert process.stdin is not None
@@ -527,4 +532,6 @@ class RuntimeClient:
                     process.wait()
         if self._reader is not None:
             self._reader.join()
-        self._runtime_dir = None
+        if self._temporary is not None:
+            self._temporary.cleanup()
+            self._temporary = None

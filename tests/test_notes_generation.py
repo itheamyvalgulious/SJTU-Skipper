@@ -951,8 +951,6 @@ def test_preview_omits_chunk_titles(tmp_path):
 
 
 def saved_writer(pipeline, sid="lecture"):
-    import json
-
     root = pipeline._directory(sid) / "final" / "frozen"
     root.mkdir(parents=True, exist_ok=True)
     files = {}
@@ -964,11 +962,6 @@ def saved_writer(pipeline, sid="lecture"):
     notes.mkdir(parents=True, exist_ok=True)
     for name in NOTE_HEADERS:
         (notes / name).write_text("# Published\n\nLatest body\n")
-    runtime = pipeline.ctx.data_dir / "llm_runtime"
-    runtime.mkdir(exist_ok=True)
-    transcript = runtime / "writer.jsonl"
-    transcript.write_text(json.dumps({"type": "session", "id": "writer"}) + "\n")
-    (runtime / "session-writer.path").write_text(str(transcript))
     state = pipeline._state(sid)
     state.update(
         phase=NotePhase.PUBLISHED,
@@ -1260,11 +1253,6 @@ def test_initial_failure_cannot_continue(tmp_path, draft):
                 timeout=8,
             )
             writer_id = state["writer"]["session_id"]
-            runtime = tmp_path / "llm_runtime"
-            runtime.mkdir(exist_ok=True)
-            transcript = runtime / f"{writer_id}.jsonl"
-            transcript.write_text("{}\n")
-            (runtime / f"session-{writer_id}.path").write_text(str(transcript))
             assert state["finalize_requested"]
             assert not pipeline.message(
                 {
@@ -1471,58 +1459,6 @@ def test_stale_review_does_not_show_passed(tmp_path):
             assert child["session_id"] == "review-child"
             assert child["review_passed"] is False
             env.pipeline.agent_tasks.clear()
-
-
-def test_continuation_accepts_sdk_title_envelope(tmp_path):
-    import json
-
-    with note_pipeline(tmp_path, lambda session, instruction: note_result()) as env:
-        with env.pipeline.condition:
-            saved_writer(env.pipeline)
-            transcript = tmp_path / "llm_runtime" / "writer.jsonl"
-            transcript.write_text(
-                "\n".join(
-                    json.dumps(entry)
-                    for entry in (
-                        {
-                            "type": "title",
-                            "v": 1,
-                            "title": "",
-                            "updatedAt": "2026-11-17T10:45:13.588Z",
-                            "pad": " " * 174,
-                        },
-                        {
-                            "type": "session",
-                            "version": 3,
-                            "id": "sdk-session",
-                            "timestamp": "2026-11-17T10:45:13.588Z",
-                            "cwd": str(tmp_path),
-                        },
-                        {
-                            "type": "message",
-                            "id": "user-message",
-                            "parentId": None,
-                            "message": {
-                                "role": "user",
-                                "content": [{"type": "text", "text": "Original task"}],
-                            },
-                        },
-                    )
-                )
-                + "\n"
-            )
-            result = env.pipeline.message(
-                {
-                    "session_id": "lecture",
-                    "agent_session_id": "writer",
-                    "message": "Continue",
-                }
-            )
-            assert result == {"ok": True, "refresh": True}
-            assert env.pipeline.writer_messages["lecture"] == ["Continue"]
-            env.pipeline.queue.clear()
-            env.pipeline.writer_messages.clear()
-            env.pipeline.continuations.clear()
 
 
 def test_cancelled_notes_restart_on_explicit_start(tmp_path):
