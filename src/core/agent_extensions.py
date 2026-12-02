@@ -21,6 +21,7 @@ class AgentExtensionTool:
     parameters: dict[str, Any]
     handler: ExtensionHandler
     label: str | None = None
+    needs_student_source: bool = False
 
     def descriptor(self) -> dict[str, Any]:
         result = {
@@ -48,6 +49,7 @@ class AgentExtension:
     prompt: str = ""
     tools: tuple[AgentExtensionTool, ...] = ()
     completion_hooks: tuple[AgentCompletionHook, ...] = ()
+    context: Callable[[str], str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,11 +61,23 @@ class ExtensionSnapshot:
     hook_order: tuple[tuple[str, AgentCompletionHook], ...]
 
     @property
+    def has_context(self) -> bool:
+        return any(item.context is not None for _, item in self.contributions)
+
+    def context(self) -> str:
+        blocks = []
+        for _, item in self.contributions:
+            if item.context is not None and (text := item.context(self.role)):
+                blocks.append(text)
+        return "\n\n".join(blocks)
+
+    @property
     def needs_callbacks(self) -> bool:
-        return bool(self.tools or self.hooks)
+        return bool(self.tools or self.hooks or self.has_context)
 
     def payload(self) -> dict[str, Any]:
         return {
+            **({"context": True} if self.has_context else {}),
             "prompts": [item.prompt for _, item in self.contributions if item.prompt],
             "tools": [tool.descriptor() for tool in self.tools.values()],
             "completion_hooks": [
@@ -90,6 +104,8 @@ class AgentExtensionRegistry:
         self._validate_roles(roles)
         if type(extension.priority) is not int:
             raise TypeError("Extension priority must be an integer")
+        if extension.context is not None and not callable(extension.context):
+            raise TypeError("Extension context must be callable")
         tools: dict[str, AgentExtensionTool] = {}
         hooks: dict[str, AgentCompletionHook] = {}
         for tool in extension.tools:

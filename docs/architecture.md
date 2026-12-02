@@ -188,18 +188,24 @@ HTTP 和 WebSocket 共用 `auth.json` 登录保护．登录页允许未登录访
 
 ## 持久化与退出
 
-| 路径（相对 `data_dir`）                                          | 内容                           |
-| ---------------------------------------------------------------- | ------------------------------ |
-| `settings.json`                                                  | 插件设置、模型配置和角色选择器 |
-| `auth.json`                                                      | 登录账号、签名密钥和提供方凭据 |
-| `sessions/<sid>/meta.json`                                       | 会话元信息                     |
-| `sessions/<sid>/coverage.json`                                   | 音频与视频处理覆盖区间         |
-| `sessions/<sid>/transcript.jsonl`、`visual.jsonl`                | 转写与板书记录                 |
-| `sessions/<sid>/media/`、`vlm/`                                  | 本地录像与融合图               |
-| `sessions/<sid>/note_work/`                                      | 片段底稿、笔记工作区与任务状态 |
-| `sessions/<sid>/lecture_source.md`                               | 发布使用的完整来源             |
-| `sessions/<sid>/notes/note_{knowledge,gossip,notice}.md`         | 知识、闲话与通知笔记           |
-| `sessions/<sid>/notes/instant_note_{knowledge,gossip,notice}.md` | 片段预览                       |
-| `conversations/<id>/`                                            | 教学对话、消息和已发布的教案   |
+| 路径（相对 `data_dir`）                                          | 内容                               |
+| ---------------------------------------------------------------- | ---------------------------------- |
+| `settings.json`                                                  | 插件设置、模型配置和角色选择器     |
+| `auth.json`                                                      | 登录账号、签名密钥和提供方凭据     |
+| `sessions/<sid>/meta.json`                                       | 会话元信息                         |
+| `sessions/<sid>/coverage.json`                                   | 音频与视频处理覆盖区间             |
+| `sessions/<sid>/transcript.jsonl`、`visual.jsonl`                | 转写与板书记录                     |
+| `sessions/<sid>/media/`、`vlm/`                                  | 本地录像与融合图                   |
+| `sessions/<sid>/note_work/`                                      | 片段底稿、笔记工作区与任务状态     |
+| `sessions/<sid>/lecture_source.md`                               | 发布使用的完整来源                 |
+| `sessions/<sid>/notes/note_{knowledge,gossip,notice}.md`         | 知识、闲话与通知笔记               |
+| `sessions/<sid>/notes/instant_note_{knowledge,gossip,notice}.md` | 片段预览                           |
+| `conversations/<id>/`                                            | 教学对话、消息和已发布的教案       |
+| `preference/preferences.sqlite3`                                 | 偏好与待确认建议                   |
+| `learning/assessments.sqlite3`                                   | 学情、待确认建议与可重建的向量索引 |
 
 媒体流保存在内存，文本日志与覆盖记录供补录和笔记生成使用．退出时先停止输入，再取消分析和笔记任务，关闭 SDK 会话与 Bun 子进程，最后停止时钟和事件总线．
+
+同一数据目录的登录账号共用偏好和学情．学情检索使用单独配置的 OpenAI 兼容向量端点．更换端点或模型后，检索按需生成向量，保留已确认学情．
+
+学情用英文知识点名称建立索引，Agent 用英文查询．判断依据只保存转写后的内容．

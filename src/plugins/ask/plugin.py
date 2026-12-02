@@ -229,6 +229,11 @@ class AskPlugin(Plugin):
             history_chars=self._history_chars,
         )
         prompt = self._build_prompt(path, context, selection, intensity, course_name)
+        question = str(context["question"])
+
+        def student_source() -> tuple[str, ...]:
+            return (question,)
+
         files = (
             self._workspace_files(path) if intensity == AskIntensity.RESEARCH else {}
         )
@@ -249,6 +254,7 @@ class AskPlugin(Plugin):
                     name=f"ask-{qa_id}",
                     agent=profile,
                     workspace=FileWorkspace(frozen, readonly=frozen),
+                    student_source=student_source,
                     meta={
                         "role": ExecutionRole.QUESTION_ANSWER,
                         "qa_id": qa_id,
@@ -309,7 +315,7 @@ class AskPlugin(Plugin):
                 f"可用 read、grep、glob 核对完整授权材料．可读文件：{readable}．"
             )
         else:
-            instructions = "材料已经足够，直接回答；本题没有工具可用。"
+            instructions = "本题没有文件工具．"
         return ASK_PROMPT_TEMPLATE.format(
             course_name=course_name,
             file_label=self._doc_label(name),

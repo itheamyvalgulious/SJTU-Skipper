@@ -176,8 +176,8 @@ class SettingsService:
     the store or the listener list.  ``get`` returns real values (including
     secrets); ``all(public=True)`` masks them.  Every accepted change emits
     ``settings.changed`` with ``key`` / ``old`` / ``new`` when an ``emit``
-    callable was supplied. External plugins observe changes through that
-    event, never by registering listeners here.
+    callable was supplied. Secret values are masked in the event. External
+    plugins observe changes through that event.
     """
 
     def __init__(
@@ -252,6 +252,9 @@ class SettingsService:
     def _emit_changed(self, key: str, old: Any, new: Any) -> None:
         if self._emit is None:
             return
+        spec = self.get_spec(key)
+        if spec is not None and spec.secret:
+            old, new = spec.mask(old), spec.mask(new)
         try:
             self._emit(CHANGED_EVENT, key=key, old=old, new=new)
         except Exception:  # noqa: BLE001 - bus must not break saving
@@ -360,11 +363,13 @@ class SettingsService:
         self._notify(f"set:{key}")
         return coerced
 
-    def set_many(self, values: Mapping[str, Any]) -> dict[str, Any]:
-        """Validate every value first, then persist them in one write.
+    def set_many(
+        self, values: Mapping[str, Any], *, clear_secrets: bool = False
+    ) -> dict[str, Any]:
+        """Validate every value, then persist all values in one write.
 
-        Secret entries that are empty or equal to the mask are skipped, which
-        lets a form round-trip without leaking or clobbering the real secret.
+        Skip blank or masked secrets. If clear_secrets is true, a None value
+        clears a nullable secret in the same write.
         """
 
         if not isinstance(values, Mapping):
@@ -376,7 +381,8 @@ class SettingsService:
         for key, value in values.items():
             spec = specs.get(key)
             if spec is not None and spec.is_secret_value(value):
-                continue
+                if not (clear_secrets and value is None and spec.nullable):
+                    continue
             coerced = (
                 spec.coerce(value) if spec is not None else _ensure_jsonable(key, value)
             )

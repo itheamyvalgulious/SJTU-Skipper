@@ -4,7 +4,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, Sequence
 
 from core.agent_extensions import ExtensionSnapshot
 from core.agent_types import AgentRole, AgentSessionInfo
@@ -30,6 +30,7 @@ class AgentSession:
     runtime_ready: bool = False
     meta: dict[str, Any] = field(default_factory=dict)
     compaction: dict[str, Any] = field(default_factory=dict)
+    student_source: Callable[[], Sequence[str]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {

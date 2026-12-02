@@ -974,7 +974,29 @@ export class Runtime {
             })
           : undefined;
         const events: Emit = (name, data) => this.sessions.get(id)?.emit(name, data);
-        const compaction: ExtensionFactory = (api) => {
+        const sessionHooks: ExtensionFactory = (api) => {
+          if (extensions.context) {
+            api.on("context", async ({ messages }) => {
+              if (messages.every((message) => message.role === "user" && message.steering)) return;
+              if (!this.callback) throw new Error("Runtime callback handler is unavailable");
+              const text = await this.callback({
+                session_id: id,
+                role,
+                kind: "context",
+                name: "context",
+                arguments: {},
+              });
+              if (typeof text !== "string") throw new TypeError("Extension context must be text");
+              if (text) {
+                return {
+                  messages: [
+                    { role: "user", synthetic: true, content: text, timestamp: 0 },
+                    ...messages,
+                  ],
+                };
+              }
+            });
+          }
           api.on("before_provider_request", (event) =>
             providerView(event.payload, [cwd, this.root, process.cwd()]),
           );
@@ -1065,9 +1087,9 @@ export class Runtime {
           ),
           preloadedPreparedExtensions: [
             {
-              path: "<classroom-compaction>",
-              resolvedPath: "<classroom-compaction>",
-              factory: compaction,
+              path: "<classroom-session>",
+              resolvedPath: "<classroom-session>",
+              factory: sessionHooks,
               error: null,
             },
           ],

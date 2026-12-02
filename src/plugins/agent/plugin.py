@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 
 from core.agent_extensions import AgentExtension, AgentExtensionRegistry
@@ -40,15 +40,13 @@ class AgentService:
         self._agents: dict[str, AgentProfile] = {}
         self._lock = threading.RLock()
         self._extensions = AgentExtensionRegistry(self._runtime.list_roles)
-        self._prompt_providers: dict[str, tuple[Any, tuple[str, ...], int]] = {}
-        self._prompt_lock = threading.RLock()
         self._callbacks_ready = False
 
     def list_roles(self) -> list[dict[str, Any]]:
         return self._runtime.list_roles()
 
     def supports_callbacks(self) -> bool:
-        """Whether the runtime can execute extension tools/hooks."""
+        """Return whether the runtime can call Python extension handlers."""
 
         return callable(getattr(self._runtime, "set_callback_handler", None))
 
@@ -57,48 +55,6 @@ class AgentService:
 
     def unregister_extensions(self, owner: str) -> None:
         self._extensions.unregister(owner)
-
-    def register_prompt_provider(
-        self,
-        owner: str,
-        provider: Any,
-        *,
-        roles: tuple[str, ...] | list[str] = ("*",),
-        priority: int = 0,
-    ) -> None:
-        """Register dynamic context injected before every agent turn."""
-
-        if not owner or not callable(provider):
-            raise ValueError("Prompt provider requires an owner and a callable")
-        with self._prompt_lock:
-            self._prompt_providers[owner] = (
-                provider,
-                tuple(str(role) for role in roles),
-                int(priority),
-            )
-
-    def unregister_prompt_provider(self, owner: str) -> None:
-        with self._prompt_lock:
-            self._prompt_providers.pop(owner, None)
-
-    def _prompt_context(self, session: AgentSession) -> str:
-        with self._prompt_lock:
-            entries = sorted(
-                self._prompt_providers.values(),
-                key=lambda item: item[2],
-            )
-        blocks: list[str] = []
-        for provider, roles, _priority in entries:
-            if "*" not in roles and session.role not in roles:
-                continue
-            try:
-                text = str(provider(session.role, session.meta) or "").strip()
-            except Exception:  # noqa: BLE001 - context providers are best effort
-                self._ctx.logger.warning("prompt provider failed", exc_info=True)
-                continue
-            if text:
-                blocks.append(text)
-        return "\n\n".join(blocks)
 
     def _prepare_extensions(self, session: AgentSession) -> None:
         review = session.meta.get("review")
@@ -149,6 +105,10 @@ class AgentService:
             if role != snapshot.role:
                 raise PermissionError(f"Extension callback role does not match: {role}")
         arguments = request["arguments"]
+        if request["kind"] == "context":
+            if request["name"] != "context" or not snapshot.has_context:
+                raise KeyError(f"Extension context is not declared for role {role}")
+            return snapshot.context()
         workspace = dict(arguments["workspace"])
         if set(workspace) - set(session.workspace.names):
             raise PermissionError(
@@ -163,6 +123,8 @@ class AgentService:
                     f"Extension tool is not declared for role {role}: {name}"
                 )
             context["parameters"] = arguments["parameters"]
+            if tool.needs_student_source and session.student_source is not None:
+                context["student_source"] = session.student_source
             return tool.handler(context)
         if request["kind"] == "completion_hook":
             hook = snapshot.hooks.get(name)
@@ -203,6 +165,7 @@ class AgentService:
         tools: list[str | AgentTool] | None = None,
         compaction: Mapping[str, Any] | None = None,
         meta: Mapping[str, Any] | None = None,
+        student_source: Callable[[], Sequence[str]] | None = None,
     ) -> AgentSessionInfo:
         if isinstance(agent, str):
             with self._lock:
@@ -244,6 +207,7 @@ class AgentService:
             tools=names,
             compaction=dict(compaction or {}),
             meta=dict(meta or {}),
+            student_source=student_source,
         )
         self._prepare_extensions(session)
         with self._lock:
@@ -314,10 +278,6 @@ class AgentService:
         session = self._session(session_id)
         if session is not None and session.cancelled.is_set():
             return {"accepted": False, "reason": "Agent session is closing"}
-        if session is not None:
-            context = self._prompt_context(session)
-            if context:
-                message = context + "\n\n" + message
         # Bun owns reviewer sessions and checks admission for every exact ID.
         try:
             result = self._runtime.call(
@@ -434,9 +394,6 @@ class AgentService:
                 raise RuntimeError("Agent run cancelled")
             if not session.runtime_ready:
                 self._create_runtime_session(session)
-            context = self._prompt_context(session)
-            if context:
-                user_input = context + "\n\n" + user_input
             session.step = 0
             self._emit(AgentEventType.RUN_STARTED, session, 0, on_event)
             completed = False

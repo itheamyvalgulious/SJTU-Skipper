@@ -785,6 +785,99 @@ def test_extensions_are_role_scoped(tmp_path):
         runtime.stop()
 
 
+def test_dynamic_context_uses_the_declared_session_role(tmp_path):
+    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
+    current = "first"
+    try:
+        agent.register_extension(
+            "preference",
+            AgentExtension(
+                id="student",
+                roles=("ask_research", "note_review"),
+                context=lambda role: f"{role}: {current}",
+            ),
+        )
+        ask = agent.create_session("ask", role="ask_research")
+        note = agent.create_session(
+            "note", role="note_writer", meta={"review": {"role": "note_review"}}
+        )
+        assert sdk.sessions[ask.id]["extensions"]["context"] is True
+        assert "context" not in sdk.sessions[note.id]["extensions"]
+        assert sdk.sessions[note.id]["extensions"]["reviewer"]["context"] is True
+        request = {
+            "session_id": ask.id,
+            "role": "ask_research",
+            "kind": "context",
+            "name": "context",
+            "arguments": {},
+        }
+        assert sdk.callback_handler(request) == "ask_research: first"
+        current = "second"
+        assert sdk.callback_handler(request) == "ask_research: second"
+        reviewer = {**request, "session_id": note.id + "-review", "role": "note_review"}
+        assert sdk.callback_handler(reviewer) == "note_review: second"
+        with pytest.raises(PermissionError, match="role"):
+            sdk.callback_handler({**reviewer, "role": "ask_research"})
+        with pytest.raises(PermissionError, match="role"):
+            sdk.callback_handler({**request, "role": "note_review"})
+        with pytest.raises(KeyError, match="not declared"):
+            sdk.callback_handler(
+                {**request, "session_id": note.id, "role": "note_writer"}
+            )
+    finally:
+        runtime.stop()
+
+
+def test_student_source_stays_local_and_requires_tool_opt_in(tmp_path):
+    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
+    utterances = ["First student message"]
+    seen = {}
+
+    def opted_in(context):
+        seen["source"] = context["student_source"]()
+
+    def ordinary(context):
+        seen["ordinary"] = "student_source" in context
+
+    try:
+        agent.register_extension(
+            "learning",
+            AgentExtension(
+                id="source",
+                roles=("ask_research",),
+                tools=(
+                    AgentExtensionTool(
+                        name="record",
+                        description="Read student evidence.",
+                        parameters={"type": "object"},
+                        handler=opted_in,
+                        needs_student_source=True,
+                    ),
+                    _custom_tool("lookup", handler=ordinary),
+                ),
+            ),
+        )
+        session = agent.create_session(
+            "ask", role="ask_research", student_source=lambda: tuple(utterances)
+        )
+        declaration = sdk.sessions[session.id]
+        assert "student_source" not in declaration["meta"]
+        assert utterances[0] not in repr(declaration)
+        request = {
+            "session_id": session.id,
+            "role": "ask_research",
+            "kind": "tool",
+            "name": "lookup",
+            "arguments": {"parameters": {}, "workspace": {}},
+        }
+        sdk.callback_handler(request)
+        utterances.append("Accepted student follow-up")
+        sdk.callback_handler({**request, "name": "record"})
+        assert seen == {"ordinary": False, "source": tuple(utterances)}
+    finally:
+        runtime.stop()
+
+
 def test_prompt_extensions_do_not_require_callbacks(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path)
     try:

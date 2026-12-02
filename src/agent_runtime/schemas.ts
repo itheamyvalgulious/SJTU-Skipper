@@ -262,6 +262,7 @@ const roleSetParams = type({
   selector: nonemptyString,
 });
 const extensionFields = {
+  "context?": "true",
   "prompts?": "string[]",
   "tools?": type({
     name: nonemptyString,

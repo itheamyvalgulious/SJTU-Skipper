@@ -6,7 +6,7 @@ import type { SessionExtensions } from "./schemas";
 export interface CallbackRequest {
   session_id: string;
   role: string;
-  kind: "tool" | "completion_hook";
+  kind: "tool" | "completion_hook" | "context";
   name: string;
   arguments: Record<string, unknown>;
 }

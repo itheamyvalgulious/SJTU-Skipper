@@ -550,6 +550,10 @@ agent.register_extension(ctx.plugin_id, AgentExtension(
 
 自定义处理函数是受信任的 Python 代码，不受文件工具沙箱限制．插件必须遵守工作区授权和任务的只读要求．
 
+`AgentExtension.context` 接收实际执行角色并返回文本．SDK 在每次完整的模型请求前读取文本，不追加到消息历史．
+
+`create_session(student_source=...)` 可绑定读取用户原话的 Python 函数．仅声明 `needs_student_source=True` 的工具可在回调中取得该函数．
+
 服务在创建和重开会话时保存注册表快照．注册表变化不改变运行中会话的扩展与回调．`unregister_extensions(owner)` 和插件卸载会移除该所有者对后续会话的扩展．以插件 ID 作为 `owner`，才能在卸载时自动清理．
 
 ### 审阅声明与传输字段
@@ -579,13 +583,14 @@ meta = {
   prompts: string[],
   tools: {name, description, parameters, label?}[],
   completion_hooks: {owner: string, id: string, priority: integer}[],
-  reviewer: {prompts, tools, completion_hooks}
+  context?: boolean,
+  reviewer: {prompts, tools, completion_hooks, context?}
 }
 ```
 
 扩展数组默认为空．Python 按 `meta.review.role` 生成 `reviewer` 的扩展．审阅回调的会话 ID 为父会话 ID 加 `-review`．
 
-运行时回调包含 `{session_id, role, kind, name, arguments}`．`kind` 为 `tool` 或 `completion_hook`．工具参数为 `{parameters, workspace}`，钩子参数为 `{text, workspace, tool_calls}`．工具回调名称为工具名，钩子回调名称为 `owner/id`．Python 按会话快照分派回调，拒绝未知会话、角色、工具和钩子．
+运行时回调包含 `{session_id, role, kind, name, arguments}`．工具回调的 `kind` 为 `tool`，名称为工具名，参数为 `{parameters, workspace}`．完成钩子的 `kind` 为 `completion_hook`，名称为 `owner/id`，参数为 `{text, workspace, tool_calls}`．上下文回调的 `kind` 与名称均为 `context`，参数为空对象．Python 按会话快照验证身份并分派．
 
 ## 文件与数据目录
 

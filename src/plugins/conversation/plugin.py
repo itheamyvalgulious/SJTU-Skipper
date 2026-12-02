@@ -368,6 +368,13 @@ class _Conversations:
         with self._lock:
             return self._items.get(str(conversation_id))
 
+    def user_messages(self, conversation_id: str) -> tuple[str, ...]:
+        with self._lock:
+            conversation = self._items[conversation_id]
+            return tuple(
+                row["text"] for row in conversation.messages() if row["role"] == "user"
+            )
+
     def append(self, conversation_id, role, text) -> None:
         with self._lock:
             conversation = self._items.get(str(conversation_id))

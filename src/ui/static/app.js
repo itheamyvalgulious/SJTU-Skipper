@@ -2228,6 +2228,10 @@
         node.remove();
       }
     }
+    for (const node of wanted) {
+      const form = node.firstElementChild;
+      if (form?._resultPanel) syncFormFallback(form);
+    }
     parent._deferred = deferred;
     return !deferred;
   }
@@ -3135,7 +3139,12 @@
       }
       return row;
     }
-    if (type === BLOCK_TYPE.FORM) return el("div", { class: "block" }, [renderForm(block)]);
+    if (type === BLOCK_TYPE.FORM) {
+      const form = renderForm(block);
+      if (!block.result) return el("div", { class: "block" }, [form]);
+      form._resultPanel = el("div", { "aria-live": "polite" });
+      return el("div", { class: "block" }, [form, form._resultPanel]);
+    }
     if (type === BLOCK_TYPE.SCHEMA_FORM)
       return el("div", { class: "block" }, [renderSchemaForm(block)]);
     if (type === BLOCK_TYPE.LOG) return el("div", { class: "block" }, [renderLog(block)]);
@@ -4358,12 +4367,45 @@
     postAction(input.dataset.changeAction, values);
   });
 
+  function syncFormFallback(form) {
+    const block = form.parentElement?._block;
+    const fallbackId = block?.result?.fallback_id;
+    if (!fallbackId) return;
+    const siblings = form.parentElement.parentElement?.children ?? [];
+    for (const node of siblings) {
+      if (node._block?.id === fallbackId) {
+        node.hidden = form._resultPanel.childElementCount > 0;
+        break;
+      }
+    }
+  }
+
+  async function submitResultForm(form, values) {
+    const request = (form._resultRequest ?? 0) + 1;
+    form._resultRequest = request;
+    const result = await postAction(form.dataset.action, values, null, null, true);
+    const blocks = result?.data?.blocks;
+    if (
+      !result?.ok ||
+      !form.isConnected ||
+      form._resultRequest !== request ||
+      (blocks !== null && !Array.isArray(blocks))
+    )
+      return;
+    form._resultPanel.replaceChildren(renderBlocks(blocks));
+    syncFormFallback(form);
+  }
+
   document.addEventListener("submit", async (event) => {
     const form = event.target.closest("form[data-action]");
     if (!form) return;
     event.preventDefault();
     const composer = form.classList.contains("conv-composer");
     const values = formValues(form);
+    if (form._resultPanel) {
+      await submitResultForm(form, values);
+      return;
+    }
     if (!composer) {
       await postAction(form.dataset.action, values);
       return;

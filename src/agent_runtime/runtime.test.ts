@@ -757,6 +757,123 @@ test("configured instructions remain ordered user messages", async () => {
   }
 });
 
+test("request context changes without changing conversation history", async () => {
+  const requests: ModelRequest[] = [];
+  const events: unknown[] = [];
+  let context = "ASK_ONLY_A";
+  const fixture = await localRuntime(
+    (body) => {
+      requests.push(body);
+      if (requests.length === 1) return sse(modelTool("lookup", {}, "first-lookup"));
+      return sse(modelText("Answer"));
+    },
+    async (request) => {
+      if (request.kind === "tool") {
+        context = "ASK_ONLY_B";
+        return { content: [{ type: "text", text: "Found" }], details: {} };
+      }
+      expect(request).toEqual({
+        session_id: "ask-context",
+        role: "ask_instant",
+        kind: "context",
+        name: "context",
+        arguments: {},
+      });
+      return context;
+    },
+  );
+  try {
+    const { runtime, root } = fixture;
+    const emit = (event: string, data: unknown) => events.push({ event, data });
+    const session = {
+      id: "ask-context",
+      role: "ask_instant",
+      compaction: {
+        "compaction.methodOrder": ["soft"],
+        "compaction.keepRecentTokens": 1,
+      },
+      extensions: {
+        context: true,
+        tools: [
+          {
+            name: "lookup",
+            description: "Find a value.",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      },
+    };
+    await runtime.dispatch(IpcMethod.CREATE_SESSION, session, emit);
+    await runtime.dispatch(
+      IpcMethod.RUN,
+      {
+        session_id: session.id,
+        instruction: "Actual student question",
+        follow_ups: ["Actual follow-up"],
+      },
+      emit,
+    );
+    expect(requests).toHaveLength(3);
+    const firstMessages = userTexts(requests[0]);
+    expect(firstMessages).toHaveLength(2);
+    expect(firstMessages[0].trimEnd().endsWith("ASK_ONLY_A")).toBe(true);
+    expect(firstMessages[1]).toBe("Actual student question");
+    for (const request of requests.slice(1)) {
+      const payload = JSON.stringify(request.messages);
+      expect(payload).not.toContain("ASK_ONLY_A");
+      expect(payload.match(/ASK_ONLY_B/g)).toHaveLength(1);
+      expect(payload).toContain("Actual student question");
+    }
+    expect(JSON.stringify(requests[2].messages)).toContain("Actual follow-up");
+    // biome-ignore lint/complexity/useLiteralKeys: Bracket notation allows test access to a private field.
+    const messages = JSON.stringify(runtime["sessions"].get(session.id)?.session.messages);
+    expect(messages).toContain("Actual student question");
+    expect(messages).toContain("Actual follow-up");
+    expect(messages).not.toContain("ASK_ONLY_");
+
+    await runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      { id: "note-context", role: "note_chunk" },
+      emit,
+    );
+    await runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "note-context", instruction: "Write notes" },
+      emit,
+    );
+    expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain("ASK_ONLY_");
+
+    const beforeCompaction = requests.length;
+    await runtime.dispatch(IpcMethod.COMPACT, { session_id: session.id }, emit);
+    expect(requests.length).toBeGreaterThan(beforeCompaction);
+    expect(JSON.stringify(requests.slice(beforeCompaction))).not.toContain("ASK_ONLY_");
+    await runtime.dispatch(IpcMethod.CLOSE_SESSION, { session_id: session.id }, emit);
+    const pointer = await Bun.file(path.join(root, `session-${session.id}.path`)).text();
+    const transcript = await Bun.file(pointer).text();
+    expect(transcript).toContain("Actual student question");
+    expect(transcript).toContain("Actual follow-up");
+    expect(transcript).not.toContain("ASK_ONLY_");
+
+    await runtime.dispatch(IpcMethod.REOPEN_SESSION, session, emit);
+    await runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: session.id, instruction: "Question after reopening" },
+      emit,
+    );
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain("ASK_ONLY_B");
+    context = "";
+    await runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: session.id, instruction: "New question" },
+      emit,
+    );
+    expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain("ASK_ONLY_");
+    expect(JSON.stringify(events)).not.toContain("ASK_ONLY_");
+  } finally {
+    await fixture.close();
+  }
+});
+
 const reviewScope = {
   role: "note_review",
   targets: ["note_knowledge.md", "note_gossip.md", "note_notice.md"],
@@ -887,8 +1004,19 @@ test("an accepted review survives a harmless user message", async () => {
   const writerStarted = Promise.withResolvers<void>();
   let reviews = 0;
   let writers = 0;
+  const projected: RuntimeCallback = async ({ role, session_id }) => {
+    if (session_id === "accepted-review") {
+      expect(role).toBe("note_review");
+      return "REVIEW_CONTEXT";
+    }
+    expect(session_id).toBe("accepted");
+    expect(role).toBe("note_writer");
+    return "WRITER_CONTEXT";
+  };
   const fixture = await localRuntime((body) => {
     if (JSON.stringify(body.messages).includes("ACCEPTED_REVIEW")) {
+      expect(JSON.stringify(body.messages)).toContain("REVIEW_CONTEXT");
+      expect(JSON.stringify(body.messages)).not.toContain("WRITER_CONTEXT");
       ++reviews;
       return sse(
         modelText(
@@ -901,6 +1029,9 @@ test("an accepted review survives a harmless user message", async () => {
         ),
       );
     }
+    const payload = JSON.stringify(body.messages);
+    expect(payload.match(/WRITER_CONTEXT/g)).toHaveLength(1);
+    expect(payload).not.toContain("REVIEW_CONTEXT");
     ++writers;
     if (writers === 1) return sse(modelTool("review_notes", {}, "accepted-review"));
     if (writers === 2)
@@ -918,8 +1049,9 @@ test("an accepted review survives a harmless user message", async () => {
         { headers: { "Content-Type": "text/event-stream" } },
       );
     expect(userTexts(body).at(-1)).toBe(nativeSteeringText("Keep the accepted notes unchanged"));
+    expect(payload.match(/Keep the accepted notes unchanged/g)).toHaveLength(1);
     return sse(modelText("Finished"));
-  });
+  }, projected);
   try {
     const files: Record<string, string> = {};
     for (const name of [
@@ -935,6 +1067,8 @@ test("an accepted review survives a harmless user message", async () => {
       IpcMethod.CREATE_SESSION,
       {
         id: "accepted",
+        role: "note_writer",
+        extensions: { context: true, reviewer: { context: true } },
         files,
         meta: {
           review: { system: "ACCEPTED_REVIEW", prompt: "Review", maxRounds: 1, ...reviewScope },

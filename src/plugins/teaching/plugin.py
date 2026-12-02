@@ -6,6 +6,7 @@ import json
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -208,6 +209,9 @@ class TeachingPlugin(Plugin):
             role=PLAN_ROLE if planning else KIND,
             system_prompt=None if planning else TUTOR_PROMPT,
             workspace=workspace,
+            student_source=None
+            if planning
+            else partial(self.conversations.user_messages, conversation.id),
             tools=[*READ_TOOLS, AgentToolName.WRITE, AgentToolName.EDIT]
             if planning
             else list(READ_TOOLS),
