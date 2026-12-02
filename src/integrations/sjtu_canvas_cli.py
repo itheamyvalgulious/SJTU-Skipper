@@ -72,9 +72,7 @@ def _course_label(course: dict[str, Any]) -> str:
     return f"[{course['id']}] {course['name']}" + (f" ({details})" if details else "")
 
 
-def _resolve_assignment(
-    catalog: SJTUCatalog, course_id: str, identifier: str
-) -> int:
+def _resolve_assignment(catalog: SJTUCatalog, course_id: str, identifier: str) -> int:
     """Resolve a numeric assignment ID or a unique name keyword."""
 
     text = identifier.strip()
@@ -310,8 +308,7 @@ def _cmd_submit(catalog: SJTUCatalog, args: argparse.Namespace) -> None:
     print(_course_label(course))
     if result["status"] == "dry_run":
         print(
-            f"[预检] 作业 [{result['assignment']['id']}] "
-            f"{result['assignment']['name']}"
+            f"[预检] 作业 [{result['assignment']['id']}] {result['assignment']['name']}"
         )
         print(f"    提交类型：{result['submission_type']}")
         for f in result["files"]:
@@ -330,13 +327,11 @@ def _cmd_submit(catalog: SJTUCatalog, args: argparse.Namespace) -> None:
         return
 
     print(
-        f"[已提交] 作业 [{result['assignment_id']}] "
-        f"{result.get('assignment_name', '')}"
+        f"[已提交] 作业 [{result['assignment_id']}] {result.get('assignment_name', '')}"
     )
     print(
         f"    submitted={_fmt_time(result['submitted_at'])}"
-        f"  attempt={result['attempt']}"
-        + ("  late" if result["late"] else "")
+        f"  attempt={result['attempt']}" + ("  late" if result["late"] else "")
     )
     for f in result["files"]:
         print(f"    附件：{f['name']} (file_id={f['file_id']})")
@@ -445,9 +440,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="要提交的本地文件，可重复（online_upload 类型）。",
     )
     submit.add_argument("--text", help="在线文本内容（online_text_entry 类型）。")
-    submit.add_argument(
-        "--text-file", help="从本地文件读取在线文本内容（UTF-8）。"
-    )
+    submit.add_argument("--text-file", help="从本地文件读取在线文本内容（UTF-8）。")
     submit.add_argument("--url", help="要提交的 URL（online_url 类型）。")
     submit.add_argument("--comment", help="随提交附上的留言。")
     submit.add_argument(

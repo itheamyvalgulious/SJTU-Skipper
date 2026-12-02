@@ -377,9 +377,7 @@ class CanvasClient:
         if not content_type:
             import mimetypes
 
-            content_type = (
-                mimetypes.guess_type(name)[0] or "application/octet-stream"
-            )
+            content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
 
         slot = self._post_json(
             f"/api/v1/courses/{course_id}/assignments/{assignment_id}"
@@ -415,9 +413,7 @@ class CanvasClient:
                     response.status_code,
                     "Canvas upload redirected without a Location header.",
                 )
-            same_host = (
-                urlparse(location).netloc == urlparse(self.base_url).netloc
-            )
+            same_host = urlparse(location).netloc == urlparse(self.base_url).netloc
             response = self._request(
                 "GET", location, authorized=same_host, follow_redirects=True
             )
@@ -439,8 +435,7 @@ class CanvasClient:
                 ) from exc
         raise CanvasAPIError(
             response.status_code,
-            f"Canvas upload for {name} returned no file id: "
-            f"{str(payload)[:200]}",
+            f"Canvas upload for {name} returned no file id: {str(payload)[:200]}",
         )
 
     def submit_assignment(

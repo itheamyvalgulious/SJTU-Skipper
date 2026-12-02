@@ -38,8 +38,7 @@ def test_read_log_ignores_partial_trailing_line(tmp_path):
 
     path = tmp_path / "transcript.jsonl"
     path.write_text(
-        '{"start": 0, "end": 1, "text": "ok"}\n'
-        '{"start": 1, "end": 2, "text": "partial',
+        '{"start": 0, "end": 1, "text": "ok"}\n{"start": 1, "end": 2, "text": "partial',
         encoding="utf-8",
     )
     assert [record["text"] for record in read_log(path)] == ["ok"]
@@ -1530,9 +1529,7 @@ def test_cancelled_notes_restart_on_explicit_start(tmp_path):
     def run(session, instruction):
         return write_notes(session, "Resumed note")
 
-    with note_pipeline(
-        tmp_path, run, settings={"notes.chunks_enabled": False}
-    ) as env:
+    with note_pipeline(tmp_path, run, settings={"notes.chunks_enabled": False}) as env:
         session = env.hub.start_session("resume-notes")
         session.transcript.append("Resumed theorem", start=0, end=2)
         env.hub.end_session()
@@ -1544,8 +1541,9 @@ def test_cancelled_notes_restart_on_explicit_start(tmp_path):
 
         assert env.pipeline.start(session.session_id)
         env.wait_until(
-            lambda: env.pipeline.status(session.session_id)["phase"]
-            == NotePhase.PUBLISHED
+            lambda: (
+                env.pipeline.status(session.session_id)["phase"] == NotePhase.PUBLISHED
+            )
         )
         source = env.pipeline.source_path(session.session_id).read_text()
         assert "Resumed theorem" in source

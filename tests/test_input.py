@@ -803,12 +803,8 @@ class TestInputPluginUI:
         plugin.setup(ctx)
         try:
             session = ctx.streams.current
-            ctx.services.register(
-                "stt", SimpleNamespace(enabled=lambda: True)
-            )
-            ctx.services.register(
-                "vlm", SimpleNamespace(enabled=lambda: True)
-            )
+            ctx.services.register("stt", SimpleNamespace(enabled=lambda: True))
+            ctx.services.register("vlm", SimpleNamespace(enabled=lambda: True))
             download = {
                 "status": DownloadState.PROGRESS,
                 "received": 831,
@@ -827,9 +823,7 @@ class TestInputPluginUI:
                 total=600,
                 progress_only=True,
             )
-            download_block = [
-                b for b in blocks if b["type"] == BlockType.PROGRESS
-            ][1]
+            download_block = [b for b in blocks if b["type"] == BlockType.PROGRESS][1]
             assert "第 1/2 段" in download_block["label"]
             assert download_block["value"] == 1.0
             assert "indeterminate" not in download_block
@@ -844,9 +838,7 @@ class TestInputPluginUI:
                 total=600,
                 progress_only=True,
             )
-            download_block = [
-                b for b in blocks if b["type"] == BlockType.PROGRESS
-            ][1]
+            download_block = [b for b in blocks if b["type"] == BlockType.PROGRESS][1]
             assert "获取大小中" in download_block["label"]
             assert download_block["value"] == 0.0
             assert download_block["indeterminate"] is True
@@ -861,12 +853,8 @@ class TestInputPluginUI:
         plugin.setup(ctx)
         try:
             session = ctx.streams.current
-            ctx.services.register(
-                "stt", SimpleNamespace(enabled=lambda: True)
-            )
-            ctx.services.register(
-                "vlm", SimpleNamespace(enabled=lambda: True)
-            )
+            ctx.services.register("stt", SimpleNamespace(enabled=lambda: True))
+            ctx.services.register("vlm", SimpleNamespace(enabled=lambda: True))
             notes = {
                 "chunk_enabled": True,
                 "completed_chunks": 0,
@@ -875,9 +863,7 @@ class TestInputPluginUI:
                 "error": "",
                 "errors": [],
             }
-            ctx.services.register(
-                "notes", SimpleNamespace(status=lambda sid: notes)
-            )
+            ctx.services.register("notes", SimpleNamespace(status=lambda sid: notes))
             ctx.streams.seal_text(session.session_id, StreamKind.TRANSCRIPT, 100)
             ctx.streams.seal_text(session.session_id, StreamKind.VISUAL, 200)
             blocks = plugin._render_recording_page(

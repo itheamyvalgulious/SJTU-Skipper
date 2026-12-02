@@ -1302,8 +1302,14 @@ class InputPlugin(Plugin):
             node_id = str(node.get("id", ""))
             if node.get("action"):
                 node["active"] = node_id == current
-                input_service = self._ctx.service("input") if self._ctx is not None else None
-                rows = input_service.class_children(node_id) if input_service is not None else []
+                input_service = (
+                    self._ctx.service("input") if self._ctx is not None else None
+                )
+                rows = (
+                    input_service.class_children(node_id)
+                    if input_service is not None
+                    else []
+                )
                 if rows:
                     node["children"] = list(node.get("children") or []) + rows
                 value = node["action"].get("value") or {}
@@ -2054,9 +2060,7 @@ class InputPlugin(Plugin):
                 indeterminate = False
             elif size:
                 # Every part reported its size: show the whole class.
-                download_label = (
-                    f"下载进度 {_fmt_size(received)} / {_fmt_size(size)}"
-                )
+                download_label = f"下载进度 {_fmt_size(received)} / {_fmt_size(size)}"
                 download_value = min(1.0, received / size)
                 indeterminate = False
             else:
@@ -2068,7 +2072,9 @@ class InputPlugin(Plugin):
                 )
                 amount = f"{_fmt_size(part_received)} / {_fmt_size(part_total) if part_total else '获取大小中'}"
                 download_label = f"{prefix} {amount}"
-                download_value = min(1.0, part_received / part_total) if part_total else 0.0
+                download_value = (
+                    min(1.0, part_received / part_total) if part_total else 0.0
+                )
                 indeterminate = bool(part_received and not part_total)
             block = {
                 "type": BlockType.PROGRESS,

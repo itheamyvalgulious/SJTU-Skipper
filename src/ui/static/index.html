@@ -12,25 +12,29 @@
   </head>
   <body class="overflow-hidden">
     <div id="app" class="d-flex flex-column vh-100 min-w-0">
-      <nav
-        class="app-navbar navbar navbar-expand flex-shrink-0 fg-body"
-        aria-label="主导航"
-      >
+      <nav class="app-navbar navbar navbar-expand flex-shrink-0 fg-body" aria-label="主导航">
         <div class="container-fluid flex-wrap gap-2">
           <span class="navbar-brand mb-0">
             <svg width="22" height="22" viewBox="0 0 32 32" fill="none" aria-hidden="true">
               <defs>
-                <linearGradient id="nav-logo-grad" x1="16" y1="3.5" x2="16" y2="28.5" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" class="brand-logo-stop-1"/>
-                  <stop offset="50%" class="brand-logo-stop-2"/>
-                  <stop offset="100%" class="brand-logo-stop-3"/>
+                <linearGradient
+                  id="nav-logo-grad"
+                  x1="16"
+                  y1="3.5"
+                  x2="16"
+                  y2="28.5"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop offset="0%" class="brand-logo-stop-1" />
+                  <stop offset="50%" class="brand-logo-stop-2" />
+                  <stop offset="100%" class="brand-logo-stop-3" />
                 </linearGradient>
               </defs>
               <g class="brand-logo-cloud">
-                <circle cx="8.8" cy="18.8" r="5.6"/>
-                <circle cx="16" cy="13.8" r="6.8"/>
-                <circle cx="23.2" cy="18.8" r="5.4"/>
-                <rect x="8.4" y="15.2" width="15.2" height="9.2" rx="4.6"/>
+                <circle cx="8.8" cy="18.8" r="5.6" />
+                <circle cx="16" cy="13.8" r="6.8" />
+                <circle cx="23.2" cy="18.8" r="5.4" />
+                <rect x="8.4" y="15.2" width="15.2" height="9.2" rx="4.6" />
               </g>
               <path
                 d="M22.2 5.4C20.2 3.4 17.6 4.4 17 8.6L15 23.4C14.4 27.6 11.8 28.6 9.8 26.6"
@@ -46,7 +50,10 @@
             <button class="nav-link" type="button" data-drawer-target="#sidebar-right">详情</button>
           </div>
           <ul id="menubar" class="nav navbar-nav flex-row flex-wrap me-auto" aria-label="菜单"></ul>
-          <ul class="nav navbar-nav navbar-actions flex-row flex-wrap align-items-center" aria-label="操作">
+          <ul
+            class="nav navbar-nav navbar-actions flex-row flex-wrap align-items-center"
+            aria-label="操作"
+          >
             <li class="nav-item">
               <button
                 id="theme-btn"
@@ -62,7 +69,7 @@
                   viewBox="0 0 16 16"
                   aria-hidden="true"
                 >
-                  <path d="M8 15A7 7 0 1 0 8 1zm0 1A8 8 0 1 1 8 0a8 8 0 0 1 0 16"/>
+                  <path d="M8 15A7 7 0 1 0 8 1zm0 1A8 8 0 1 1 8 0a8 8 0 0 1 0 16" />
                 </svg>
                 <span class="theme-btn-label">跟随系统</span>
               </button>
@@ -151,7 +158,13 @@
                 title="收起课程面板"
                 aria-label="收起课程面板"
               >
-                <svg width="15" height="15" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                <svg
+                  width="15"
+                  height="15"
+                  fill="currentColor"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
                   <path
                     d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"
                   />
@@ -171,23 +184,34 @@
           title="拖动调整宽度"
         ></div>
         <main class="center d-flex flex-column min-w-0 min-h-0">
-          <div id="page-tabs" class="nav nav-tabs flex-shrink-0 flex-nowrap overflow-x-auto" hidden></div>
+          <div
+            id="page-tabs"
+            class="nav nav-tabs flex-shrink-0 flex-nowrap overflow-x-auto"
+            hidden
+          ></div>
           <div id="page-content" class="page-content flex-grow-1 min-w-0 min-h-0 overflow-auto">
             <div class="welcome-empty">
               <div class="welcome-emblem" aria-hidden="true">
                 <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
                   <defs>
-                    <linearGradient id="hero-logo-grad" x1="16" y1="3.5" x2="16" y2="28.5" gradientUnits="userSpaceOnUse">
-                      <stop offset="0%" class="brand-logo-stop-1"/>
-                      <stop offset="50%" class="brand-logo-stop-2"/>
-                      <stop offset="100%" class="brand-logo-stop-3"/>
+                    <linearGradient
+                      id="hero-logo-grad"
+                      x1="16"
+                      y1="3.5"
+                      x2="16"
+                      y2="28.5"
+                      gradientUnits="userSpaceOnUse"
+                    >
+                      <stop offset="0%" class="brand-logo-stop-1" />
+                      <stop offset="50%" class="brand-logo-stop-2" />
+                      <stop offset="100%" class="brand-logo-stop-3" />
                     </linearGradient>
                   </defs>
                   <g class="brand-logo-cloud">
-                    <circle cx="8.8" cy="18.8" r="5.6"/>
-                    <circle cx="16" cy="13.8" r="6.8"/>
-                    <circle cx="23.2" cy="18.8" r="5.4"/>
-                    <rect x="8.4" y="15.2" width="15.2" height="9.2" rx="4.6"/>
+                    <circle cx="8.8" cy="18.8" r="5.6" />
+                    <circle cx="16" cy="13.8" r="6.8" />
+                    <circle cx="23.2" cy="18.8" r="5.4" />
+                    <rect x="8.4" y="15.2" width="15.2" height="9.2" rx="4.6" />
                   </g>
                   <path
                     d="M22.2 5.4C20.2 3.4 17.6 4.4 17 8.6L15 23.4C14.4 27.6 11.8 28.6 9.8 26.6"
@@ -222,7 +246,13 @@
                 title="收起详情面板"
                 aria-label="收起详情面板"
               >
-                <svg width="15" height="15" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                <svg
+                  width="15"
+                  height="15"
+                  fill="currentColor"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
                   <path
                     d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"
                   />

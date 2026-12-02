@@ -2391,11 +2391,7 @@ test("provider_set creates a provider from the endpoint and provider_remove rema
 test("provider_set remaps roles left dangling by the last provider removal", async () => {
   const fixture = await catalogFixture();
   try {
-    await fixture.runtime.dispatch(
-      IpcMethod.PROVIDER_REMOVE,
-      { provider: "second" },
-      () => {},
-    );
+    await fixture.runtime.dispatch(IpcMethod.PROVIDER_REMOVE, { provider: "second" }, () => {});
     await fixture.runtime.dispatch(IpcMethod.PROVIDER_REMOVE, { provider: "local" }, () => {});
     const added = await fixture.runtime.dispatch(
       IpcMethod.PROVIDER_SET,

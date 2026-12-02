@@ -2995,10 +2995,14 @@
     const root =
       existing ||
       el("section", { class: "block card task-queue", "aria-label": "任务队列" }, [
-        el("div", { class: "card-header d-flex flex-row align-items-center justify-content-between gap-2" }, [
-          el("h3", { class: "fs-md fw-semibold mb-0", text: "任务队列" }),
-          el("span", { class: "queue-summary small fg-2" }),
-        ]),
+        el(
+          "div",
+          { class: "card-header d-flex flex-row align-items-center justify-content-between gap-2" },
+          [
+            el("h3", { class: "fs-md fw-semibold mb-0", text: "任务队列" }),
+            el("span", { class: "queue-summary small fg-2" }),
+          ],
+        ),
         el("div", { class: "card-body p-2" }, [renderQueue([])]),
       ]);
     $(".queue-summary", root).textContent =
@@ -3035,17 +3039,21 @@
     if (type === BLOCK_TYPE.AGENT_ACTIVITY) return renderAgentActivity(block);
     if (type === BLOCK_TYPE.TASK_QUEUE) return renderTaskQueue();
     if (type === BLOCK_TYPE.QUEUE)
-      return el("section", { class: "block sidebar-section queue-panel", "aria-label": block.title }, [
-        el(
-          "div",
-          { class: "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3" },
-          [
-            el("h3", { class: "fs-md fw-semibold mb-0", text: block.title }),
-            el("span", { class: "small fg-2", text: block.summary }),
-          ],
-        ),
-        renderQueue(block.items),
-      ]);
+      return el(
+        "section",
+        { class: "block sidebar-section queue-panel", "aria-label": block.title },
+        [
+          el(
+            "div",
+            { class: "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3" },
+            [
+              el("h3", { class: "fs-md fw-semibold mb-0", text: block.title }),
+              el("span", { class: "small fg-2", text: block.summary }),
+            ],
+          ),
+          renderQueue(block.items),
+        ],
+      );
     if (type === BLOCK_TYPE.HTML)
       return openLinksInNewTab(el("div", { class: "block", html: block.html || "" }));
     if (type === BLOCK_TYPE.MARKDOWN) {
@@ -3158,9 +3166,7 @@
           [
             el("div", {
               class: `progress-bar${indeterminate ? " progress-bar-indeterminate" : ""}`,
-              style: indeterminate
-                ? "width:100%"
-                : `width:${Math.max(0, Math.min(100, pct))}%`,
+              style: indeterminate ? "width:100%" : `width:${Math.max(0, Math.min(100, pct))}%`,
             }),
           ],
         ),
@@ -3202,8 +3208,7 @@
   }
 
   const THEME_ICON_PATH = Object.freeze({
-    [THEME_MODE.SYSTEM]:
-      '<path d="M8 15A7 7 0 1 0 8 1zm0 1A8 8 0 1 1 8 0a8 8 0 0 1 0 16"/>',
+    [THEME_MODE.SYSTEM]: '<path d="M8 15A7 7 0 1 0 8 1zm0 1A8 8 0 1 1 8 0a8 8 0 0 1 0 16"/>',
     [THEME_MODE.LIGHT]:
       '<path d="M8 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6m0 1a4 4 0 1 0 0-8 4 4 0 0 0 0 8M8 0a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-1 0v-2A.5.5 0 0 1 8 0m0 13a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-1 0v-2A.5.5 0 0 1 8 13m8-5a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1 0-1h2a.5.5 0 0 1 .5.5M3 8a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1 0-1h2A.5.5 0 0 1 3 8m10.657-5.657a.5.5 0 0 1 0 .707l-1.414 1.415a.5.5 0 1 1-.707-.708l1.414-1.414a.5.5 0 0 1 .707 0m-9.193 9.193a.5.5 0 0 1 0 .707L3.05 13.657a.5.5 0 0 1-.707-.707l1.414-1.414a.5.5 0 0 1 .707 0m9.193 2.121a.5.5 0 0 1-.707 0l-1.414-1.414a.5.5 0 0 1 .707-.707l1.414 1.414a.5.5 0 0 1 0 .707M4.464 4.465a.5.5 0 0 1-.707 0L2.343 3.05a.5.5 0 1 1 .707-.707l1.414 1.414a.5.5 0 0 1 0 .708"/>',
     [THEME_MODE.DARK]:
@@ -3876,9 +3881,7 @@
           : null,
         el("div", { class: "min-w-0 flex-grow-1" }, [
           el("div", { class: "fw-semibold text-break", text: context.title || "" }),
-          context.subtitle
-            ? el("div", { class: "small fg-2 mt-1", text: context.subtitle })
-            : null,
+          context.subtitle ? el("div", { class: "small fg-2 mt-1", text: context.subtitle }) : null,
         ]),
       ]),
     );
@@ -4411,10 +4414,7 @@
         if (data.type === WS_MESSAGE_TYPE.REFRESH) scheduleRefresh();
         else if (data.type === WS_MESSAGE_TYPE.NOTIFY && data.topic === "qa.live") {
           applyQaLive(data.payload || {});
-        } else if (
-          data.type === WS_MESSAGE_TYPE.NOTIFY &&
-          data.topic === "ui.toast"
-        ) {
+        } else if (data.type === WS_MESSAGE_TYPE.NOTIFY && data.topic === "ui.toast") {
           const message = String((data.payload || {}).message || "");
           if (message) toast(message);
         }

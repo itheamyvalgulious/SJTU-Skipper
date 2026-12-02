@@ -222,7 +222,7 @@ def render_toc(text: str) -> str:
         return ""
     rows: list[str] = []
     for item in items:
-        indent = " style=\"padding-left:" + str((item["level"] - 1) * 12) + "px\""
+        indent = ' style="padding-left:' + str((item["level"] - 1) * 12) + 'px"'
         rows.append(
             '<a class="doc-toc-link" href="#'
             + html_escape(str(item["id"]))
@@ -232,9 +232,7 @@ def render_toc(text: str) -> str:
         )
     return (
         '<nav class="doc-toc" aria-label="目录">'
-        "<p class=\"doc-toc-title\">目录</p>"
-        + "".join(rows)
-        + "</nav>"
+        '<p class="doc-toc-title">目录</p>' + "".join(rows) + "</nav>"
     )
 
 

@@ -143,10 +143,4 @@ def system_prompt_for_mode(mode: str, original: str) -> str:
     if not instruction:
         return original or SYSTEM
     label = MODE_LABELS.get(str(mode), str(mode))
-    return (
-        (original or SYSTEM)
-        + "\n\n## 本次笔记类型："
-        + label
-        + "\n\n"
-        + instruction
-    )
+    return (original or SYSTEM) + "\n\n## 本次笔记类型：" + label + "\n\n" + instruction

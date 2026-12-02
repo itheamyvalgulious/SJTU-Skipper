@@ -34,25 +34,6 @@ def value_label(value: str) -> str:
     return VALUE_LABELS.get(str(value), "不了解")
 
 
-def infer_value(description: str) -> str:
-    """Best-effort migration for rows created by the old free-text schema."""
-
-    text = str(description or "")
-    if any(token in text for token in ("偏好", "习惯")):
-        return "preferred"
-    if any(token in text for token in ("不熟", "学过一些", "需要回顾", "听过", "见过", "印象")):
-        return "impression"
-    if any(token in text for token in ("擅长", "熟练", "很会", "拿手")):
-        return "proficient"
-    if any(token in text for token in ("能看懂", "看得懂", "能理解", "能跟上")):
-        return "understand"
-    if any(token in text for token in ("没学过", "没听", "缺席", "没来", "不会", "不了解", "不知道")):
-        return "unknown"
-    if "学过" in text:
-        return "understand"
-    return "unknown"
-
-
 class LearningStore:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -63,55 +44,15 @@ class LearningStore:
         if self._conn is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._conn = sqlite3.connect(self.path, check_same_thread=False)
-            self._migrate(self._conn)
-        return self._conn
-
-    @staticmethod
-    def _create_table(conn: sqlite3.Connection) -> None:
-        conn.execute(
-            "CREATE TABLE entries ("
-            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-            "keywords TEXT NOT NULL,"
-            "value TEXT NOT NULL,"
-            "created_at REAL NOT NULL,"
-            "updated_at REAL NOT NULL)"
-        )
-
-    def _migrate(self, conn: sqlite3.Connection) -> None:
-        columns = {
-            str(row[1])
-            for row in conn.execute("PRAGMA table_info(entries)").fetchall()
-        }
-        if not columns:
-            self._create_table(conn)
-            conn.commit()
-            return
-        if "value" in columns:
-            return
-        # Old schema: keywords + free-text description.  Preserve rows by
-        # mapping descriptions onto the new fixed levels.
-        legacy = conn.execute(
-            "SELECT id, keywords, description, created_at, updated_at FROM entries ORDER BY id"
-        ).fetchall()
-        conn.execute("ALTER TABLE entries RENAME TO entries_legacy")
-        self._create_table(conn)
-        for row in legacy:
-            try:
-                keywords = json.loads(row[1])
-            except (TypeError, json.JSONDecodeError):
-                keywords = [str(row[1])]
-            conn.execute(
-                "INSERT INTO entries (id, keywords, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                (
-                    row[0],
-                    json.dumps(keywords, ensure_ascii=False),
-                    infer_value(str(row[2] or "")),
-                    float(row[3] or time.time()),
-                    float(row[4] or time.time()),
-                ),
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS entries ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "keywords TEXT NOT NULL,"
+                "value TEXT NOT NULL,"
+                "created_at REAL NOT NULL,"
+                "updated_at REAL NOT NULL)"
             )
-        conn.execute("DROP TABLE entries_legacy")
-        conn.commit()
+        return self._conn
 
     @staticmethod
     def _clean_keywords(keywords: list[str] | str) -> list[str]:
@@ -123,7 +64,9 @@ class LearningStore:
                 cleaned.append(text)
         return cleaned[:MAX_KEYWORDS]
 
-    def search(self, keywords: list[str] | str, *, limit: int = 20) -> list[dict[str, Any]]:
+    def search(
+        self, keywords: list[str] | str, *, limit: int = 20
+    ) -> list[dict[str, Any]]:
         cleaned = self._clean_keywords(keywords)
         if not cleaned:
             return []
@@ -181,7 +124,11 @@ class LearningStore:
                 conn.commit()
                 if not cursor.rowcount:
                     return {"ok": False, "message": f"没有找到学情条目 #{target}"}
-                return {"ok": True, "id": target, "message": f"已更新学情条目 #{target}"}
+                return {
+                    "ok": True,
+                    "id": target,
+                    "message": f"已更新学情条目 #{target}",
+                }
         cleaned = self._clean_keywords(keywords)
         if not cleaned:
             return {"ok": False, "message": "insert 时 keywords 不能为空"}
@@ -216,9 +163,13 @@ class LearningStore:
 
     def items(self) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._connection().execute(
-                "SELECT id, keywords, value, updated_at FROM entries ORDER BY updated_at DESC"
-            ).fetchall()
+            rows = (
+                self._connection()
+                .execute(
+                    "SELECT id, keywords, value, updated_at FROM entries ORDER BY updated_at DESC"
+                )
+                .fetchall()
+            )
         return [
             {
                 "id": row[0],
@@ -238,5 +189,4 @@ __all__ = [
     "VALUE_LABELS",
     "VALUE_DESCRIPTIONS",
     "value_label",
-    "infer_value",
 ]

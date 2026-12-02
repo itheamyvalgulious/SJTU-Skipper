@@ -26,12 +26,12 @@ from pathlib import Path
 from typing import Any, Iterable
 
 CATEGORIES: tuple[str, ...] = (
-    "style",    # 表达风格
-    "depth",    # 讲解深度
+    "style",  # 表达风格
+    "depth",  # 讲解深度
     "content",  # 内容偏好
-    "format",   # 排版/公式
+    "format",  # 排版/公式
     "dislike",  # 不喜欢
-    "goal",     # 学习目标
+    "goal",  # 学习目标
 )
 CATEGORY_LABELS: dict[str, str] = {
     "style": "表达风格",
@@ -65,7 +65,9 @@ def normalize_text(text: str) -> str:
 
 
 def _dedupe_key(text: str) -> str:
-    return re.sub(r"[\s，。、；：！？,.;:!?\"'“”‘’（）()\[\]【】…—-]+", "", normalize_text(text)).lower()
+    return re.sub(
+        r"[\s，。、；：！？,.;:!?\"'“”‘’（）()\[\]【】…—-]+", "", normalize_text(text)
+    ).lower()
 
 
 @dataclass(slots=True)
@@ -203,9 +205,17 @@ class PreferenceStore:
                 self._pending = []
                 self._save()
                 return
-            self._items = [Preference.from_dict(item) for item in raw.get("items") or [] if isinstance(item, dict)]
+            self._items = [
+                Preference.from_dict(item)
+                for item in raw.get("items") or []
+                if isinstance(item, dict)
+            ]
             self._items = [item for item in self._items if item.text]
-            self._pending = [Proposal.from_dict(item) for item in raw.get("pending") or [] if isinstance(item, dict)]
+            self._pending = [
+                Proposal.from_dict(item)
+                for item in raw.get("pending") or []
+                if isinstance(item, dict)
+            ]
             self._pending = [p for p in self._pending if p.status == "pending"]
 
     @staticmethod
@@ -301,7 +311,10 @@ class PreferenceStore:
                 if _dedupe_key(item.text) == key:
                     return False, f"已经有一条相同偏好：{item.text}"
             if len(self._items) >= MAX_ITEMS:
-                return False, f"偏好数量已达上限（{MAX_ITEMS} 条），请先删掉不再适用的。"
+                return (
+                    False,
+                    f"偏好数量已达上限（{MAX_ITEMS} 条），请先删掉不再适用的。",
+                )
             item = Preference(
                 id=_new_id(),
                 text=cleaned,
@@ -411,7 +424,9 @@ class PreferenceStore:
             self._pending = [item for item in self._pending if item.id != proposal_id]
             self._save()
             detail = "；".join(message for message in messages if message)
-            return applied > 0, f"已应用 {applied} 条偏好" + (f"（{detail}）" if detail else "")
+            return applied > 0, f"已应用 {applied} 条偏好" + (
+                f"（{detail}）" if detail else ""
+            )
 
     def reject(self, proposal_id: str) -> bool:
         with self._lock:

@@ -68,7 +68,13 @@ class ConversationService:
     def __init__(self, plugin: "ConversationPlugin") -> None:
         self._plugin = plugin
 
-    def register_provider(self, kind: str, send: SendHandler, extra: ExtraHandler | None = None, composer=None) -> None:
+    def register_provider(
+        self,
+        kind: str,
+        send: SendHandler,
+        extra: ExtraHandler | None = None,
+        composer=None,
+    ) -> None:
         self._plugin.register_provider(kind, send, extra, composer)
 
     def unregister_provider(self, kind: str, send: SendHandler | None = None) -> None:
@@ -130,7 +136,12 @@ class ConversationPlugin(Plugin):
             ctx.ui.register_action(action, handler, plugin_id=self.id)
         ctx.ui.add_tab(Side.LEFT, LIST_TAB, "对话", order=10, plugin_id=self.id)
         ctx.ui.add_toolbox_item(
-            LIST_TAB, "conversation.list", "", render=self._render_list, order=0, plugin_id=self.id
+            LIST_TAB,
+            "conversation.list",
+            "",
+            render=self._render_list,
+            order=0,
+            plugin_id=self.id,
         )
         input_service = ctx.service("input")
         if input_service is not None:
@@ -166,7 +177,13 @@ class ConversationPlugin(Plugin):
         self.ctx = None
 
     # -- providers -----------------------------------------------------
-    def register_provider(self, kind: str, send: SendHandler, extra: ExtraHandler | None = None, composer=None) -> None:
+    def register_provider(
+        self,
+        kind: str,
+        send: SendHandler,
+        extra: ExtraHandler | None = None,
+        composer=None,
+    ) -> None:
         with self._lock:
             if kind in self._providers:
                 raise ValueError(f"Conversation provider is already registered: {kind}")
@@ -238,7 +255,11 @@ class ConversationPlugin(Plugin):
         directory = self._root() / conversation_id
         directory.mkdir(parents=True, exist_ok=True)
         conversation = Conversation(
-            conversation_id, str(kind), str(title), context, directory / "messages.jsonl",
+            conversation_id,
+            str(kind),
+            str(title),
+            context,
+            directory / "messages.jsonl",
             transient=transient,
         )
         (directory / "meta.json").write_text(
@@ -290,7 +311,11 @@ class ConversationPlugin(Plugin):
         conversation = self.get(conversation_id)
         if conversation is None:
             return
-        entry = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "role": str(role), "text": str(text)}
+        entry = {
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "role": str(role),
+            "text": str(text),
+        }
         with self._lock:
             conversation.directory.mkdir(parents=True, exist_ok=True)
             with conversation.path.open("a", encoding="utf-8") as handle:
@@ -325,7 +350,9 @@ class ConversationPlugin(Plugin):
         class_id = str(conversation.context.get("session_id") or "")
         if class_id:
             try:
-                input_service = self.ctx.service("input") if self.ctx is not None else None
+                input_service = (
+                    self.ctx.service("input") if self.ctx is not None else None
+                )
                 if input_service is not None:
                     input_service.open_class(class_id)
             except Exception:  # noqa: BLE001
@@ -338,7 +365,9 @@ class ConversationPlugin(Plugin):
         if conversation is None:
             return
         with self._lock:
-            conversation.context.update({str(key): value for key, value in dict(updates).items()})
+            conversation.context.update(
+                {str(key): value for key, value in dict(updates).items()}
+            )
             meta_path = conversation.directory / "meta.json"
             meta = {
                 "id": conversation.id,
@@ -348,7 +377,9 @@ class ConversationPlugin(Plugin):
                 "transient": conversation.transient,
             }
             try:
-                meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", "utf-8")
+                meta_path.write_text(
+                    json.dumps(meta, ensure_ascii=False, indent=2) + "\n", "utf-8"
+                )
             except OSError:
                 LOG.debug("cannot persist conversation context", exc_info=True)
         self.ctx.ui.refresh("conversation.context")
@@ -361,7 +392,9 @@ class ConversationPlugin(Plugin):
             if str(item.context.get("session_id") or "") != str(class_id):
                 continue
             kind = "教学" if item.kind == "teaching" else "提问"
-            rows.append({"id": item.id, "label": kind, "title": item.title, "kind": item.kind})
+            rows.append(
+                {"id": item.id, "label": kind, "title": item.title, "kind": item.kind}
+            )
         rows.sort(key=lambda row: row["title"])
         return rows
 
@@ -386,7 +419,10 @@ class ConversationPlugin(Plugin):
             return {"ok": False, "message": "会话或消息不可用"}
         provider = self._provider(conversation.kind)
         if provider is None:
-            return {"ok": False, "message": f"没有为 {conversation.kind} 注册会话 provider"}
+            return {
+                "ok": False,
+                "message": f"没有为 {conversation.kind} 注册会话 provider",
+            }
         self.append(conversation_id, "user", text)
         try:
             provider[0](conversation_id, text, conversation.context)
@@ -399,11 +435,18 @@ class ConversationPlugin(Plugin):
         conversation_id = str(_values(payload).get("id") or "")
         if not conversation_id:
             return {"ok": False, "message": "没有指定对话"}
-        return {"ok": self.delete(conversation_id), "refresh": True, "message": "已删除对话"}
+        return {
+            "ok": self.delete(conversation_id),
+            "refresh": True,
+            "message": "已删除对话",
+        }
 
     def _open_action(self, payload):
         conversation_id = str(_values(payload).get("id") or "")
-        return {"ok": self.open(conversation_id), "open_page": PAGE_PREFIX + conversation_id}
+        return {
+            "ok": self.open(conversation_id),
+            "open_page": PAGE_PREFIX + conversation_id,
+        }
 
     # -- UI ------------------------------------------------------------
     @staticmethod
@@ -425,19 +468,35 @@ class ConversationPlugin(Plugin):
         groups: dict[str, dict[str, list[Conversation]]] = {}
         for item in items:
             course = str(item.context.get("course") or "未归属课程")
-            session = str(item.context.get("session_title") or item.context.get("session_id") or "未分组")
+            session = str(
+                item.context.get("session_title")
+                or item.context.get("session_id")
+                or "未分组"
+            )
             groups.setdefault(course, {}).setdefault(session, []).append(item)
         blocks: list[dict[str, Any]] = []
         if not groups:
             blocks.append({"type": BlockType.TEXT, "text": "还没有对话。"})
             return blocks
         for course, sessions in groups.items():
-            blocks.append({"type": BlockType.HTML, "html": f'<div class="conv-side-course">{html.escape(course)}</div>'})
+            blocks.append(
+                {
+                    "type": BlockType.HTML,
+                    "html": f'<div class="conv-side-course">{html.escape(course)}</div>',
+                }
+            )
             for session, conversations in sessions.items():
-                blocks.append({"type": BlockType.HTML, "html": f'<div class="conv-side-session">{html.escape(session)}</div>'})
+                blocks.append(
+                    {
+                        "type": BlockType.HTML,
+                        "html": f'<div class="conv-side-session">{html.escape(session)}</div>',
+                    }
+                )
                 rows = []
                 for item in conversations:
-                    payload = html.escape(json.dumps({"id": item.id}, ensure_ascii=False), quote=True)
+                    payload = html.escape(
+                        json.dumps({"id": item.id}, ensure_ascii=False), quote=True
+                    )
                     rows.append(
                         '<div class="conv-list-row">'
                         f'<button type="button" class="conv-list-item" data-action="conversation.open" data-value="{payload}">'
@@ -447,7 +506,12 @@ class ConversationPlugin(Plugin):
                         f'<button type="button" class="conv-list-delete" data-action="conversation.delete" data-value="{payload}" title="删除对话">×</button>'
                         "</div>"
                     )
-                blocks.append({"type": BlockType.HTML, "html": '<div class="conv-list">' + "".join(rows) + "</div>"})
+                blocks.append(
+                    {
+                        "type": BlockType.HTML,
+                        "html": '<div class="conv-list">' + "".join(rows) + "</div>",
+                    }
+                )
         return blocks
 
     def _render(self, conversation_id: str):
@@ -460,13 +524,15 @@ class ConversationPlugin(Plugin):
             entries = conversation.messages()
         for entry in entries:
             role = str(entry.get("role") or "")
-            label = {"user": "你", "assistant": "助教", "system": "系统"}.get(role, role)
+            label = {"user": "你", "assistant": "助教", "system": "系统"}.get(
+                role, role
+            )
             if entry.get("kind") == "choice":
                 buttons = "".join(
                     f'<button type="button" class="conv-choice-option" '
                     f'data-action="learning.answer_choice" '
                     f'data-value="{html.escape(json.dumps({"question_id": entry.get("question_id"), "value": choice.get("value")}, ensure_ascii=False), quote=True)}">'
-                    f'{html.escape(str(choice.get("label") or ""))}</button>'
+                    f"{html.escape(str(choice.get('label') or ''))}</button>"
                     for choice in (entry.get("choices") or [])
                 )
                 bubbles.append(
@@ -474,32 +540,41 @@ class ConversationPlugin(Plugin):
                     f'<div class="conv-role">{html.escape(label)}</div>'
                     f'<div class="conv-bubble conv-choice">{render_markdown(str(entry.get("prompt") or ""))}'
                     f'<div class="conv-choice-options">{buttons}</div></div>'
-                    f'</div>'
+                    f"</div>"
                 )
                 continue
             bubbles.append(
                 f'<div class="conv-row conv-{html.escape(role)}">'
                 f'<div class="conv-role">{html.escape(label)}</div>'
                 f'<div class="conv-bubble">{render_markdown(str(entry.get("text", "")))}</div>'
-                f'</div>'
+                f"</div>"
             )
         if bubbles:
-            blocks.append({
-                "type": BlockType.HTML,
-                "html": '<div class="markdown prose conv-messages">' + "".join(bubbles) + "</div>",
-            })
+            blocks.append(
+                {
+                    "type": BlockType.HTML,
+                    "html": '<div class="markdown prose conv-messages">'
+                    + "".join(bubbles)
+                    + "</div>",
+                }
+            )
         provider = self._provider(conversation.kind)
         commands = []
         if provider is not None and provider[2] is not None:
             try:
-                commands = list(provider[2](conversation.id, conversation.context) or [])
+                commands = list(
+                    provider[2](conversation.id, conversation.context) or []
+                )
             except Exception:  # noqa: BLE001
                 LOG.debug("conversation composer failed", exc_info=True)
         menu = []
         for command in commands:
             label = html.escape(str(command.get("label") or ""), quote=True)
             if command.get("action"):
-                value = html.escape(json.dumps(command.get("value") or {}, ensure_ascii=False), quote=True)
+                value = html.escape(
+                    json.dumps(command.get("value") or {}, ensure_ascii=False),
+                    quote=True,
+                )
                 menu.append(
                     f'<button type="button" class="conv-command" data-action="{html.escape(str(command["action"]), quote=True)}" data-value="{value}">{label}</button>'
                 )
@@ -508,23 +583,29 @@ class ConversationPlugin(Plugin):
                     f'<button type="button" class="conv-command" data-fill-text="{html.escape(str(command.get("text") or command.get("label") or ""), quote=True)}">{label}</button>'
                 )
         plus = (
-            '<div class="conv-plus-wrap">'
-            '<button type="button" class="conv-plus" aria-label="更多">+</button>'
-            '<div class="conv-plus-menu">' + "".join(menu) + "</div>"
-            "</div>"
-        ) if menu else ""
-        blocks.append({
-            "type": BlockType.HTML,
-            "html": (
-                '<form class="conv-composer" data-action="conversation.send">'
-                f'<input type="hidden" name="conversation_id" value="{html.escape(conversation_id, quote=True)}">'
-                '<div class="conv-composer-row">'
-                + plus
-                + '<textarea name="message" rows="1" placeholder="输入你的问题…"></textarea>'
-                '<button type="submit" class="conv-send" aria-label="发送">发送</button>'
-                "</div></form>"
-            ),
-        })
+            (
+                '<div class="conv-plus-wrap">'
+                '<button type="button" class="conv-plus" aria-label="更多">+</button>'
+                '<div class="conv-plus-menu">' + "".join(menu) + "</div>"
+                "</div>"
+            )
+            if menu
+            else ""
+        )
+        blocks.append(
+            {
+                "type": BlockType.HTML,
+                "html": (
+                    '<form class="conv-composer" data-action="conversation.send">'
+                    f'<input type="hidden" name="conversation_id" value="{html.escape(conversation_id, quote=True)}">'
+                    '<div class="conv-composer-row">'
+                    + plus
+                    + '<textarea name="message" rows="1" placeholder="输入你的问题…"></textarea>'
+                    '<button type="submit" class="conv-send" aria-label="发送">发送</button>'
+                    "</div></form>"
+                ),
+            }
+        )
         return blocks
 
 

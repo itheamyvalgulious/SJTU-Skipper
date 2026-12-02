@@ -468,7 +468,9 @@ class SJTUCatalog:
         if unlock_at and now < unlock_at:
             raise InputError(f"作业尚未开放提交（解锁于 {assignment.unlock_at}）。")
         if lock_at and now > lock_at:
-            warnings.append(f"已过最终锁定时间 {assignment.lock_at}，Canvas 可能拒绝提交。")
+            warnings.append(
+                f"已过最终锁定时间 {assignment.lock_at}，Canvas 可能拒绝提交。"
+            )
 
         due_at = self._assignment_due_at(assignment)
         due = _parse(due_at)

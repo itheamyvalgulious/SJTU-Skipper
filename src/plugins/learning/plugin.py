@@ -81,7 +81,9 @@ class LearningPlugin(Plugin):
             ctx.ui.register_action(action, handler, plugin_id=self.id)
         conversation_service = ctx.service("conversation")
         if conversation_service is not None:
-            conversation_service.register_provider("learning-admin", self._admin_send, self._admin_extra)
+            conversation_service.register_provider(
+                "learning-admin", self._admin_send, self._admin_extra
+            )
         self.settings.register_section("learning", "学情记忆", self._render_settings)
         self._register()
 
@@ -93,7 +95,14 @@ class LearningPlugin(Plugin):
             self.agent.unregister_extensions(self.id)
         except Exception:  # noqa: BLE001
             pass
-        for action in ("remove", "update_value", "search", "admin_open", "close_admin", "answer_choice"):
+        for action in (
+            "remove",
+            "update_value",
+            "search",
+            "admin_open",
+            "close_admin",
+            "answer_choice",
+        ):
             try:
                 ctx.ui.unregister_action(f"learning.{action}")
             except Exception:  # noqa: BLE001
@@ -138,7 +147,11 @@ class LearningPlugin(Plugin):
                 parameters={
                     "type": "object",
                     "properties": {
-                        "keywords": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                        "keywords": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                        },
                         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                     },
                     "required": ["keywords"],
@@ -173,10 +186,17 @@ class LearningPlugin(Plugin):
                 parameters={
                     "type": "object",
                     "properties": {
-                        "keywords": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                        "keywords": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "minItems": 1,
+                        },
                         "value": {"type": "string", "enum": list(VALUES)},
                         "mode": {"type": "string", "enum": ["insert", "replace"]},
-                        "id": {"type": "string", "description": "replace 时必填：learning_search 返回的条目 id"},
+                        "id": {
+                            "type": "string",
+                            "description": "replace 时必填：learning_search 返回的条目 id",
+                        },
                     },
                     "required": ["value"],
                     "additionalProperties": False,
@@ -194,7 +214,11 @@ class LearningPlugin(Plugin):
         # The choice-card tool only makes sense for the teaching conversation.
         try:
             roles = {str(item.get("id")) for item in self.agent.list_roles()}
-            if "teaching" in roles and self.ctx is not None and self.ctx.service("conversation") is not None:
+            if (
+                "teaching" in roles
+                and self.ctx is not None
+                and self.ctx.service("conversation") is not None
+            ):
                 self.agent.register_extension(
                     self.id,
                     AgentExtension(
@@ -224,9 +248,17 @@ class LearningPlugin(Plugin):
             parameters={
                 "type": "object",
                 "properties": {
-                    "keywords": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_KEYWORDS},
+                    "keywords": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": MAX_KEYWORDS,
+                    },
                     "display_name": {"type": "string"},
-                    "id": {"type": "string", "description": "已有方法的 learning_search id；新方法可省略"},
+                    "id": {
+                        "type": "string",
+                        "description": "已有方法的 learning_search id；新方法可省略",
+                    },
                 },
                 "required": ["keywords"],
                 "additionalProperties": False,
@@ -236,7 +268,9 @@ class LearningPlugin(Plugin):
 
     def _search_tool(self, context: Mapping[str, Any]):
         params = context.get("parameters") or {}
-        rows = self.store.search(params.get("keywords") or [], limit=int(params.get("limit") or 20))
+        rows = self.store.search(
+            params.get("keywords") or [], limit=int(params.get("limit") or 20)
+        )
         return {
             "content": [{"type": "text", "text": json.dumps(rows, ensure_ascii=False)}],
             "details": {"rows": rows},
@@ -246,7 +280,9 @@ class LearningPlugin(Plugin):
         role = str(context.get("role") or "")
         if role in READ_ONLY_ROLES:
             return {
-                "content": [{"type": "text", "text": "这个角色只能查询学情，不能写入。"}],
+                "content": [
+                    {"type": "text", "text": "这个角色只能查询学情，不能写入。"}
+                ],
                 "isError": True,
                 "details": {},
             }
@@ -259,7 +295,9 @@ class LearningPlugin(Plugin):
         )
         self.refresh()
         return {
-            "content": [{"type": "text", "text": str(result.get("message") or "已更新")}],
+            "content": [
+                {"type": "text", "text": str(result.get("message") or "已更新")}
+            ],
             "isError": not bool(result.get("ok")),
             "details": result,
         }
@@ -270,13 +308,23 @@ class LearningPlugin(Plugin):
         sid, conversation_id = self._teaching_context(session_id)
         if not sid or not conversation_id:
             return {
-                "content": [{"type": "text", "text": "当前没有可用的教学对话，无法发送选择题。"}],
+                "content": [
+                    {"type": "text", "text": "当前没有可用的教学对话，无法发送选择题。"}
+                ],
                 "isError": True,
                 "details": {},
             }
-        keywords = [str(item).strip() for item in (params.get("keywords") or []) if str(item).strip()][:MAX_KEYWORDS]
+        keywords = [
+            str(item).strip()
+            for item in (params.get("keywords") or [])
+            if str(item).strip()
+        ][:MAX_KEYWORDS]
         if not keywords:
-            return {"content": [{"type": "text", "text": "需要至少一个知识点关键词。"}], "isError": True, "details": {}}
+            return {
+                "content": [{"type": "text", "text": "需要至少一个知识点关键词。"}],
+                "isError": True,
+                "details": {},
+            }
         display_name = str(params.get("display_name") or keywords[0]).strip()
         entry_id = str(params.get("id") or "").strip()
         question_id = uuid.uuid4().hex[:10]
@@ -295,7 +343,11 @@ class LearningPlugin(Plugin):
             self._save_pending()
         service = self.ctx.service("conversation") if self.ctx is not None else None
         if service is None:
-            return {"content": [{"type": "text", "text": "conversation 插件未启用。"}], "isError": True, "details": {}}
+            return {
+                "content": [{"type": "text", "text": "conversation 插件未启用。"}],
+                "isError": True,
+                "details": {},
+            }
         service.append_choice(
             conversation_id,
             question_id,
@@ -307,7 +359,12 @@ class LearningPlugin(Plugin):
         )
         self.refresh()
         return {
-            "content": [{"type": "text", "text": "已向学生发送选择题。等待学生选择，不要继续猜测或重复提问。"}],
+            "content": [
+                {
+                    "type": "text",
+                    "text": "已向学生发送选择题。等待学生选择，不要继续猜测或重复提问。",
+                }
+            ],
             "details": {"question_id": question_id},
         }
 
@@ -352,7 +409,9 @@ class LearningPlugin(Plugin):
         service = self.ctx.service("conversation") if self.ctx is not None else None
         if not session_id or self.agent.get_session(session_id) is None:
             if service is not None:
-                service.append(conversation_id, "system", "该学情已记录；当前教学会话已结束。")
+                service.append(
+                    conversation_id, "system", "该学情已记录；当前教学会话已结束。"
+                )
             return
         label = VALUE_LABELS.get(value, value)
         prompt = (
@@ -363,10 +422,14 @@ class LearningPlugin(Plugin):
         try:
             result = self.agent.run(session_id, prompt)
             if service is not None:
-                service.append(conversation_id, "assistant", result.final_message or "（没有回答）")
+                service.append(
+                    conversation_id, "assistant", result.final_message or "（没有回答）"
+                )
         except Exception as exc:  # noqa: BLE001
             if service is not None:
-                service.append(conversation_id, "system", f"选择题已记录，但继续教学失败：{exc}")
+                service.append(
+                    conversation_id, "system", f"选择题已记录，但继续教学失败：{exc}"
+                )
 
     # -- pending persistence -------------------------------------------
     def _pending_path(self) -> Path:
@@ -378,7 +441,9 @@ class LearningPlugin(Plugin):
         except (OSError, json.JSONDecodeError):
             return
         if isinstance(raw, dict):
-            self._pending = {str(key): value for key, value in raw.items() if isinstance(value, dict)}
+            self._pending = {
+                str(key): value for key, value in raw.items() if isinstance(value, dict)
+            }
 
     def _save_pending(self) -> None:
         if self.ctx is None:
@@ -386,7 +451,9 @@ class LearningPlugin(Plugin):
         path = self._pending_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(self._pending, ensure_ascii=False, indent=2) + "\n", "utf-8")
+        temp.write_text(
+            json.dumps(self._pending, ensure_ascii=False, indent=2) + "\n", "utf-8"
+        )
         temp.replace(path)
 
     def _teaching_context(self, session_id: str) -> tuple[str, str]:
@@ -406,7 +473,11 @@ class LearningPlugin(Plugin):
     def _remove(self, payload):
         ok = self.store.remove(int(_text(payload, "id") or 0))
         self.refresh()
-        return {"ok": ok, "message": "已删除" if ok else "没有找到条目", "refresh": True}
+        return {
+            "ok": ok,
+            "message": "已删除" if ok else "没有找到条目",
+            "refresh": True,
+        }
 
     def _update_value(self, payload):
         values = _values(payload)
@@ -437,18 +508,26 @@ class LearningPlugin(Plugin):
             {"session_id": "", "session_title": "学情记忆"},
             transient=True,
         )
-        return {"ok": True, "open_page": f"conversation:{conversation_id}", "refresh": True}
+        return {
+            "ok": True,
+            "open_page": f"conversation:{conversation_id}",
+            "refresh": True,
+        }
 
     def _admin_extra(self, conversation_id: str, context: Mapping[str, Any]):
-        return [{
-            "type": BlockType.BUTTONS,
-            "buttons": [{
-                "label": "结束修改对话",
-                "action": "learning.close_admin",
-                "value": {"conversation_id": conversation_id},
-                "class": "btn btn-sm",
-            }],
-        }]
+        return [
+            {
+                "type": BlockType.BUTTONS,
+                "buttons": [
+                    {
+                        "label": "结束修改对话",
+                        "action": "learning.close_admin",
+                        "value": {"conversation_id": conversation_id},
+                        "class": "btn btn-sm",
+                    }
+                ],
+            }
+        ]
 
     def _close_admin(self, payload):
         conversation_id = str(_values(payload).get("conversation_id") or "")
@@ -463,7 +542,9 @@ class LearningPlugin(Plugin):
             service.delete(conversation_id)
         return {"ok": True, "refresh": True, "message": "已结束修改对话"}
 
-    def _admin_send(self, conversation_id: str, text: str, context: Mapping[str, Any]) -> None:
+    def _admin_send(
+        self, conversation_id: str, text: str, context: Mapping[str, Any]
+    ) -> None:
         service = self.ctx.service("conversation")
         if service is None:
             return
@@ -488,7 +569,9 @@ class LearningPlugin(Plugin):
                 return
         try:
             result = self.agent.run(session_id, text)
-            service.append(conversation_id, "assistant", result.final_message or "（没有回答）")
+            service.append(
+                conversation_id, "assistant", result.final_message or "（没有回答）"
+            )
         except Exception as exc:  # noqa: BLE001
             service.append(conversation_id, "system", f"修改失败：{exc}")
         self.refresh()
@@ -502,7 +585,8 @@ class LearningPlugin(Plugin):
             entry
             for entry in store.items()
             if not self._query
-            or self._query.lower() in (entry["label"] + " " + " ".join(entry["keywords"])).lower()
+            or self._query.lower()
+            in (entry["label"] + " " + " ".join(entry["keywords"])).lower()
         ]
         blocks: list[dict[str, Any]] = [
             {
@@ -514,24 +598,79 @@ class LearningPlugin(Plugin):
             },
             {
                 "type": BlockType.FORM,
-                "fields": [{"name": "query", "key": "query", "label": "搜索（状态或关键词）", "type": FormInputType.STRING, "input": FormInputType.TEXT, "value": self._query}],
+                "fields": [
+                    {
+                        "name": "query",
+                        "key": "query",
+                        "label": "搜索（状态或关键词）",
+                        "type": FormInputType.STRING,
+                        "input": FormInputType.TEXT,
+                        "value": self._query,
+                    }
+                ],
                 "submit": {"label": "搜索", "action": "learning.search"},
             },
         ]
         options = [{"value": value, "label": VALUE_LABELS[value]} for value in VALUES]
         for entry in entries:
-            blocks.append({"type": BlockType.MARKDOWN, "text": f"**#{entry['id']}** 关键词：{'、'.join(entry['keywords'])}"})
-            blocks.append({
-                "type": BlockType.FORM,
-                "fields": [
-                    {"name": "id", "key": "id", "label": "", "type": FormInputType.STRING, "input": FormInputType.TEXT, "value": entry["id"], "hidden": True},
-                    {"name": "value", "key": "value", "label": "掌握程度", "type": FormInputType.SELECT, "input": FormInputType.SELECT, "value": entry["value"], "options": options},
-                ],
-                "submit": {"label": "保存状态", "action": "learning.update_value"},
-            })
-            blocks.append({"type": BlockType.BUTTONS, "buttons": [{"label": "删除", "action": "learning.remove", "value": {"id": entry["id"]}, "class": "btn btn-sm theme-danger"}]})
+            blocks.append(
+                {
+                    "type": BlockType.MARKDOWN,
+                    "text": f"**#{entry['id']}** 关键词：{'、'.join(entry['keywords'])}",
+                }
+            )
+            blocks.append(
+                {
+                    "type": BlockType.FORM,
+                    "fields": [
+                        {
+                            "name": "id",
+                            "key": "id",
+                            "label": "",
+                            "type": FormInputType.STRING,
+                            "input": FormInputType.TEXT,
+                            "value": entry["id"],
+                            "hidden": True,
+                        },
+                        {
+                            "name": "value",
+                            "key": "value",
+                            "label": "掌握程度",
+                            "type": FormInputType.SELECT,
+                            "input": FormInputType.SELECT,
+                            "value": entry["value"],
+                            "options": options,
+                        },
+                    ],
+                    "submit": {"label": "保存状态", "action": "learning.update_value"},
+                }
+            )
+            blocks.append(
+                {
+                    "type": BlockType.BUTTONS,
+                    "buttons": [
+                        {
+                            "label": "删除",
+                            "action": "learning.remove",
+                            "value": {"id": entry["id"]},
+                            "class": "btn btn-sm theme-danger",
+                        }
+                    ],
+                }
+            )
         if self.ctx.service("conversation") is not None:
-            blocks.append({"type": BlockType.BUTTONS, "buttons": [{"label": "用对话修改学情", "action": "learning.admin_open", "class": "btn-solid theme-primary"}]})
+            blocks.append(
+                {
+                    "type": BlockType.BUTTONS,
+                    "buttons": [
+                        {
+                            "label": "用对话修改学情",
+                            "action": "learning.admin_open",
+                            "class": "btn-solid theme-primary",
+                        }
+                    ],
+                }
+            )
         return blocks
 
 

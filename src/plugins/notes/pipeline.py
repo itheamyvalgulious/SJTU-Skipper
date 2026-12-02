@@ -387,9 +387,9 @@ class NotesPipeline:
                 return False
             # An explicit start may revive a run that a previous shutdown
             # cancelled.  A published note is still left untouched.
-            cancelled = state.get("restart_cancelled") or state[
-                "phase"
-            ] == NotePhase.CANCELLED
+            cancelled = (
+                state.get("restart_cancelled") or state["phase"] == NotePhase.CANCELLED
+            )
             if cancelled:
                 state.pop("restart_cancelled", None)
                 state["phase"] = NotePhase.COLLECTING

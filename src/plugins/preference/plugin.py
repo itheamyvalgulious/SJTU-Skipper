@@ -13,7 +13,14 @@ from core.plugin import Plugin, PluginContext
 from core.settings_spec import SettingsSpec, SettingType
 from core.ui import BlockType, FormInputType, Side
 
-from .store import CATEGORIES, CATEGORY_LABELS, MAX_TEXT, SCOPES, SCOPE_LABELS, PreferenceStore
+from .store import (
+    CATEGORIES,
+    CATEGORY_LABELS,
+    MAX_TEXT,
+    SCOPES,
+    SCOPE_LABELS,
+    PreferenceStore,
+)
 
 LOG = logging.getLogger("lecture_agent.plugin.preference")
 TAB_ID = "preference"
@@ -34,8 +41,24 @@ def _text(payload: Mapping[str, Any], *names: str) -> str:
     return ""
 
 
-def _field(name, label, value="", *, type=FormInputType.STRING, input=FormInputType.TEXT, **options):
-    return {"name": name, "key": name, "label": label, "type": type, "input": input, "value": value, **options}
+def _field(
+    name,
+    label,
+    value="",
+    *,
+    type=FormInputType.STRING,
+    input=FormInputType.TEXT,
+    **options,
+):
+    return {
+        "name": name,
+        "key": name,
+        "label": label,
+        "type": type,
+        "input": input,
+        "value": value,
+        **options,
+    }
 
 
 class PreferenceService:
@@ -117,7 +140,16 @@ class PreferencePlugin(Plugin):
             self.agent.unregister_prompt_provider(self.id)
         except Exception:  # noqa: BLE001
             pass
-        for action in ("add", "remove", "accept", "reject", "export", "reset", "clear", "save_flags"):
+        for action in (
+            "add",
+            "remove",
+            "accept",
+            "reject",
+            "export",
+            "reset",
+            "clear",
+            "save_flags",
+        ):
             try:
                 ctx.ui.unregister_action(f"preference.{action}")
             except Exception:  # noqa: BLE001
@@ -162,9 +194,15 @@ class PreferencePlugin(Plugin):
                         "items": {
                             "type": "object",
                             "properties": {
-                                "op": {"type": "string", "enum": ["add", "update", "remove"]},
+                                "op": {
+                                    "type": "string",
+                                    "enum": ["add", "update", "remove"],
+                                },
                                 "text": {"type": "string"},
-                                "category": {"type": "string", "enum": list(CATEGORIES)},
+                                "category": {
+                                    "type": "string",
+                                    "enum": list(CATEGORIES),
+                                },
                                 "scope": {"type": "string", "enum": list(SCOPES)},
                                 "id": {"type": "string"},
                             },
@@ -184,22 +222,37 @@ class PreferencePlugin(Plugin):
         store = self.store
         params = context.get("parameters") or {}
         operations = params.get("operations") if isinstance(params, Mapping) else None
-        proposal = store.propose(operations or [], reason=str(params.get("reason") or "")) if store else None
+        proposal = (
+            store.propose(operations or [], reason=str(params.get("reason") or ""))
+            if store
+            else None
+        )
         if proposal is None:
             return {
-                "content": [{"type": "text", "text": "没有可记录的偏好（提议无效或已达上限）。"}],
+                "content": [
+                    {"type": "text", "text": "没有可记录的偏好（提议无效或已达上限）。"}
+                ],
                 "isError": True,
                 "details": {},
             }
         self.refresh()
         return {
-            "content": [{"type": "text", "text": f"已提交 {len(proposal.operations)} 条偏好建议，等待学生确认。"}],
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"已提交 {len(proposal.operations)} 条偏好建议，等待学生确认。",
+                }
+            ],
             "details": {"proposal_id": proposal.id},
         }
 
     @staticmethod
     def _note_or_ask(role: str) -> bool:
-        return role in {"ask", "note"} or role.startswith("ask_") or role.startswith("note_")
+        return (
+            role in {"ask", "note"}
+            or role.startswith("ask_")
+            or role.startswith("note_")
+        )
 
     def _prompt_context(self, role: str, meta: Mapping[str, Any]) -> str:
         if self.store is None:
@@ -247,7 +300,9 @@ class PreferencePlugin(Plugin):
     # -- actions ------------------------------------------------------
     def _add(self, payload):
         ok, message = self.store.add(
-            _text(payload, "text"), category=_text(payload, "category") or "style", scope=_text(payload, "scope") or "both"
+            _text(payload, "text"),
+            category=_text(payload, "category") or "style",
+            scope=_text(payload, "scope") or "both",
         )
         self.refresh()
         return {"ok": ok, "message": message, "refresh": True}
@@ -255,7 +310,11 @@ class PreferencePlugin(Plugin):
     def _remove(self, payload):
         ok = self.store.remove(_text(payload, "id"))
         self.refresh()
-        return {"ok": ok, "message": "已删除偏好" if ok else "没有找到该偏好", "refresh": True}
+        return {
+            "ok": ok,
+            "message": "已删除偏好" if ok else "没有找到该偏好",
+            "refresh": True,
+        }
 
     def _accept(self, payload):
         ok, message = self.store.accept(_text(payload, "id"))
@@ -266,7 +325,11 @@ class PreferencePlugin(Plugin):
     def _reject(self, payload):
         ok = self.store.reject(_text(payload, "id"))
         self.refresh()
-        return {"ok": ok, "message": "已忽略建议" if ok else "没有找到建议", "refresh": True}
+        return {
+            "ok": ok,
+            "message": "已忽略建议" if ok else "没有找到建议",
+            "refresh": True,
+        }
 
     def _export(self, payload):
         try:
@@ -283,7 +346,9 @@ class PreferencePlugin(Plugin):
 
     def _save_flags(self, payload):
         values = _values(payload)
-        self.settings.set("preference.inject_note_ask", bool(values.get("inject_note_ask")))
+        self.settings.set(
+            "preference.inject_note_ask", bool(values.get("inject_note_ask"))
+        )
         self.settings.set("preference.tool_note_ask", bool(values.get("tool_note_ask")))
         self._refresh_extension()
         self.refresh()
@@ -311,14 +376,32 @@ class PreferencePlugin(Plugin):
         if pending:
             blocks.append({"type": BlockType.MARKDOWN, "text": "#### 待处理请求"})
             for proposal in pending:
-                lines = [f"- {op.get('op')}: {op.get('text') or op.get('id')}" for op in proposal.operations]
-                blocks.append({"type": BlockType.MARKDOWN, "text": f"**建议 #{proposal.id}**\n" + "\n".join(lines)})
+                lines = [
+                    f"- {op.get('op')}: {op.get('text') or op.get('id')}"
+                    for op in proposal.operations
+                ]
+                blocks.append(
+                    {
+                        "type": BlockType.MARKDOWN,
+                        "text": f"**建议 #{proposal.id}**\n" + "\n".join(lines),
+                    }
+                )
                 blocks.append(
                     {
                         "type": BlockType.BUTTONS,
                         "buttons": [
-                            {"label": "接受", "action": "preference.accept", "value": {"id": proposal.id}, "class": "btn-solid theme-primary btn-sm"},
-                            {"label": "拒绝", "action": "preference.reject", "value": {"id": proposal.id}, "class": "btn btn-sm"},
+                            {
+                                "label": "接受",
+                                "action": "preference.accept",
+                                "value": {"id": proposal.id},
+                                "class": "btn-solid theme-primary btn-sm",
+                            },
+                            {
+                                "label": "拒绝",
+                                "action": "preference.reject",
+                                "value": {"id": proposal.id},
+                                "class": "btn btn-sm",
+                            },
                         ],
                     }
                 )
@@ -330,20 +413,49 @@ class PreferencePlugin(Plugin):
                     '<div class="pref-item">'
                     f'<div class="pref-text">{html.escape(item.text)}</div>'
                     f'<div class="pref-meta">{html.escape(CATEGORY_LABELS.get(item.category, item.category))}'
-                    f' · {html.escape(SCOPE_LABELS.get(item.scope, item.scope))}'
-                    f' · {html.escape({"manual": "手动", "ask": "助教建议", "default": "默认"}.get(item.source, item.source))}'
-                    f' · #{item.id}</div>'
+                    f" · {html.escape(SCOPE_LABELS.get(item.scope, item.scope))}"
+                    f" · {html.escape({'manual': '手动', 'ask': '助教建议', 'default': '默认'}.get(item.source, item.source))}"
+                    f" · #{item.id}</div>"
                     f'<button type="button" class="pref-remove" data-action="preference.remove" data-value="{payload}" title="删除">删除</button>'
                     "</div>"
                 )
-            blocks.append({"type": BlockType.HTML, "html": '<div class="pref-list">' + "".join(rows) + "</div>"})
+            blocks.append(
+                {
+                    "type": BlockType.HTML,
+                    "html": '<div class="pref-list">' + "".join(rows) + "</div>",
+                }
+            )
         blocks.append(
             {
                 "type": BlockType.FORM,
                 "fields": [
-                    _field("text", "新偏好", "", placeholder=f"例如：先给结论再展开（≤{MAX_TEXT} 字）"),
-                    _field("category", "分类", "style", type=FormInputType.SELECT, input=FormInputType.SELECT, options=[{"value": k, "label": CATEGORY_LABELS[k]} for k in CATEGORIES]),
-                    _field("scope", "范围", "both", type=FormInputType.SELECT, input=FormInputType.SELECT, options=[{"value": k, "label": SCOPE_LABELS[k]} for k in SCOPES]),
+                    _field(
+                        "text",
+                        "新偏好",
+                        "",
+                        placeholder=f"例如：先给结论再展开（≤{MAX_TEXT} 字）",
+                    ),
+                    _field(
+                        "category",
+                        "分类",
+                        "style",
+                        type=FormInputType.SELECT,
+                        input=FormInputType.SELECT,
+                        options=[
+                            {"value": k, "label": CATEGORY_LABELS[k]}
+                            for k in CATEGORIES
+                        ],
+                    ),
+                    _field(
+                        "scope",
+                        "范围",
+                        "both",
+                        type=FormInputType.SELECT,
+                        input=FormInputType.SELECT,
+                        options=[
+                            {"value": k, "label": SCOPE_LABELS[k]} for k in SCOPES
+                        ],
+                    ),
                 ],
                 "submit": {"label": "添加偏好", "action": "preference.add"},
             }
@@ -352,8 +464,26 @@ class PreferencePlugin(Plugin):
             {
                 "type": BlockType.FORM,
                 "fields": [
-                    {"name": "inject_note_ask", "key": "inject_note_ask", "label": "向 note / ask 注入偏好", "type": FormInputType.CHECKBOX, "input": FormInputType.CHECKBOX, "value": bool(self.settings.get("preference.inject_note_ask", False))},
-                    {"name": "tool_note_ask", "key": "tool_note_ask", "label": "允许 note / ask 调用偏好工具", "type": FormInputType.CHECKBOX, "input": FormInputType.CHECKBOX, "value": bool(self.settings.get("preference.tool_note_ask", False))},
+                    {
+                        "name": "inject_note_ask",
+                        "key": "inject_note_ask",
+                        "label": "向 note / ask 注入偏好",
+                        "type": FormInputType.CHECKBOX,
+                        "input": FormInputType.CHECKBOX,
+                        "value": bool(
+                            self.settings.get("preference.inject_note_ask", False)
+                        ),
+                    },
+                    {
+                        "name": "tool_note_ask",
+                        "key": "tool_note_ask",
+                        "label": "允许 note / ask 调用偏好工具",
+                        "type": FormInputType.CHECKBOX,
+                        "input": FormInputType.CHECKBOX,
+                        "value": bool(
+                            self.settings.get("preference.tool_note_ask", False)
+                        ),
+                    },
                 ],
                 "submit": {"label": "保存开关", "action": "preference.save_flags"},
             }
@@ -362,9 +492,21 @@ class PreferencePlugin(Plugin):
             {
                 "type": BlockType.BUTTONS,
                 "buttons": [
-                    {"label": "导出为默认", "action": "preference.export", "class": "btn btn-sm"},
-                    {"label": "恢复默认", "action": "preference.reset", "class": "btn btn-sm"},
-                    {"label": "清空", "action": "preference.clear", "class": "btn btn-sm theme-danger"},
+                    {
+                        "label": "导出为默认",
+                        "action": "preference.export",
+                        "class": "btn btn-sm",
+                    },
+                    {
+                        "label": "恢复默认",
+                        "action": "preference.reset",
+                        "class": "btn btn-sm",
+                    },
+                    {
+                        "label": "清空",
+                        "action": "preference.clear",
+                        "class": "btn btn-sm theme-danger",
+                    },
                 ],
             }
         )

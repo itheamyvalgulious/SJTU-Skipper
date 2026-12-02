@@ -18,14 +18,27 @@ from core.plugin import Plugin, PluginContext
 from core.settings_spec import SettingsSpec, SettingType
 from core.ui import BlockType, FormInputType, Side, render_markdown
 
-from .prompts import ASK_INSTRUCTION, PLAN_INSTRUCTION, REVIEW_PROMPT, STYLE_RULES, SYSTEM_PROMPT, TEACH_INSTRUCTION
+from .prompts import (
+    ASK_INSTRUCTION,
+    PLAN_INSTRUCTION,
+    REVIEW_PROMPT,
+    STYLE_RULES,
+    SYSTEM_PROMPT,
+    TEACH_INSTRUCTION,
+)
 
 LOG = logging.getLogger("lecture_agent.plugin.teaching")
 PAGE_ID = "teaching:main"
 TAB_ID = "teaching-page"
 SETTINGS_ITEM = "teaching.settings"
 PAGE_ITEM = "teaching.page"
-TOOLS = [AgentToolName.READ, AgentToolName.GREP, AgentToolName.GLOB, AgentToolName.EDIT, AgentToolName.WRITE]
+TOOLS = [
+    AgentToolName.READ,
+    AgentToolName.GREP,
+    AgentToolName.GLOB,
+    AgentToolName.EDIT,
+    AgentToolName.WRITE,
+]
 
 
 def _values(payload):
@@ -57,18 +70,40 @@ class TeachingPlugin(Plugin):
         ctx.llm.register_role(self.id, "teaching_review", "教案审阅")
         self.settings.register(
             SettingsSpec(
-                key="teaching.materials", label="教学材料", type=SettingType.SELECT, default="both",
-                options=(("notes", "笔记"), ("transcript", "原始转写"), ("both", "都读入")),
-                group="交互式教学", description="读入笔记、课程原始转写，或都读入。",
+                key="teaching.materials",
+                label="教学材料",
+                type=SettingType.SELECT,
+                default="both",
+                options=(
+                    ("notes", "笔记"),
+                    ("transcript", "原始转写"),
+                    ("both", "都读入"),
+                ),
+                group="交互式教学",
+                description="读入笔记、课程原始转写，或都读入。",
             ),
             plugin_id=self.id,
         )
         self.settings.register(
-            SettingsSpec(key="teaching.ask_learning_state", label="允许教案 agent 主动问学情", type=SettingType.BOOL, default=True, group="交互式教学", hidden=True),
+            SettingsSpec(
+                key="teaching.ask_learning_state",
+                label="允许教案 agent 主动问学情",
+                type=SettingType.BOOL,
+                default=True,
+                group="交互式教学",
+                hidden=True,
+            ),
             plugin_id=self.id,
         )
         self.settings.register(
-            SettingsSpec(key="teaching.include_previous_notes", label="读取这门课之前的笔记", type=SettingType.BOOL, default=False, group="交互式教学", hidden=True),
+            SettingsSpec(
+                key="teaching.include_previous_notes",
+                label="读取这门课之前的笔记",
+                type=SettingType.BOOL,
+                default=False,
+                group="交互式教学",
+                hidden=True,
+            ),
             plugin_id=self.id,
         )
         for key, label, default in (
@@ -78,13 +113,24 @@ class TeachingPlugin(Plugin):
             ("teaching.review_prompt", "课代表审阅提示词", REVIEW_PROMPT),
         ):
             self.settings.register(
-                SettingsSpec(key=key, label=label, type=SettingType.TEXT, default=default, group="交互式教学", hidden=True),
+                SettingsSpec(
+                    key=key,
+                    label=label,
+                    type=SettingType.TEXT,
+                    default=default,
+                    group="交互式教学",
+                    hidden=True,
+                ),
                 plugin_id=self.id,
             )
         self.settings.register(
             SettingsSpec(
-                key="teaching.review_rounds", label="教案审阅轮数", type=SettingType.INT, default=1,
-                group="交互式教学", description="(审阅-重写) 轮数；0 表示不审阅。",
+                key="teaching.review_rounds",
+                label="教案审阅轮数",
+                type=SettingType.INT,
+                default=1,
+                group="交互式教学",
+                description="(审阅-重写) 轮数；0 表示不审阅。",
             ),
             plugin_id=self.id,
         )
@@ -109,7 +155,9 @@ class TeachingPlugin(Plugin):
                                 ),
                                 parameters={
                                     "type": "object",
-                                    "properties": {"message": {"type": "string", "minLength": 1}},
+                                    "properties": {
+                                        "message": {"type": "string", "minLength": 1}
+                                    },
                                     "required": ["message"],
                                     "additionalProperties": False,
                                 },
@@ -131,14 +179,23 @@ class TeachingPlugin(Plugin):
             ctx.ui.register_action(action, handler, plugin_id=self.id)
         conversation_service = ctx.service("conversation")
         if conversation_service is not None:
-            conversation_service.register_provider("teaching", self._conversation_send, None, self._conversation_composer)
-        ctx.ui.add_page(PAGE_ID, "交互式教学", render=self._render_page, order=8, plugin_id=self.id)
+            conversation_service.register_provider(
+                "teaching", self._conversation_send, None, self._conversation_composer
+            )
+        ctx.ui.add_page(
+            PAGE_ID, "交互式教学", render=self._render_page, order=8, plugin_id=self.id
+        )
         ctx.ui.add_tab(Side.RIGHT, TAB_ID, "教学", order=21, plugin_id=self.id)
         ctx.ui.add_toolbox_item(
             TAB_ID, PAGE_ITEM, "", render=self._render_entry, order=0, plugin_id=self.id
         )
         ctx.ui.add_toolbox_item(
-            TAB_ID, SETTINGS_ITEM, "", render=self._render_settings, order=1, plugin_id=self.id
+            TAB_ID,
+            SETTINGS_ITEM,
+            "",
+            render=self._render_settings,
+            order=1,
+            plugin_id=self.id,
         )
 
     def teardown(self) -> None:
@@ -156,7 +213,14 @@ class TeachingPlugin(Plugin):
                 service.unregister_provider("teaching")
         except Exception:  # noqa: BLE001
             pass
-        for action in ("open", "start", "send", "open_plan", "delete_plan", "save_settings"):
+        for action in (
+            "open",
+            "start",
+            "send",
+            "open_plan",
+            "delete_plan",
+            "save_settings",
+        ):
             try:
                 ctx.ui.unregister_action(f"teaching.{action}")
             except Exception:  # noqa: BLE001
@@ -193,7 +257,9 @@ class TeachingPlugin(Plugin):
     def _save_state(self, sid: str, state: dict[str, Any]) -> None:
         directory = self._dir(sid)
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", "utf-8")
+        (directory / "state.json").write_text(
+            json.dumps(state, ensure_ascii=False, indent=2) + "\n", "utf-8"
+        )
 
     def _append(self, sid: str, role: str, text: str) -> None:
         directory = self._dir(sid)
@@ -218,7 +284,9 @@ class TeachingPlugin(Plugin):
 
     def _course_name(self, sid: str) -> str:
         try:
-            raw = (self.ctx.data_dir / "sessions" / sid / "meta.json").read_text("utf-8")
+            raw = (self.ctx.data_dir / "sessions" / sid / "meta.json").read_text(
+                "utf-8"
+            )
             meta = json.loads(raw).get("meta") or {}
         except (OSError, json.JSONDecodeError):
             return ""
@@ -237,7 +305,9 @@ class TeachingPlugin(Plugin):
         spec = state.get("spec") or {}
         if not session_id or not spec:
             return ""
-        workspace = __import__("core.workspace", fromlist=["FileWorkspace"]).FileWorkspace(
+        workspace = __import__(
+            "core.workspace", fromlist=["FileWorkspace"]
+        ).FileWorkspace(
             {name: Path(path) for name, path in (spec.get("files") or {}).items()},
             readonly=spec.get("readonly") or [],
         )
@@ -246,7 +316,10 @@ class TeachingPlugin(Plugin):
                 session_id,
                 name=str(spec.get("name") or "交互式教学"),
                 workspace=workspace,
-                system_prompt=str(spec.get("system_prompt") or self._prompt("teaching.system_prompt", SYSTEM_PROMPT)),
+                system_prompt=str(
+                    spec.get("system_prompt")
+                    or self._prompt("teaching.system_prompt", SYSTEM_PROMPT)
+                ),
                 role="teaching",
                 tools=list(spec.get("tools") or [str(tool) for tool in TOOLS]),
                 meta={},
@@ -266,8 +339,15 @@ class TeachingPlugin(Plugin):
                     name=str(spec.get("name") or "交互式教学"),
                     role="teaching",
                     system_prompt=(
-                        str(spec.get("system_prompt") or self._prompt("teaching.system_prompt", SYSTEM_PROMPT))
-                        + ("\n\n## 重启前的对话（用于衔接）\n" + replay if replay else "")
+                        str(
+                            spec.get("system_prompt")
+                            or self._prompt("teaching.system_prompt", SYSTEM_PROMPT)
+                        )
+                        + (
+                            "\n\n## 重启前的对话（用于衔接）\n" + replay
+                            if replay
+                            else ""
+                        )
                     ),
                     tools=list(spec.get("tools") or [str(tool) for tool in TOOLS]),
                     workspace=workspace,
@@ -275,7 +355,9 @@ class TeachingPlugin(Plugin):
                 state = self._state(sid)
                 state["session_id"] = fresh.id
                 self._save_state(sid, state)
-                self._append(sid, "system", f"原会话无法恢复，已新建教学会话继续（原因：{exc}）")
+                self._append(
+                    sid, "system", f"原会话无法恢复，已新建教学会话继续（原因：{exc}）"
+                )
                 return fresh.id
             except Exception as second:  # noqa: BLE001
                 self._append(sid, "system", f"教学会话恢复失败：{second}")
@@ -309,8 +391,14 @@ class TeachingPlugin(Plugin):
     def _open(self, payload):
         sid = self._sid()
         service = self._conversation_service()
-        conversation_id = str(self._state(sid).get("conversation_id") or "") if sid else ""
-        if service is not None and conversation_id and service.get(conversation_id) is not None:
+        conversation_id = (
+            str(self._state(sid).get("conversation_id") or "") if sid else ""
+        )
+        if (
+            service is not None
+            and conversation_id
+            and service.get(conversation_id) is not None
+        ):
             service.open(conversation_id)
             return {"ok": True, "open_page": f"conversation:{conversation_id}"}
         self.ctx.ui.open_page(PAGE_ID)
@@ -321,12 +409,19 @@ class TeachingPlugin(Plugin):
         if values.get("materials"):
             self.settings.set("teaching.materials", str(values.get("materials")))
         if "ask_learning_state" in values:
-            self.settings.set("teaching.ask_learning_state", bool(values.get("ask_learning_state")))
+            self.settings.set(
+                "teaching.ask_learning_state", bool(values.get("ask_learning_state"))
+            )
         if "include_previous_notes" in values:
-            self.settings.set("teaching.include_previous_notes", bool(values.get("include_previous_notes")))
+            self.settings.set(
+                "teaching.include_previous_notes",
+                bool(values.get("include_previous_notes")),
+            )
         if values.get("review_rounds") is not None:
             try:
-                self.settings.set("teaching.review_rounds", int(values.get("review_rounds")))
+                self.settings.set(
+                    "teaching.review_rounds", int(values.get("review_rounds"))
+                )
             except (TypeError, ValueError):
                 return {"ok": False, "message": "审阅轮数需要整数"}
         for key in ("system_prompt", "plan_prompt", "teach_prompt", "review_prompt"):
@@ -340,7 +435,10 @@ class TeachingPlugin(Plugin):
         if not sid:
             return {"ok": False, "message": "请先选择课次"}
         state = self._state(sid)
-        if state.get("session_id") and self.agent.get_session(state["session_id"]) is not None:
+        if (
+            state.get("session_id")
+            and self.agent.get_session(state["session_id"]) is not None
+        ):
             return {"ok": False, "message": "这节课已经在教学了"}
         directory = self._dir(sid)
         directory.mkdir(parents=True, exist_ok=True)
@@ -349,7 +447,10 @@ class TeachingPlugin(Plugin):
             plan_path.write_text("# 教案\n\n", "utf-8")
         materials = self._materials(sid)
         if not materials:
-            return {"ok": False, "message": "没有可用的教学材料；请先生成笔记或检查转写"}
+            return {
+                "ok": False,
+                "message": "没有可用的教学材料；请先生成笔记或检查转写",
+            }
         system = self._prompt("teaching.system_prompt", SYSTEM_PROMPT)
         system = self._shared_system_prompt(sid, system)
         if not bool(self.settings.get("teaching.ask_learning_state", True)):
@@ -362,29 +463,45 @@ class TeachingPlugin(Plugin):
             "tools": [str(tool) for tool in TOOLS],
             "files": files_spec,
             "readonly": [name for name in materials],
-            }
+        }
         state = {"phase": "preparing", "review_round": 0, "spec": spec}
         service = self._conversation_service()
         if service is not None:
             meta = {}
             try:
-                raw = (self.ctx.data_dir / "sessions" / sid / "meta.json").read_text("utf-8")
-                meta = (json.loads(raw).get("meta") or {})
+                raw = (self.ctx.data_dir / "sessions" / sid / "meta.json").read_text(
+                    "utf-8"
+                )
+                meta = json.loads(raw).get("meta") or {}
             except (OSError, json.JSONDecodeError):
                 meta = {}
-            course = str(meta.get("course_name") or meta.get("course_id") or "未归属课程")
+            course = str(
+                meta.get("course_name") or meta.get("course_id") or "未归属课程"
+            )
             session_title = str(meta.get("class_label") or meta.get("title") or sid)
             conversation_id = service.create(
                 "teaching",
                 f"{session_title} 交互式教学",
-                {"session_id": sid, "session_title": session_title, "course": course, "path": str(plan_path)},
+                {
+                    "session_id": sid,
+                    "session_title": session_title,
+                    "course": course,
+                    "path": str(plan_path),
+                },
             )
             state["conversation_id"] = conversation_id
         self._save_state(sid, state)
-        threading.Thread(target=self._prepare, args=(sid, materials, plan_path, system), name=f"teaching-{sid}", daemon=True).start()
+        threading.Thread(
+            target=self._prepare,
+            args=(sid, materials, plan_path, system),
+            name=f"teaching-{sid}",
+            daemon=True,
+        ).start()
         return {"ok": True, "refresh": True, "message": "正在准备教案…"}
 
-    def _conversation_send(self, conversation_id: str, text: str, context: Mapping[str, Any]) -> None:
+    def _conversation_send(
+        self, conversation_id: str, text: str, context: Mapping[str, Any]
+    ) -> None:
         sid = str(context.get("session_id") or self._sid())
         self._append(sid, "user", text)
         session_id = self._ensure_session(sid)
@@ -393,7 +510,11 @@ class TeachingPlugin(Plugin):
             if service is not None:
                 service.append(conversation_id, "system", "教学会话已过期，请重新开始")
             return
-        threading.Thread(target=self._conversation_turn, args=(sid, conversation_id, session_id, text), daemon=True).start()
+        threading.Thread(
+            target=self._conversation_turn,
+            args=(sid, conversation_id, session_id, text),
+            daemon=True,
+        ).start()
 
     def _run_agent(self, sid: str, session_id: str, prompt: str):
         conversation_id = str(self._state(sid).get("conversation_id") or "")
@@ -420,7 +541,9 @@ class TeachingPlugin(Plugin):
 
         return self.agent.run(session_id, prompt, on_event=on_event)
 
-    def _conversation_turn(self, sid: str, conversation_id: str, session_id: str, text: str):
+    def _conversation_turn(
+        self, sid: str, conversation_id: str, session_id: str, text: str
+    ):
         try:
             result = self._run_agent(sid, session_id, text)
             answer = result.final_message or "（没有回答）"
@@ -434,7 +557,10 @@ class TeachingPlugin(Plugin):
             materials = {
                 name: Path(path) for name, path in files.items() if name != "plan.md"
             }
-            system = str(spec.get("system_prompt") or self._prompt("teaching.system_prompt", SYSTEM_PROMPT))
+            system = str(
+                spec.get("system_prompt")
+                or self._prompt("teaching.system_prompt", SYSTEM_PROMPT)
+            )
             self._finish_after_plan(sid, session_id, materials, plan_path, system)
             return
         self._append(sid, "assistant", answer)
@@ -443,10 +569,22 @@ class TeachingPlugin(Plugin):
             service.append(conversation_id, "assistant", answer)
 
     def _conversation_composer(self, conversation_id: str, context: Mapping[str, Any]):
-        hints = ["给出第一步", "给出大体思路", "给出第一个关键观察", "指出需要观察什么对象", "联想相似知识点", "给出关键结论", "给一个代表性特殊情况", "选择最适合的提示", "直接给解答"]
+        hints = [
+            "给出第一步",
+            "给出大体思路",
+            "给出第一个关键观察",
+            "指出需要观察什么对象",
+            "联想相似知识点",
+            "给出关键结论",
+            "给一个代表性特殊情况",
+            "选择最适合的提示",
+            "直接给解答",
+        ]
         return [{"label": hint, "text": hint} for hint in hints]
 
-    def _prepare(self, sid: str, materials: dict[str, Path], plan_path: Path, system: str):
+    def _prepare(
+        self, sid: str, materials: dict[str, Path], plan_path: Path, system: str
+    ):
         workspace_files = dict(materials)
         workspace_files["plan.md"] = plan_path
         readonly = [name for name in workspace_files if name != "plan.md"]
@@ -456,17 +594,26 @@ class TeachingPlugin(Plugin):
                 role="teaching",
                 system_prompt=system,
                 tools=TOOLS,
-                workspace=__import__("core.workspace", fromlist=["FileWorkspace"]).FileWorkspace(workspace_files, readonly=readonly),
+                workspace=__import__(
+                    "core.workspace", fromlist=["FileWorkspace"]
+                ).FileWorkspace(workspace_files, readonly=readonly),
             )
-            self._save_state(sid, {**self._state(sid), "session_id": session.id, "phase": "preparing"})
+            self._save_state(
+                sid,
+                {**self._state(sid), "session_id": session.id, "phase": "preparing"},
+            )
             if bool(self.settings.get("teaching.ask_learning_state", True)):
                 result = self._run_agent(sid, session.id, ASK_INSTRUCTION)
                 if self._plan_ready(plan_path):
                     # The plan was produced in this turn; do not append a second
                     # "first teaching message".
-                    self._finish_after_plan(sid, session.id, materials, plan_path, system)
+                    self._finish_after_plan(
+                        sid, session.id, materials, plan_path, system
+                    )
                 else:
-                    answer = result.final_message or "在开始前，我想先确认一下你的学情。"
+                    answer = (
+                        result.final_message or "在开始前，我想先确认一下你的学情。"
+                    )
                     self._append(sid, "assistant", answer)
                     service = self._conversation_service()
                     conversation_id = str(self._state(sid).get("conversation_id") or "")
@@ -474,8 +621,14 @@ class TeachingPlugin(Plugin):
                         service.append(conversation_id, "assistant", answer)
                     self._save_state(sid, {**self._state(sid), "phase": "asking"})
             else:
-                self._run_agent(sid, session.id, self._prompt("teaching.plan_prompt", PLAN_INSTRUCTION))
-                self._append(sid, "system", "教案已生成（默认不展示，可点“查看教案”）。")
+                self._run_agent(
+                    sid,
+                    session.id,
+                    self._prompt("teaching.plan_prompt", PLAN_INSTRUCTION),
+                )
+                self._append(
+                    sid, "system", "教案已生成（默认不展示，可点“查看教案”）。"
+                )
                 self._finish_after_plan(sid, session.id, materials, plan_path, system)
         except Exception as exc:  # noqa: BLE001
             LOG.exception("teaching prepare failed")
@@ -505,11 +658,24 @@ class TeachingPlugin(Plugin):
         sid = self._sid_for_teaching_session(str(context.get("session_id") or ""))
         message = str((context.get("parameters") or {}).get("message") or "").strip()
         if not sid or not message:
-            return {"content": [{"type": "text", "text": "没有可用的审阅会话"}], "isError": True, "details": {}}
+            return {
+                "content": [{"type": "text", "text": "没有可用的审阅会话"}],
+                "isError": True,
+                "details": {},
+            }
         path = self._dir(sid) / "reviewer_messages.jsonl"
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "message": message}, ensure_ascii=False) + "\n")
-        return {"content": [{"type": "text", "text": "已给课代表留言。"}], "details": {}}
+            handle.write(
+                json.dumps(
+                    {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "message": message},
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        return {
+            "content": [{"type": "text", "text": "已给课代表留言。"}],
+            "details": {},
+        }
 
     def _archive_plan(self, sid: str, plan_path: Path) -> None:
         if not plan_path.exists():
@@ -531,10 +697,19 @@ class TeachingPlugin(Plugin):
         body = text.replace("# 教案", "", 1).strip()
         return bool(body)
 
-    def _finish_after_plan(self, sid: str, session_id: str, materials: dict[str, Path], plan_path: Path, system: str):
+    def _finish_after_plan(
+        self,
+        sid: str,
+        session_id: str,
+        materials: dict[str, Path],
+        plan_path: Path,
+        system: str,
+    ):
         service = self._conversation_service()
         self._review(sid, materials, plan_path, system, session_id)
-        result = self._run_agent(sid, session_id, self._prompt("teaching.teach_prompt", TEACH_INSTRUCTION))
+        result = self._run_agent(
+            sid, session_id, self._prompt("teaching.teach_prompt", TEACH_INSTRUCTION)
+        )
         first = result.final_message or "我们开始吧。"
         self._append(sid, "assistant", first)
         conversation_id = str(self._state(sid).get("conversation_id") or "")
@@ -542,7 +717,14 @@ class TeachingPlugin(Plugin):
             service.append(conversation_id, "assistant", first)
         self._save_state(sid, {**self._state(sid), "phase": "teaching"})
 
-    def _review(self, sid: str, materials: dict[str, Path], plan_path: Path, system: str, teacher_id: str):
+    def _review(
+        self,
+        sid: str,
+        materials: dict[str, Path],
+        plan_path: Path,
+        system: str,
+        teacher_id: str,
+    ):
         rounds = max(0, int(self.settings.get("teaching.review_rounds", 1) or 0))
         if rounds == 0:
             return
@@ -552,15 +734,21 @@ class TeachingPlugin(Plugin):
         reviewer = self.agent.create_session(
             name=f"{sid} 教案审阅",
             role="teaching_review",
-            system_prompt=self._shared_system_prompt(sid, self._prompt("teaching.review_prompt", REVIEW_PROMPT)),
+            system_prompt=self._shared_system_prompt(
+                sid, self._prompt("teaching.review_prompt", REVIEW_PROMPT)
+            ),
             tools=[AgentToolName.READ, AgentToolName.GREP, AgentToolName.GLOB],
-            workspace=__import__("core.workspace", fromlist=["FileWorkspace"]).FileWorkspace(workspace_files, readonly=readonly),
+            workspace=__import__(
+                "core.workspace", fromlist=["FileWorkspace"]
+            ).FileWorkspace(workspace_files, readonly=readonly),
         )
         try:
             messages_path = self._dir(sid) / "reviewer_messages.jsonl"
             notes = ""
             if messages_path.exists():
-                notes = "\n\n教学 agent 给你的留言：\n" + messages_path.read_text("utf-8", errors="replace")
+                notes = "\n\n教学 agent 给你的留言：\n" + messages_path.read_text(
+                    "utf-8", errors="replace"
+                )
             try:
                 last_plan = plan_path.read_text("utf-8")
             except OSError:
@@ -572,27 +760,36 @@ class TeachingPlugin(Plugin):
                 except OSError:
                     current_plan = ""
                 if last_plan and current_plan and current_plan != last_plan:
-                    diff = "\n\n教案相对上次审阅的 diff：\n```diff\n" + "".join(
-                        difflib.unified_diff(
-                            last_plan.splitlines(keepends=True),
-                            current_plan.splitlines(keepends=True),
-                            fromfile="上次",
-                            tofile="本次",
-                            n=2,
+                    diff = (
+                        "\n\n教案相对上次审阅的 diff：\n```diff\n"
+                        + "".join(
+                            difflib.unified_diff(
+                                last_plan.splitlines(keepends=True),
+                                current_plan.splitlines(keepends=True),
+                                fromfile="上次",
+                                tofile="本次",
+                                n=2,
+                            )
                         )
-                    ) + "```"
+                        + "```"
+                    )
                     last_plan = current_plan
                 result = self.agent.run(
                     reviewer.id,
-                    "请读取 plan.md，按课代表视角给出建议；没有建议就输出“审阅通过”。" + notes + diff,
+                    "请读取 plan.md，按课代表视角给出建议；没有建议就输出“审阅通过”。"
+                    + notes
+                    + diff,
                 )
                 text = (result.final_message or "").strip()
-                self._append(sid, "system", f"课代表审阅第 {index + 1} 轮：{text[:500]}")
+                self._append(
+                    sid, "system", f"课代表审阅第 {index + 1} 轮：{text[:500]}"
+                )
                 if not text or "审阅通过" in text:
                     break
                 self.agent.run(
                     teacher_id,
-                    "课代表对教案提出了以下建议，请用 edit 只修改有问题的地方（不要整份重写），然后停止：\n\n" + text,
+                    "课代表对教案提出了以下建议，请用 edit 只修改有问题的地方（不要整份重写），然后停止：\n\n"
+                    + text,
                 )
                 self._archive_plan(sid, plan_path)
                 self._save_state(sid, {**self._state(sid), "review_round": index + 1})
@@ -608,7 +805,12 @@ class TeachingPlugin(Plugin):
         if not session_id:
             return {"ok": False, "message": "教学会话无法恢复，请重新开始"}
         self._append(sid, "user", message)
-        threading.Thread(target=self._run_turn, args=(sid, session_id, message), name=f"teaching-send-{sid}", daemon=True).start()
+        threading.Thread(
+            target=self._run_turn,
+            args=(sid, session_id, message),
+            name=f"teaching-send-{sid}",
+            daemon=True,
+        ).start()
         return {"ok": True, "refresh": True, "message": "已发送"}
 
     def _run_turn(self, sid: str, session_id: str, message: str):
@@ -626,7 +828,11 @@ class TeachingPlugin(Plugin):
         if sid not in self._delete_pending:
             self._delete_pending.add(sid)
             self.ctx.ui.refresh("teaching.delete_plan")
-            return {"ok": True, "refresh": True, "message": "请再次点击「确认删除教案」完成删除"}
+            return {
+                "ok": True,
+                "refresh": True,
+                "message": "请再次点击「确认删除教案」完成删除",
+            }
         self._delete_pending.discard(sid)
         state = self._state(sid)
         session_id = str(state.get("session_id") or "")
@@ -668,39 +874,99 @@ class TeachingPlugin(Plugin):
             return [{"type": BlockType.TEXT, "text": "请先选择课次。"}]
         state = self._state(sid)
         blocks: list[dict[str, Any]] = [
-            {"type": BlockType.MARKDOWN, "text": f"### 交互式教学\n\n状态：{state.get('phase', '未开始')}"}
+            {
+                "type": BlockType.MARKDOWN,
+                "text": f"### 交互式教学\n\n状态：{state.get('phase', '未开始')}",
+            }
         ]
         service = self._conversation_service()
         conversation_id = str(state.get("conversation_id") or "")
-        if service is not None and conversation_id and service.get(conversation_id) is not None:
+        if (
+            service is not None
+            and conversation_id
+            and service.get(conversation_id) is not None
+        ):
             return service.render(conversation_id)
         if not state.get("session_id"):
-            blocks.append({"type": BlockType.BUTTONS, "buttons": [
-                {"label": "开始教学", "action": "teaching.start", "class": "btn-solid theme-primary"}
-            ]})
+            blocks.append(
+                {
+                    "type": BlockType.BUTTONS,
+                    "buttons": [
+                        {
+                            "label": "开始教学",
+                            "action": "teaching.start",
+                            "class": "btn-solid theme-primary",
+                        }
+                    ],
+                }
+            )
             return blocks
-        blocks.append({"type": BlockType.BUTTONS, "buttons": [
-            {"label": "查看教案", "action": "teaching.open_plan", "class": "btn btn-sm"}
-        ]})
+        blocks.append(
+            {
+                "type": BlockType.BUTTONS,
+                "buttons": [
+                    {
+                        "label": "查看教案",
+                        "action": "teaching.open_plan",
+                        "class": "btn btn-sm",
+                    }
+                ],
+            }
+        )
         bubbles = []
         for entry in self._conversation(sid):
-            role = {"user": "你", "assistant": "助教", "system": "系统"}.get(entry.get("role"), entry.get("role"))
+            role = {"user": "你", "assistant": "助教", "system": "系统"}.get(
+                entry.get("role"), entry.get("role")
+            )
             bubbles.append(
                 f'<div class="conv-row conv-{entry.get("role")}"><div class="conv-role">{role}</div>'
                 f'<div class="conv-bubble">{render_markdown(str(entry.get("text", "")))}</div></div>'
             )
         if bubbles:
-            blocks.append({"type": BlockType.HTML, "html": '<div class="markdown prose conv-messages">' + "".join(bubbles) + "</div>"})
-        blocks.append({
-            "type": BlockType.FORM,
-            "fields": [{"name": "message", "key": "message", "label": "你的回答/问题", "type": FormInputType.TEXT, "input": FormInputType.TEXTAREA, "value": ""}],
-            "submit": {"label": "发送", "action": "teaching.send"},
-        })
-        hints = ["给出第一步", "给出大体思路", "给出第一个关键观察", "指出需要观察什么对象", "联想相似知识点", "给出关键结论", "给一个代表性特殊情况", "选择最适合的提示", "直接给解答"]
-        blocks.append({"type": BlockType.HTML, "html": "".join(
-            f'<button type="button" class="btn btn-sm" data-fill-text="{hint}">{i+1}. {hint}</button> '
-            for i, hint in enumerate(hints)
-        )})
+            blocks.append(
+                {
+                    "type": BlockType.HTML,
+                    "html": '<div class="markdown prose conv-messages">'
+                    + "".join(bubbles)
+                    + "</div>",
+                }
+            )
+        blocks.append(
+            {
+                "type": BlockType.FORM,
+                "fields": [
+                    {
+                        "name": "message",
+                        "key": "message",
+                        "label": "你的回答/问题",
+                        "type": FormInputType.TEXT,
+                        "input": FormInputType.TEXTAREA,
+                        "value": "",
+                    }
+                ],
+                "submit": {"label": "发送", "action": "teaching.send"},
+            }
+        )
+        hints = [
+            "给出第一步",
+            "给出大体思路",
+            "给出第一个关键观察",
+            "指出需要观察什么对象",
+            "联想相似知识点",
+            "给出关键结论",
+            "给一个代表性特殊情况",
+            "选择最适合的提示",
+            "直接给解答",
+        ]
+        blocks.append(
+            {
+                "type": BlockType.HTML,
+                "html": "".join(
+                    f'<button type="button" class="btn btn-sm" data-fill-text="{hint}">{i + 1}. {hint}</button> '
+                    for i, hint in enumerate(hints)
+                ),
+            }
+        )
         return blocks
 
     def _render_entry(self):
@@ -708,10 +974,28 @@ class TeachingPlugin(Plugin):
             {
                 "type": BlockType.BUTTONS,
                 "buttons": [
-                    {"label": "生成教案", "action": "teaching.start", "class": "btn-solid theme-primary"},
-                    {"label": "查看教案", "action": "teaching.open_plan", "class": "btn btn-sm"},
-                    {"label": "确认删除教案" if self._sid() in self._delete_pending else "删除教案", "action": "teaching.delete_plan", "class": "btn btn-sm theme-danger"},
-                    {"label": "进入对话", "action": "teaching.open", "class": "btn btn-sm"},
+                    {
+                        "label": "生成教案",
+                        "action": "teaching.start",
+                        "class": "btn-solid theme-primary",
+                    },
+                    {
+                        "label": "查看教案",
+                        "action": "teaching.open_plan",
+                        "class": "btn btn-sm",
+                    },
+                    {
+                        "label": "确认删除教案"
+                        if self._sid() in self._delete_pending
+                        else "删除教案",
+                        "action": "teaching.delete_plan",
+                        "class": "btn btn-sm theme-danger",
+                    },
+                    {
+                        "label": "进入对话",
+                        "action": "teaching.open",
+                        "class": "btn btn-sm",
+                    },
                 ],
             }
         ]
@@ -719,21 +1003,89 @@ class TeachingPlugin(Plugin):
     def _render_settings(self):
         materials = str(self.settings.get("teaching.materials", "both") or "both")
         rounds = int(self.settings.get("teaching.review_rounds", 1) or 0)
-        return [{
-            "type": BlockType.FORM,
-            "fields": [
-                {"name": "materials", "key": "materials", "label": "教学材料", "type": FormInputType.SELECT, "input": FormInputType.SELECT, "value": materials,
-                 "options": [{"value": "notes", "label": "笔记"}, {"value": "transcript", "label": "原始转写"}, {"value": "both", "label": "都读入"}]},
-                {"name": "review_rounds", "key": "review_rounds", "label": "教案审阅轮数", "type": FormInputType.NUMBER, "input": FormInputType.NUMBER, "value": rounds},
-                {"name": "ask_learning_state", "key": "ask_learning_state", "label": "允许教案 agent 主动问学情", "type": FormInputType.CHECKBOX, "input": FormInputType.CHECKBOX, "value": bool(self.settings.get("teaching.ask_learning_state", True))},
-                {"name": "include_previous_notes", "key": "include_previous_notes", "label": "读取这门课之前的笔记", "type": FormInputType.CHECKBOX, "input": FormInputType.CHECKBOX, "value": bool(self.settings.get("teaching.include_previous_notes", False))},
-                {"name": "system_prompt", "key": "system_prompt", "label": "教学系统提示词", "type": FormInputType.TEXT, "input": FormInputType.TEXTAREA, "value": self._prompt("teaching.system_prompt", SYSTEM_PROMPT)},
-                {"name": "plan_prompt", "key": "plan_prompt", "label": "教案生成提示词", "type": FormInputType.TEXT, "input": FormInputType.TEXTAREA, "value": self._prompt("teaching.plan_prompt", PLAN_INSTRUCTION)},
-                {"name": "teach_prompt", "key": "teach_prompt", "label": "教学对话提示词", "type": FormInputType.TEXT, "input": FormInputType.TEXTAREA, "value": self._prompt("teaching.teach_prompt", TEACH_INSTRUCTION)},
-                {"name": "review_prompt", "key": "review_prompt", "label": "课代表审阅提示词", "type": FormInputType.TEXT, "input": FormInputType.TEXTAREA, "value": self._prompt("teaching.review_prompt", REVIEW_PROMPT)},
-            ],
-            "submit": {"label": "保存教学设置", "action": "teaching.save_settings"},
-        }]
+        return [
+            {
+                "type": BlockType.FORM,
+                "fields": [
+                    {
+                        "name": "materials",
+                        "key": "materials",
+                        "label": "教学材料",
+                        "type": FormInputType.SELECT,
+                        "input": FormInputType.SELECT,
+                        "value": materials,
+                        "options": [
+                            {"value": "notes", "label": "笔记"},
+                            {"value": "transcript", "label": "原始转写"},
+                            {"value": "both", "label": "都读入"},
+                        ],
+                    },
+                    {
+                        "name": "review_rounds",
+                        "key": "review_rounds",
+                        "label": "教案审阅轮数",
+                        "type": FormInputType.NUMBER,
+                        "input": FormInputType.NUMBER,
+                        "value": rounds,
+                    },
+                    {
+                        "name": "ask_learning_state",
+                        "key": "ask_learning_state",
+                        "label": "允许教案 agent 主动问学情",
+                        "type": FormInputType.CHECKBOX,
+                        "input": FormInputType.CHECKBOX,
+                        "value": bool(
+                            self.settings.get("teaching.ask_learning_state", True)
+                        ),
+                    },
+                    {
+                        "name": "include_previous_notes",
+                        "key": "include_previous_notes",
+                        "label": "读取这门课之前的笔记",
+                        "type": FormInputType.CHECKBOX,
+                        "input": FormInputType.CHECKBOX,
+                        "value": bool(
+                            self.settings.get("teaching.include_previous_notes", False)
+                        ),
+                    },
+                    {
+                        "name": "system_prompt",
+                        "key": "system_prompt",
+                        "label": "教学系统提示词",
+                        "type": FormInputType.TEXT,
+                        "input": FormInputType.TEXTAREA,
+                        "value": self._prompt("teaching.system_prompt", SYSTEM_PROMPT),
+                    },
+                    {
+                        "name": "plan_prompt",
+                        "key": "plan_prompt",
+                        "label": "教案生成提示词",
+                        "type": FormInputType.TEXT,
+                        "input": FormInputType.TEXTAREA,
+                        "value": self._prompt("teaching.plan_prompt", PLAN_INSTRUCTION),
+                    },
+                    {
+                        "name": "teach_prompt",
+                        "key": "teach_prompt",
+                        "label": "教学对话提示词",
+                        "type": FormInputType.TEXT,
+                        "input": FormInputType.TEXTAREA,
+                        "value": self._prompt(
+                            "teaching.teach_prompt", TEACH_INSTRUCTION
+                        ),
+                    },
+                    {
+                        "name": "review_prompt",
+                        "key": "review_prompt",
+                        "label": "课代表审阅提示词",
+                        "type": FormInputType.TEXT,
+                        "input": FormInputType.TEXTAREA,
+                        "value": self._prompt("teaching.review_prompt", REVIEW_PROMPT),
+                    },
+                ],
+                "submit": {"label": "保存教学设置", "action": "teaching.save_settings"},
+            }
+        ]
 
 
 __all__ = ["TeachingPlugin"]
