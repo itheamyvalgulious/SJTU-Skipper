@@ -6,7 +6,7 @@ from core.navigation import current_navigation
 from core.ui import BlockType, Side, StatusLabel
 from core.settings_spec import SettingsSpec, SettingType
 from .prompts import MODE_LABELS
-from .types import GenerationState, NoteKind, NotePublication
+from .types import GenerationState, NoteKind, NoteMode, NotePublication
 
 
 class OnStopAction(StrEnum):
@@ -177,8 +177,10 @@ class NotesView:
             for key, text in self.ON_STOP_LABELS
         )
         generation_mode = str(
-            self.settings.get("notes.generation_mode", "default") or "default"
+            self.settings.get("notes.generation_mode", NoteMode.DEFAULT)
         )
+        if generation_mode not in MODE_LABELS:
+            generation_mode = NoteMode.DEFAULT
         generation_options = "".join(
             f'<option value="{key}"{" selected" if key == generation_mode else ""}>{text}</option>'
             for key, text in MODE_LABELS.items()
@@ -309,9 +311,10 @@ class NotesView:
         ]
 
     def _set_generation_mode(self, payload):
-        mode = str(payload.get("mode") or payload.get("generation_mode") or "")
-        if mode not in MODE_LABELS:
-            return {"ok": False, "message": "未知的笔记生成模式"}
+        try:
+            mode = NoteMode(payload.get("generation_mode"))
+        except ValueError:
+            return {"ok": False, "message": "笔记生成模式无效．请重新选择．"}
         self.settings.set("notes.generation_mode", mode)
         return {"ok": True, "refresh": True}
 

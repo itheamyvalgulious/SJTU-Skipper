@@ -102,6 +102,13 @@ def test_gap_reaches_chunk_and_final_source(tmp_path):
     sources = []
 
     def run(session, instruction):
+        assert "给出可验证的替代推导" in session.system_prompt
+        if session.role == "note_writer":
+            review = session.meta["review"]
+            assert "给出可验证的替代推导" in review["system"]
+            assert (
+                "不得仅因课堂来源未记录同样的步骤或证明方法而判错" in review["prompt"]
+            )
         sources.append(
             {
                 name: session.workspace.text(name)
@@ -109,9 +116,10 @@ def test_gap_reaches_chunk_and_final_source(tmp_path):
                 if name in ("source.md", SOURCE_FILENAME)
             }
         )
-        return write_notes(session, "Known theorem")
+        write_notes(session, "Known theorem")
+        return note_result(review_passed=True)
 
-    with note_pipeline(tmp_path, run) as env:
+    with note_pipeline(tmp_path, run, settings={"notes.review_enabled": True}) as env:
         session = env.hub.start_session("gap-source")
         root = tmp_path / "sessions" / session.session_id
         root.mkdir(parents=True, exist_ok=True)
@@ -129,7 +137,9 @@ def test_gap_reaches_chunk_and_final_source(tmp_path):
             )
             + "\n"
         )
-        session.transcript.append("Known theorem", start=0, end=10)
+        session.transcript.append("Expand the square of x plus one", start=0, end=10)
+        session.visual.append("y = (x+1)^2", start=0, end=2)
+        session.visual.append("y = x^2 + 2x + 1", start=4, end=6)
         env.hub.end_session()
         env.hub.seal_text(session.session_id, StreamKind.TRANSCRIPT, 10, final=True)
         env.hub.seal_text(session.session_id, StreamKind.VISUAL, 10, final=True)
@@ -139,10 +149,15 @@ def test_gap_reaches_chunk_and_final_source(tmp_path):
                 env.pipeline.status(session.session_id)["phase"] == NotePhase.PUBLISHED
             )
         )
-        assert any("板书识别缺口" in entry.get("source.md", "") for entry in sources)
-        final = env.pipeline.source_path(session.session_id).read_text()
-        assert "[2.000s-4.000s] 板书识别缺口" in final
-        assert "Known theorem" in final
+        chunk_sources = [
+            entry["source.md"] for entry in sources if "source.md" in entry
+        ]
+        final_source = env.pipeline.source_path(session.session_id).read_text()
+        assert chunk_sources
+        for source in (*chunk_sources, final_source):
+            assert "[2.000s-4.000s] 板书识别缺口" in source
+            assert "(x+1)^2" in source
+            assert "x^2 + 2x + 1" in source
 
 
 def test_fill_material_uses_class_directory(tmp_path):
@@ -859,6 +874,45 @@ def test_final_tasks_keep_session_sources_when_selection_changes(tmp_path):
                 assert other_marker not in text and "Do not copy" not in text
         assert env.pipeline.source_path(third.session_id) is None
         assert env.agent.peak_active == 2
+
+
+@pytest.mark.parametrize(
+    ("mode", "requirement", "keeps_details"),
+    [
+        ("default", "不得压缩或省略知识信息", True),
+        ("abstract", "可概括或省略非关键步骤", False),
+    ],
+)
+def test_writer_and_reviewer_share_scope(tmp_path, mode, requirement, keeps_details):
+    def run(session, instruction):
+        reviewer_prompt = session.meta["review"]["system"]
+        _, heading, scope = session.system_prompt.partition("## 内容范围：")
+        assert requirement in scope
+        assert reviewer_prompt.endswith(heading + scope)
+        for prompt in (session.system_prompt, reviewer_prompt):
+            assert ("不得压缩或省略知识信息" in prompt) is keeps_details
+        write_notes(session, "Reviewed notes")
+        return note_result(review_passed=True)
+
+    settings = {
+        "notes.generation_mode": mode,
+        "notes.chunks_enabled": False,
+        "notes.review_enabled": True,
+    }
+    with note_pipeline(tmp_path, run, settings=settings) as env:
+        session = env.hub.start_session("reviewed")
+        session.transcript.append("Proof with a routine calculation", start=0, end=10)
+        env.hub.end_session()
+        env.hub.seal_text(session.session_id, StreamKind.TRANSCRIPT, 10, final=True)
+        assert env.pipeline.finalize(session.session_id)
+        env.wait_until(
+            lambda: (
+                env.pipeline.status(session.session_id)["phase"]
+                in (NotePhase.PUBLISHED, NotePhase.FAILED)
+            )
+        )
+        status = env.pipeline.status(session.session_id)
+        assert status["phase"] == NotePhase.PUBLISHED, env.agent.errors
 
 
 def test_published_review_survives_restart(tmp_path):

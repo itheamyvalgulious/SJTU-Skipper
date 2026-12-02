@@ -12,6 +12,11 @@ class NotePublication(StrEnum):
     FINAL = "final"
 
 
+class NoteMode(StrEnum):
+    DEFAULT = "default"
+    ABSTRACT = "abstract"
+
+
 class NotePhase(StrEnum):
     COLLECTING = "collecting"
     CHUNKING = "chunking"

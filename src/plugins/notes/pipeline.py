@@ -39,9 +39,11 @@ from .types import (
     NotePhase,
     NotePublication,
     NoteTaskKind,
+    NoteMode,
 )
 from .prompts import (
     CHUNK,
+    CHUNK_SYSTEM,
     REVIEW,
     KINDS,
     LABELS,
@@ -51,7 +53,7 @@ from .prompts import (
     SOURCE_FILENAME,
     SYSTEM,
     WRITER,
-    system_prompt_for_mode,
+    note_scope,
 )
 
 
@@ -125,17 +127,17 @@ class NotesPipeline:
             ),
             (
                 "generation_mode",
-                "default",
+                NoteMode.DEFAULT,
                 SettingType.SELECT,
                 "笔记生成模式",
                 "提示词",
-                "选择完整笔记使用的提示词；默认保持完整笔记提示词不变．",
+                "选择写作和审阅共用的内容范围．",
                 190,
-                tuple((key, label) for key, label in MODE_LABELS.items()),
+                tuple(MODE_LABELS.items()),
             ),
             (
                 "chunk_system_prompt",
-                SYSTEM,
+                CHUNK_SYSTEM,
                 SettingType.TEXT,
                 "分段笔记提示词",
                 "提示词",
@@ -170,6 +172,7 @@ class NotesPipeline:
                     group="笔记",
                     section=section,
                     order=order,
+                    options=extra[0] if extra else (),
                     description=description,
                 ),
                 plugin_id=self.id,
@@ -1277,7 +1280,7 @@ class NotesPipeline:
         session = self.agent.create_session(
             name,
             workspace=workspace,
-            system_prompt=self.setting("notes.chunk_system_prompt", "") or SYSTEM,
+            system_prompt=self.setting("notes.chunk_system_prompt", "") or CHUNK_SYSTEM,
             role="note_chunk",
             tools=[
                 AgentToolName.READ,
@@ -1451,11 +1454,6 @@ class NotesPipeline:
             temporary.write_bytes(workspace.path(SOURCE_FILENAME).read_bytes())
             os.replace(temporary, source)
 
-    def _writer_system_prompt(self):
-        mode = str(self.setting("notes.generation_mode", "default") or "default")
-        original = self.setting("notes.system_prompt", "") or SYSTEM
-        return system_prompt_for_mode(mode, original)
-
     def _prepare_writer(self, sid, records):
         with self.condition:
             self._check_running(sid)
@@ -1501,19 +1499,25 @@ class NotesPipeline:
             if not files[name].exists():
                 files[name].write_text(header, encoding="utf-8")
         workspace = FileWorkspace(files, readonly=readonly)
+        scope = note_scope(str(self.setting("notes.generation_mode", NoteMode.DEFAULT)))
+        writer_prompt = self.setting("notes.system_prompt", "") or SYSTEM
+        writer_prompt = f"{writer_prompt}\n\n{scope}"
         review_enabled = bool(self.setting("notes.review_enabled", True))
-        review = {
-            "prompt": REVIEW,
-            "role": "note_review",
-            "system": self.setting("notes.reviewer_prompt", "") or REVIEW_SYSTEM,
-            "maxRounds": int(self.setting("notes.review_max_rounds", 0)),
-            "targets": list(NOTE_HEADERS),
-            "sources": [SOURCE_FILENAME],
-        }
+        review = None
+        if review_enabled:
+            reviewer_prompt = self.setting("notes.reviewer_prompt", "") or REVIEW_SYSTEM
+            review = {
+                "prompt": REVIEW,
+                "role": "note_review",
+                "system": f"{reviewer_prompt}\n\n{scope}",
+                "maxRounds": int(self.setting("notes.review_max_rounds", 0)),
+                "targets": list(NOTE_HEADERS),
+                "sources": [SOURCE_FILENAME],
+            }
         writer = self.agent.create_session(
             f"{sid} 笔记写作",
             workspace=workspace,
-            system_prompt=self._writer_system_prompt(),
+            system_prompt=writer_prompt,
             role="note_writer",
             tools=[
                 AgentToolName.READ,
@@ -1530,7 +1534,7 @@ class NotesPipeline:
                 "session_id": writer.id,
                 "directory": str(directory.relative_to(self._directory(sid))),
                 "name": writer.name,
-                "system_prompt": self._writer_system_prompt(),
+                "system_prompt": writer_prompt,
                 "role": "note_writer",
                 "tools": [
                     AgentToolName.READ,
@@ -1544,7 +1548,7 @@ class NotesPipeline:
                     for name, path in files.items()
                 },
                 "readonly": readonly,
-                "review": review if review_enabled else None,
+                "review": review,
             }
             self.continuations[sid] = ContinuationStage.STARTING
             self._save(state)
