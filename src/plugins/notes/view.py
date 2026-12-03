@@ -8,7 +8,7 @@ from core.navigation import current_navigation
 from core.ui import BlockType, Side, StatusLabel
 from core.settings_spec import SettingsSpec, SettingType
 from integrations.sjtu_canvas import InputError
-from .prompts import MODE_LABELS
+from .prompts import MODE_LABELS, SUPPLEMENT_LABELS, SupplementLevel
 from .types import GenerationState, NoteKind, NoteMode, NotePhase, NotePublication
 
 
@@ -109,6 +109,7 @@ class NotesView:
             ("logs", self._logs),
             ("set_mode", self._set_mode),
             ("set_generation_mode", self._set_generation_mode),
+            ("set_supplement_level", self._set_supplement_level),
             ("fill_again", self._fill_again),
             ("delete", self._delete),
             ("generate", self._generate),
@@ -162,20 +163,31 @@ class NotesView:
             f'<button type="button" class="btn-solid theme-{theme}" data-action="notes.{action}">{label}</button>'
             for action, label, theme in actions
         )
+
+        def options(labels, selected):
+            return "".join(
+                f'<option value="{key}"{" selected" if key == selected else ""}>{text}</option>'
+                for key, text in labels
+            )
+
         mode = OnStopAction(self.settings.get("notes.on_stop", OnStopAction.DIRECT))
-        options = "".join(
-            f'<option value="{key}"{" selected" if key == mode else ""}>{text}</option>'
-            for key, text in self.ON_STOP_LABELS
-        )
         generation_mode = str(
             self.settings.get("notes.generation_mode", NoteMode.DEFAULT)
         )
-        if generation_mode not in MODE_LABELS:
-            generation_mode = NoteMode.DEFAULT
-        generation_options = "".join(
-            f'<option value="{key}"{" selected" if key == generation_mode else ""}>{text}</option>'
-            for key, text in MODE_LABELS.items()
+        supplement_level = str(
+            self.settings.get("notes.supplement_level", SupplementLevel.NONE)
         )
+        generation_options = options(
+            MODE_LABELS.items(),
+            generation_mode if generation_mode in MODE_LABELS else NoteMode.DEFAULT,
+        )
+        supplement_options = options(
+            SUPPLEMENT_LABELS.items(),
+            supplement_level
+            if supplement_level in SUPPLEMENT_LABELS
+            else SupplementLevel.NONE,
+        )
+        stop_options = options(self.ON_STOP_LABELS, mode)
         notice = self.notices.get(sid)
         notice_html = (
             f'<p class="fg-2 mt-2 mb-0" role="status">{escape(notice)}</p>'
@@ -202,9 +214,14 @@ class NotesView:
                   data-change-action="notes.set_generation_mode">{generation_options}</select>
               </div>
               <div class="mt-3 pt-3 border-top">
+                <label class="d-block fw-semibold mb-2" for="notes-supplement-level">课外补充范围</label>
+                <select id="notes-supplement-level" name="supplement_level" class="form-control min-w-0"
+                  data-change-action="notes.set_supplement_level">{supplement_options}</select>
+              </div>
+              <div class="mt-3 pt-3 border-top">
                 <label class="d-block fw-semibold mb-2" for="notes-on-stop">课次结束策略</label>
                 <select id="notes-on-stop" name="mode" class="form-control min-w-0"
-                  data-change-action="notes.set_mode">{options}</select>
+                  data-change-action="notes.set_mode">{stop_options}</select>
               </div>
             </section>""",
             }
@@ -340,6 +357,14 @@ class NotesView:
         self.settings.set("notes.generation_mode", mode)
         return {"ok": True, "refresh": True}
 
+    def _set_supplement_level(self, payload):
+        try:
+            level = SupplementLevel(payload.get("supplement_level"))
+        except ValueError:
+            return {"ok": False, "message": "课外补充范围无效．"}
+        self.settings.set("notes.supplement_level", level)
+        return {"ok": True, "refresh": True}
+
     def _set_mode(self, payload):
         try:
             mode = OnStopAction(payload.get("mode"))
@@ -447,6 +472,7 @@ class NotesView:
             "logs",
             "set_mode",
             "set_generation_mode",
+            "set_supplement_level",
             "fill_again",
             "delete",
             "generate",

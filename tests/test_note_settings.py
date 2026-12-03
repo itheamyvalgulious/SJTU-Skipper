@@ -79,5 +79,18 @@ def test_notes_settings_form_saves_changes(tmp_path):
             SettingsStore(tmp_path / "settings.json").get("notes.supplement_level")
             == "extend"
         )
+
+        result = runtime.ui.dispatch_action(
+            "notes.set_supplement_level", {"supplement_level": "full"}
+        )
+        assert result.ok, result.message
+        result = runtime.ui.dispatch_action(
+            "notes.set_supplement_level", {"supplement_level": "mentioned"}
+        )
+        assert not result.ok
+        assert (
+            SettingsStore(tmp_path / "settings.json").get("notes.supplement_level")
+            == "full"
+        )
     finally:
         runtime.stop()
