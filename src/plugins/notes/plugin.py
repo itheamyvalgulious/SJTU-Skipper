@@ -68,8 +68,11 @@ class NotesPlugin(Plugin):
         self.pipeline.setup(ctx)
         self.view = NotesView()
         self.view.setup(ctx, self.pipeline)
+        self.reader = ctx.require("reader")
+        self.reader.set_toc_provider(self.view.toc_documents)
         ctx.register_service(self.id, NotesService(self.pipeline, self.view))
 
     def teardown(self):
+        self.reader.set_toc_provider(None)
         self.view.teardown()
         self.pipeline.teardown()

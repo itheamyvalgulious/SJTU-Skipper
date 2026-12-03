@@ -408,6 +408,7 @@
           }),
         HISTORY_MODE.REPLACE,
       );
+      scrollToFragment(location.hash, $("#page-content"));
     } catch (err) {
       toast(`加载状态失败：${err.message}`, TOAST_KIND.ERR);
     }
@@ -1632,20 +1633,7 @@
             data.show(id);
             return;
           }
-          try {
-            await changeNavigation(() =>
-              api("/api/ui/navigate", {
-                method: "POST",
-                body: JSON.stringify({
-                  ...navigationFromUrl(),
-                  page: meta.page_id,
-                  doc: meta.doc_key,
-                }),
-              }),
-            );
-          } catch (err) {
-            toast(`打开页面失败：${err.message}`, TOAST_KIND.ERR);
-          }
+          await navigateDocument(meta.page_id, meta.doc_key);
         });
         button.addEventListener("keydown", (event) => {
           const vertical = data.bar.getAttribute("aria-orientation") === "vertical";
@@ -4297,6 +4285,19 @@
     }
   }
 
+  async function navigateDocument(page, doc) {
+    try {
+      return await changeNavigation(() =>
+        api("/api/ui/navigate", {
+          method: "POST",
+          body: JSON.stringify({ ...navigationFromUrl(), page, doc }),
+        }),
+      );
+    } catch (err) {
+      toast(`打开页面失败：${err.message}`, TOAST_KIND.ERR);
+    }
+  }
+
   async function closePage(pageId) {
     try {
       await changeNavigation(() =>
@@ -4548,19 +4549,17 @@
     }, 4000);
   }
 
-  document.addEventListener("click", (event) => {
-    const link = event.target?.closest?.('a[href^="#"]');
-    if (!link) return;
-    const href = link.getAttribute("href") || "";
-    let id = href.slice(1);
+  function scrollToFragment(fragment, root = document) {
+    if (!fragment) return false;
+    let id = fragment.slice(1);
     try {
       id = decodeURIComponent(id);
     } catch (_) {
-      // keep the raw fragment
+      // Use the fragment as written if it is not URL-encoded.
     }
-    const target = id ? document.getElementById(id) : null;
-    if (!target) return;
-    event.preventDefault();
+    const target =
+      id && $$(`#${CSS.escape(id)}`, root).find((node) => node.getClientRects().length);
+    if (!target) return false;
     // Scroll only the nearest content scroller; scrollIntoView() could also
     // walk up to the document and shift the whole shell off its bottom edge.
     const scroller = target.closest(".page-content, .drawer-body, .dialog-body");
@@ -4572,6 +4571,35 @@
       scroller.scrollTo({ top: Math.max(0, top - 12), behavior: "smooth" });
     } else {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    return true;
+  }
+
+  document.addEventListener("click", async (event) => {
+    const link = event.target?.closest?.('a[href^="#"], a.doc-toc-link[href^="?"]');
+    if (
+      !link ||
+      event.defaultPrevented ||
+      event.button ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    const href = link.getAttribute("href");
+    if (href.startsWith("#")) {
+      if (scrollToFragment(href)) event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    const url = new URL(href, location.href);
+    const page = url.searchParams.get("page");
+    const doc = url.searchParams.get("doc");
+    if (await navigateDocument(page, doc)) {
+      const navigation = navigationFromUrl();
+      if (navigation.page === page && navigation.doc === doc)
+        scrollToFragment(url.hash, $("#page-content"));
     }
   });
 

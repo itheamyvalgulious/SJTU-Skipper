@@ -289,10 +289,7 @@ class NotesView:
         suffix = " ".join(part for part in (course, label) if part)
         return f"{prefix} · {suffix}" if suffix else prefix
 
-    def _open_document(self, payload, publication):
-        sid = self._action_sid(payload)
-        if not sid:
-            return {"ok": False, "message": "请先选择课次"}
+    def _note_documents(self, sid, publication):
         root = self.ctx.data_dir / "sessions" / sid / "notes"
         docs = []
         with publication_lock(root):
@@ -300,10 +297,31 @@ class NotesView:
                 path = root / name
                 if path.is_file():
                     docs.append({"key": key, "label": label, "path": str(path)})
-        if publication is NotePublication.FINAL:
-            title, page_kind = "完整笔记", "notes"
-        else:
-            title, page_kind = "分段笔记", "chunk-notes"
+        return docs
+
+    @staticmethod
+    def _note_page_key(sid, publication):
+        return (
+            f"{sid}:notes"
+            if publication is NotePublication.FINAL
+            else f"{sid}:chunk-notes"
+        )
+
+    def toc_documents(self, sid):
+        sid = self._action_sid({"session_id": sid})
+        if not sid:
+            return "", []
+        for publication in (NotePublication.FINAL, NotePublication.CHUNK):
+            if docs := self._note_documents(sid, publication):
+                return self._note_page_key(sid, publication), docs
+        return "", []
+
+    def _open_document(self, payload, publication):
+        sid = self._action_sid(payload)
+        if not sid:
+            return {"ok": False, "message": "请先选择课次"}
+        docs = self._note_documents(sid, publication)
+        title = "完整笔记" if publication is NotePublication.FINAL else "分段笔记"
         if not docs:
             return {"ok": False, "message": f"还没有可读的{title}．生成后再打开．"}
         page = self.ctx.require("reader").show(
@@ -312,7 +330,7 @@ class NotesView:
             active=str(
                 payload.get("doc") or current_navigation().doc or NoteKind.KNOWLEDGE
             ),
-            page_key=f"{sid}:{page_kind}",
+            page_key=self._note_page_key(sid, publication),
             owner=self.id,
         )
         return {"ok": True, "open_page": page}

@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from bs4 import BeautifulSoup
+from test_agent import StubLLMPlugin
 
+from agent_runtime.client import RuntimeClient
 from config import load_config
 from core import note_document as qa
+from core.navigation import Navigation, navigation_scope
 from core.runtime import build_runtime
 from core.ui import BlockType, render_markdown, render_toc
+from plugins.agent import AgentPlugin
+from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
+from plugins.settings import SettingsPlugin
 
 
 def test_headings_get_stable_ids() -> None:
@@ -88,3 +94,68 @@ def test_reader_directory_links_past_qa_headings(tmp_path: Path) -> None:
     answer_ids = {heading["id"] for heading in answer.find_all("h2")}
     assert answer_ids.isdisjoint(heading_ids)
     assert unquote(answer.a["href"][1:]) == answer.h2["id"]
+
+
+def test_class_contents_before_opening_notes(tmp_path: Path) -> None:
+    for sid, name, body in (
+        ("one", "note_knowledge.md", "# 知识\n\n## 定义\n"),
+        ("one", "note_notice.md", "# 通知\n\n## 日期\n"),
+        ("one", "chunk_note_knowledge.md", "# 分段笔记\n\n## 已合并\n"),
+        ("two", "chunk_note_knowledge.md", "# 分段笔记\n\n## 例题\n"),
+    ):
+        path = tmp_path / "sessions" / sid / "notes" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    runtime = build_runtime(
+        load_config(data_dir=tmp_path),
+        llm=RuntimeClient(tmp_path),
+        plugins=[
+            SettingsPlugin(),
+            StubLLMPlugin(),
+            AgentPlugin(),
+            ReaderPlugin(),
+            NotesPlugin(),
+        ],
+    )
+    runtime.start()
+    try:
+        for sid, expected in (
+            (
+                "one",
+                [
+                    ("notes", "knowledge", "知识"),
+                    ("notes", "knowledge", "定义"),
+                    ("notes", "notice", "通知"),
+                    ("notes", "notice", "日期"),
+                ],
+            ),
+            (
+                "two",
+                [
+                    ("chunk-notes", "knowledge", "分段笔记"),
+                    ("chunk-notes", "knowledge", "例题"),
+                ],
+            ),
+            ("empty", []),
+        ):
+            with navigation_scope(Navigation(class_id=sid)):
+                state = runtime.ui.state()
+            assert state["open_pages"] == []
+            toc = next(tab for tab in state["right_tabs"] if tab["id"] == "reader-toc")
+            links = BeautifulSoup(
+                "".join(block["html"] for block in toc["toolbox"][0]["blocks"]),
+                "html.parser",
+            ).select(".doc-toc-link")
+            targets = []
+            for link in links:
+                url = urlsplit(link["href"])
+                query = parse_qs(url.query)
+                targets.append(
+                    (query["page"][0], query["doc"][0], unquote(url.fragment))
+                )
+            assert targets == [
+                (f"reader:notes:{sid}:{kind}", doc, fragment)
+                for kind, doc, fragment in expected
+            ]
+    finally:
+        runtime.stop()

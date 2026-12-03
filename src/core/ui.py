@@ -323,7 +323,7 @@ def render_markdown(
     return _sanitize_html(_restore_math(html, blocked))
 
 
-def render_toc(text: str, *, document_id: str = "") -> str:
+def render_toc(text: str, *, document_id: str = "", href_prefix: str = "") -> str:
     tokens, env, blocked = _parse_markdown(text, document_id)
     heading_tokens: list[Token] = []
     remaining = iter(tokens)
@@ -345,16 +345,13 @@ def render_toc(text: str, *, document_id: str = "") -> str:
         anchor = heading["id"]
         label = heading.get_text().strip()
         if anchor and label:
-            href = quote(anchor, safe="")
+            href = html_escape(f"{href_prefix}#{quote(anchor, safe='')}", quote=True)
             rows.append(
-                f'<a class="doc-toc-link" href="#{href}">{html_escape(label)}</a>'
+                f'<a class="doc-toc-link" href="{href}">{html_escape(label)}</a>'
             )
     if len(rows) < 2:
         return ""
-    return (
-        '<nav class="doc-toc" aria-label="目录">'
-        '<p class="doc-toc-title">目录</p>' + "".join(rows) + "</nav>"
-    )
+    return '<nav class="doc-toc" aria-label="目录">' + "".join(rows) + "</nav>"
 
 
 @dataclass(slots=True)

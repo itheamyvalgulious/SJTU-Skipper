@@ -15,7 +15,8 @@ import threading
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
+from urllib.parse import urlencode
 
 from core.plugin import Plugin, PluginContext
 from core.file_access import path_lock, publication_lock
@@ -31,6 +32,8 @@ PAGE_PREFIX = "reader:notes:"
 OPEN_ACTION = "reader.open"
 DELETE_QA_ACTION = "reader.qa_delete"
 COLLAPSE_QA_ACTION = "reader.qa_collapse"
+
+TocProvider = Callable[[str], tuple[str, list[dict[str, str]]]]
 
 
 class ReaderService:
@@ -63,6 +66,10 @@ class ReaderService:
             open_page=open_page,
             owner=owner,
         )
+
+    def set_toc_provider(self, provider: TocProvider | None) -> None:
+        with self._plugin._lock:
+            self._plugin._toc_provider = provider
 
     def register_activity_provider(self, owner, provider):
         with self._plugin._lock:
@@ -165,6 +172,7 @@ class ReaderPlugin(Plugin):
         self._lock = threading.RLock()
         self._states: dict[str, dict[str, Any]] = {}
         self._activity_providers = {}
+        self._toc_provider: TocProvider | None = None
         # page id → owner → item id → normalized menu item
         self._selection: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
         # item id → normalized menu item, offered on every reader page
@@ -607,29 +615,40 @@ class ReaderPlugin(Plugin):
 
     def _render_toc(self) -> list[dict[str, Any]]:
         navigation = current_navigation()
-        page_id = str(navigation.page or "")
         with self._lock:
-            state = self._states.get(page_id) or {}
-            docs = list(state.get("docs") or [])
-        if not docs:
-            return [
-                {
-                    "type": BlockType.TEXT,
-                    "text": "打开一份笔记后，这里会显示标题目录。",
-                }
-            ]
-        active = str(navigation.doc or "")
-        doc = next((item for item in docs if item.get("key") == active), docs[0])
-        path = Path(str(doc.get("path") or ""))
-        try:
-            text = path.read_text("utf-8")
-        except OSError:
-            return [{"type": BlockType.TEXT, "text": "文稿读取失败。"}]
-        source, _, _ = _document_source(text)
-        html = render_toc(source, document_id=doc["path"])
-        if not html:
-            return [{"type": BlockType.TEXT, "text": "这份文稿没有足够的标题。"}]
-        return [{"type": BlockType.HTML, "html": html}]
+            docs = self._states.get(navigation.page, {}).get("docs", [])
+            provider = self._toc_provider
+        if docs:
+            doc = next(
+                (item for item in docs if item["key"] == navigation.doc), docs[0]
+            )
+            docs = [doc]
+            page = ""
+        elif provider is not None and navigation.class_id:
+            page_key, docs = provider(navigation.class_id)
+            page = self.page_id_for(page_key)
+        else:
+            return []
+
+        blocks = []
+        for doc in docs:
+            path = Path(doc["path"])
+            with publication_lock(path.parent):
+                try:
+                    text = path.read_text("utf-8")
+                except FileNotFoundError:
+                    continue
+                except (OSError, UnicodeError):
+                    return [{"type": BlockType.TEXT, "text": "无法读取笔记目录．"}]
+            source, _, _ = _document_source(text)
+            href_prefix = (
+                f"?{urlencode({'page': page, 'doc': doc['key']})}" if page else ""
+            )
+            if html := render_toc(
+                source, document_id=doc["path"], href_prefix=href_prefix
+            ):
+                blocks.append({"type": BlockType.HTML, "html": html})
+        return blocks
 
     def _render_page(self, page_id: str) -> list[dict[str, Any]]:
         with self._lock:
