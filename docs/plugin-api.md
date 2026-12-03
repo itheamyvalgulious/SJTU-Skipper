@@ -153,26 +153,7 @@ for frame in ctx.llm.stream(IpcMethod.GENERATE, role="board_recognition", messag
 
 - 界面采用 Google 风格的蓝色主色、圆角按钮、浅色分层和细边框，随系统明暗偏好切换．
 - 主题通过应用自带的 CSS 变量配置配色、尺寸、圆角和焦点．
-- 控件与布局由应用维护，按钮按下节规范选择外观与颜色．
-
-### 按钮规范
-
-按钮先区分业务操作与低成本的查看操作，再区分强调程度和风险．应用的按钮样式为 `btn-solid`、`btn-outline` 和 `btn-text`．
-
-| 用途           | 样式                        | 示例                                   |
-| -------------- | --------------------------- | -------------------------------------- |
-| 主要业务操作   | `btn-solid theme-primary`   | 保存、开始处理、生成笔记、发送         |
-| 其他业务操作   | `btn-solid theme-secondary` | 停止、暂停、取消排队、编辑条目         |
-| 删除数据或凭据 | `btn-solid theme-danger`    | 删除板书、删除笔记、删除模型、删除凭据 |
-| 非业务操作     | `btn-outline`               | 打开课次、切换视图、刷新、查看日志     |
-| 低强调辅助控件 | `btn-text theme-secondary`  | 折叠、关闭面板、取消表单               |
-
-- 每个独立操作组最多 1 个主操作，同组按钮使用同一尺寸．表格和重复列表操作使用 `btn-sm`．
-- 外观与颜色分别选择．`outline` 不限定颜色：「打开课次」「打开完整笔记」是对应页面的主要入口，使用 `btn-outline theme-primary`；普通刷新和辅助入口可用 `theme-secondary`．
-- 颜色不能按按钮文字或 action 名自动推断．声明式控件通过 `class` 或 `button_class` 明确指定例外．
-- 通用业务操作默认使用 `solid secondary`，表单提交默认使用 `solid primary`．不能把同组的全部操作都设为主操作．
-- 停止、暂停、取消排队保留已有结果，使用 `solid secondary`．删除结果、删除凭据使用 `solid danger`．是否保留结果只决定危险色，不决定按钮外观．
-- 不可用操作使用原生 `disabled`，不能只显示灰色．仅图标按钮必须提供 `title` 或 `aria-label`．
+- 控件与布局由应用维护．按钮按[界面规范](ui-standards.md#按钮)选择外观与颜色．
 
 ### UI 注册与 Block
 
@@ -208,10 +189,11 @@ Block：
 # row_actions 为每一行生成按钮；keys 把该行字段并入 action 的 values
 {"type": "table", "columns": [{"key": "id", "label": "模型"}], "rows": [{"id": "flash"}],
  "row_actions": [{"label": "删除", "action": "llm.model.remove", "keys": ["id"],
-                  "value": {"provider": "opencode-go"}, "class": "btn-outline theme-danger btn-sm"}]}
+                  "value": {"provider": "opencode-go"}, "class": "btn-solid theme-danger btn-sm"}]}
 {"type": "cards", "items": [{"title": "...", "subtitle": "...", "actions": [...]}]}
 {"type": "list", "items": [{"text": "...", "action": "x", "value": {...}}]}
-{"type": "buttons", "buttons": [{"label": "刷新", "action": "input.refresh"}]}
+{"type": "buttons", "buttons": [{"label": "刷新", "action": "input.refresh",
+                                "class": "btn-outline theme-secondary"}]}
 {"type": "queue", "title": "处理队列", "summary": "处理中 1 个，排队中 0 个", "items": [
     {"id": "lesson-1", "title": "复分析", "detail": "11-16 07:55-09:45 录播",
      "subtitle": "处理中", "progress": "00:20 / 1:49:56 (0%)", "theme": "primary",

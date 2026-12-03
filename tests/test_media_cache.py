@@ -35,4 +35,4 @@ def test_close_waits_for_read(tmp_path, monkeypatch):
             release.set()
         assert reading.result(timeout=3) == b"video"
         closed.result(timeout=3)
-    assert cache.fd == -1
+    assert not (tmp_path / "video.part").exists()

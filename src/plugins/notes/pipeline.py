@@ -15,13 +15,12 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from core.agent_activity import apply_execution_event, execution_agent
 from core.agent_types import (
     AgentEventType,
     AgentToolName,
     ExecutionRole,
     ExecutionStatus,
-    ExecutionBlockKind,
-    ExecutionBlockStatus,
 )
 from core.class_material import collect_material, read_log, render
 from core.coverage import CoverageStore
@@ -729,7 +728,7 @@ class NotesPipeline:
                     for agent in task["agents"].values()
                 )
             ):
-                main = self._execution_agent(
+                main = execution_agent(
                     "main",
                     ExecutionRole.WRITER,
                     writer["name"],
@@ -1079,59 +1078,6 @@ class NotesPipeline:
                 self.condition.notify_all()
             self.ctx.ui.refresh("notes.finished")
 
-    @staticmethod
-    def _execution_agent(key, role: ExecutionRole, label, model="", *, session_id=""):
-        return {
-            "id": key,
-            "session_id": session_id,
-            "role": ExecutionRole(role),
-            "label": label,
-            "status": ExecutionStatus.RUNNING,
-            "review_passed": False,
-            "model": model,
-            "thinking": "",
-            "context_tokens": 0,
-            "context_window": 0,
-            "llm_seconds": 0,
-            "tool_seconds": 0,
-            "output_tokens": 0,
-            "tokens_per_second": 0,
-            "blocks": [],
-        }
-
-    @staticmethod
-    def _merge_execution_block(agent, block):
-        block = {
-            **block,
-            "kind": ExecutionBlockKind(block["kind"]),
-            "status": ExecutionBlockStatus(block["status"]),
-        }
-        for index, existing in enumerate(agent["blocks"]):
-            if existing["id"] == block["id"]:
-                agent["blocks"][index] = dict(block)
-                return
-        agent["blocks"].append(dict(block))
-
-    def _review_execution_block(self, agent, event, **fields):
-        block = {
-            "id": f"{agent['id']}:review:{event.get('round')}",
-            "kind": ExecutionBlockKind.REVIEW,
-            "round": event.get("round"),
-            **fields,
-        }
-        source_ids = set(event.get("block_ids") or ())
-        blocks = []
-        inserted = False
-        for existing in agent["blocks"]:
-            if existing["id"] in source_ids:
-                if not inserted:
-                    blocks.append(block)
-                    inserted = True
-            else:
-                blocks.append(existing)
-        agent["blocks"] = blocks
-        self._merge_execution_block(agent, block)
-
     def _agent_event(self, event):
         with self.condition:
             task = self.agent_tasks.get(str(event.get("session_id", "")))
@@ -1146,56 +1092,14 @@ class NotesPipeline:
                     self.continuations[task["session_id"]] = ContinuationStage.LIVE
                 return
             task["agent_step"] = int(event.get("step", task.get("agent_step", 0)))
-            agents = task["agents"]
-            reviewer = event.get("reviewer_id")
-            key = reviewer or "main"
-            name = event.get("event") if reviewer else event.type
-            finished = event.get("finished") if reviewer else None
-            if key not in agents:
-                agents[key] = self._execution_agent(
-                    key,
-                    ExecutionRole.REVIEWER if reviewer else ExecutionRole.WRITER,
-                    {
-                        "note_review": "笔记审阅",
-                    }.get(event.get("role"), task.get("label", "笔记写作")),
-                    session_id=str(reviewer or event.get("session_id", "")),
-                )
-            agent = agents[key]
+            apply_execution_event(
+                task["agents"], event.type, event.payload, reviewer_label="笔记审阅"
+            )
             now = time.monotonic()
-            if name == AgentEventType.EXECUTION:
-                agent.update(event.get("metrics") or {})
-                if event.get("block") is not None:
-                    self._merge_execution_block(agent, event.get("block"))
-            elif name == AgentEventType.FILE:
-                for child in agents.values():
-                    child["review_passed"] = False
-            elif finished is False:
-                agent["status"] = ExecutionStatus.RUNNING
-                agent["review_passed"] = False
-            elif finished is True:
-                agent["status"] = ExecutionStatus.COMPLETED
-                agent["review_passed"] = False
-                try:
-                    report = json.loads(event.get("content"))
-                    if not isinstance(report["correct"], bool):
-                        raise ValueError("Review correctness must be a boolean")
-                except (KeyError, ValueError, TypeError):
-                    pass
-                else:
-                    agent["review_passed"] = report["correct"] and not event.get(
-                        "stale"
-                    )
-                    self._review_execution_block(
-                        agent,
-                        event,
-                        text=event.get("content"),
-                        report=report,
-                        status=ExecutionBlockStatus.COMPLETED,
-                    )
             refresh = (
                 now - task.get("last_refresh", 0) >= 1
-                or finished is not None
-                or name == AgentEventType.FILE
+                or event.get("finished") is not None
+                or event.type == AgentEventType.FILE
             )
             if refresh:
                 task["last_refresh"] = now
@@ -1335,7 +1239,7 @@ class NotesPipeline:
                     "agent_step": 0,
                     "started": time.monotonic(),
                     "agents": {
-                        "main": self._execution_agent(
+                        "main": execution_agent(
                             "main",
                             ExecutionRole.WRITER
                             if is_writer

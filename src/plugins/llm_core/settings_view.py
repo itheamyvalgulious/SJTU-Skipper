@@ -11,6 +11,14 @@ from core.ui import BlockType, FormInputType
 
 PAGE_ID = "llm:configuration"
 
+
+def _section_heading(title: str) -> dict[str, str]:
+    return {
+        "type": BlockType.HTML,
+        "html": f'<h3 class="ui-title settings-section-title">{escape(title)}</h3>',
+    }
+
+
 _PRICE_UNIT = "美元/百万词元"
 _PRICE_FIELDS = {
     "input": "输入价格",
@@ -203,7 +211,7 @@ class SettingsView:
             if item.get("auth") != "none" and not item.get("configured")
         ]
         blocks: list[dict[str, Any]] = [
-            {"type": BlockType.MARKDOWN, "text": "### 配置摘要"},
+            _section_heading("配置摘要"),
             {
                 "type": BlockType.KEYVALUE,
                 "items": [
@@ -225,7 +233,7 @@ class SettingsView:
                 },
             )
 
-        blocks.append({"type": BlockType.MARKDOWN, "text": "### 角色分配"})
+        blocks.append(_section_heading("角色分配"))
         assignments = []
         for definition in self.catalog["role_definitions"]:
             role = definition["id"]
@@ -252,6 +260,11 @@ class SettingsView:
         items = providers(self.catalog)
         blocks = self._login_panel()
         if items:
+            default_provider = (
+                resolved(self.catalog, "default").get("provider")
+                if len(items) > 1
+                else None
+            )
             blocks.append(
                 {
                     "type": BlockType.TABLE,
@@ -279,18 +292,19 @@ class SettingsView:
                                 else "未配置"
                             ),
                             "details": [self._provider_form(item)],
-                            "actions": self._provider_actions(item),
+                            "actions": [
+                                *self._provider_actions(item),
+                                {
+                                    "label": "删除",
+                                    "icon": "trash",
+                                    "action": "llm.provider.remove",
+                                    "value": {"provider": item["id"]},
+                                    "class": "btn-solid theme-danger btn-sm",
+                                    "disabled": item["id"] == default_provider,
+                                },
+                            ],
                         }
                         for item in items
-                    ],
-                    "row_actions": [
-                        {
-                            "label": "删除",
-                            "icon": "trash",
-                            "action": "llm.provider.remove",
-                            "keys": ["provider"],
-                            "class": "btn-text theme-danger btn-sm",
-                        }
                     ],
                 }
             )
@@ -356,8 +370,6 @@ class SettingsView:
         code = str(login.get("code") or "")
         minutes = max(1, int(login.get("valid_for") or 0) // 60)
         lines = [
-            "### 等待 OpenCode 授权",
-            "",
             f"1. 在浏览器打开：[打开授权页面]({uri})（新标签页）",
             f"2. 确认页面显示的验证码：{code}",
             "",
@@ -370,6 +382,7 @@ class SettingsView:
             "",
         ]
         return [
+            _section_heading("等待 OpenCode 授权"),
             {"type": BlockType.MARKDOWN, "text": "\n".join(lines)},
             {
                 "type": BlockType.BUTTONS,
@@ -378,13 +391,13 @@ class SettingsView:
                         "label": "重新开始授权",
                         "action": "llm.opencode_login",
                         "value": {"provider": pid, "force": True},
-                        "class": "btn-outline theme-secondary",
+                        "class": "btn-solid theme-primary",
                     },
                     {
                         "label": "取消授权",
                         "action": "llm.opencode_cancel",
                         "value": {"provider": pid},
-                        "class": "btn-outline theme-secondary",
+                        "class": "btn-solid theme-secondary",
                     },
                 ],
             },
@@ -407,7 +420,7 @@ class SettingsView:
                     "icon": "link",
                     "action": "llm.opencode_login",
                     "value": {"provider": pid},
-                    "class": "btn-text theme-secondary btn-sm",
+                    "class": "btn-solid theme-secondary btn-sm",
                 }
             )
         if provider.get("auth") != "none" and provider.get("configured"):
@@ -417,7 +430,7 @@ class SettingsView:
                     "icon": "key",
                     "action": "llm.logout",
                     "value": {"provider": pid},
-                    "class": "btn-text theme-danger btn-sm",
+                    "class": "btn-solid theme-danger btn-sm",
                 }
             )
         return actions
@@ -668,7 +681,7 @@ class SettingsView:
         )
         blocks.extend(
             [
-                {"type": BlockType.MARKDOWN, "text": "### 发现端点模型"},
+                _section_heading("发现端点模型"),
                 *self._discovery(provider),
             ]
         )
@@ -743,7 +756,7 @@ class SettingsView:
                         "action": "llm.model.add",
                         "keys": ["model"],
                         "value": {"provider": pid},
-                        "class": "btn-outline theme-secondary btn-sm",
+                        "class": "btn-solid theme-secondary btn-sm",
                     }
                 ],
             },
@@ -764,9 +777,7 @@ class SettingsView:
     def _model_table(self, provider: Mapping[str, Any]) -> list[dict[str, Any]]:
         pid = str(provider["id"])
         models = list(provider.get("models", []))
-        blocks: list[dict[str, Any]] = [
-            {"type": BlockType.MARKDOWN, "text": f"### {pid} 的已配置模型"}
-        ]
+        blocks: list[dict[str, Any]] = [_section_heading(f"{pid} 的已配置模型")]
         if not models:
             blocks.append(
                 {
@@ -790,6 +801,16 @@ class SettingsView:
                     **{f"cost.{key}": cost.get(key, "未知") for key in _PRICE_FIELDS},
                     "roles": "、".join(roles) if roles else "—",
                     "details": self._model_editor(provider, model, index),
+                    "actions": [
+                        {
+                            "label": "删除",
+                            "icon": "trash",
+                            "action": "llm.model.remove",
+                            "value": {"provider": pid, "model": model["id"]},
+                            "class": "btn-solid theme-danger btn-sm",
+                            "disabled": bool(roles) or len(models) == 1,
+                        }
+                    ],
                 }
             )
         blocks.append(
@@ -810,16 +831,6 @@ class SettingsView:
                     {"key": "roles", "label": "使用角色"},
                 ],
                 "rows": rows,
-                "row_actions": [
-                    {
-                        "label": "删除",
-                        "icon": "trash",
-                        "action": "llm.model.remove",
-                        "keys": ["model"],
-                        "value": {"provider": pid},
-                        "class": "btn-text theme-danger btn-sm",
-                    },
-                ],
             }
         )
         return blocks

@@ -4,13 +4,23 @@ import json
 import queue
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
+from bs4 import BeautifulSoup
+
 from config import load_config
-from core.agent_types import AgentEventType, IpcMethod
+from core.agent_types import (
+    AgentEventType,
+    ExecutionBlockKind,
+    ExecutionBlockStatus,
+    ExecutionStatus,
+    IpcMethod,
+)
 from core.navigation import Navigation, navigation_scope
 from core.runtime import build_runtime
+from core.ui import BlockType
 from plugins.agent import AgentPlugin
 from plugins.conversation import ConversationPlugin
 from plugins.reader import ReaderPlugin
@@ -98,6 +108,199 @@ def wait_for_idle(runtime, conversation_id, updates):
         updates.get(timeout=max(0, deadline - time.monotonic()))
 
 
+def test_teaching_uses_class_identity(tmp_path):
+    legacy_id = "4bd1f7c9e250"
+    legacy = tmp_path / "conversations" / legacy_id
+    legacy.mkdir(parents=True)
+    (legacy / "meta.json").write_text(
+        json.dumps(
+            {
+                "id": legacy_id,
+                "kind": "teaching",
+                "context": {"session_id": "lecture"},
+            }
+        ),
+        "utf-8",
+    )
+    source(tmp_path, "lecture", "Lecture material")
+    sdk = TeachingRuntime(lambda _sdk, _params: iter([answer("First reply")]))
+
+    with teaching(tmp_path, sdk) as runtime:
+        barrier = threading.Barrier(2)
+
+        def open_lecture():
+            barrier.wait(timeout=5)
+            return start(runtime, "lecture")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(open_lecture)
+            second = pool.submit(open_lecture)
+            assert first.result() == second.result() == "lecture"
+        assert start(runtime, "other") == "other"
+        assert not runtime.ui.has_page(f"conversation:{legacy_id}")
+        service = runtime.services.require("conversation")
+        assert [row["id"] for row in service.for_class("lecture")] == ["lecture"]
+        assert [row["id"] for row in service.for_class("other")] == ["other"]
+        for sid in ("boot", "../escape", "path/segment", "path\\segment", "bad\x00id"):
+            with navigation_scope(Navigation(class_id=sid)):
+                result = runtime.ui.dispatch_action("teaching.start")
+            assert not result.ok
+            assert not result.open_page
+
+        action_and_wait(
+            runtime, "lecture", lambda: send(runtime, "lecture", "Question")
+        )
+        conversation = service.get("lecture")
+        plan = conversation.directory / "plan.md"
+        practice = conversation.directory / "practice.json"
+        plan.write_text("# Lesson plan\n", "utf-8")
+        practice.write_text(json.dumps(PRACTICE), "utf-8")
+        assert start(runtime, "lecture") == "lecture"
+        assert service.get("lecture").messages()[-1]["text"] == "First reply"
+
+    with teaching(tmp_path, TeachingRuntime(None)) as runtime:
+        assert runtime.ui.has_page("conversation:lecture")
+        assert start(runtime, "lecture") == "lecture"
+        service = runtime.services.require("conversation")
+        conversation = service.get("lecture")
+        assert [row["text"] for row in conversation.messages()] == [
+            "Question",
+            "First reply",
+        ]
+        assert (conversation.directory / "plan.md").read_text(
+            "utf-8"
+        ) == "# Lesson plan\n"
+        assert (
+            json.loads((conversation.directory / "practice.json").read_text("utf-8"))
+            == PRACTICE
+        )
+        assert service.get("other").messages() == []
+        assert [row["id"] for row in service.for_class("lecture")] == ["lecture"]
+
+
+def test_plan_logs_before_publication(tmp_path):
+    source(tmp_path, "lecture", "The independence criterion")
+    writer_ready = threading.Event()
+    reviewer_ready = threading.Event()
+    review = threading.Event()
+    publish = threading.Event()
+
+    def plan(_sdk, _params):
+        yield {
+            "type": "event",
+            "name": AgentEventType.EXECUTION,
+            "data": {
+                "block": {
+                    "id": "tool",
+                    "kind": ExecutionBlockKind.TOOL,
+                    "status": ExecutionBlockStatus.RUNNING,
+                    "name": "read",
+                    "arguments": {"path": "source.md"},
+                },
+            },
+        }
+        writer_ready.set()
+        assert review.wait(5)
+        yield {
+            "type": "event",
+            "name": AgentEventType.FILE,
+            "data": {"file": "plan.md", "previous": "", "content": "# Lesson plan\n"},
+        }
+        yield {
+            "type": "event",
+            "name": AgentEventType.REVIEWER,
+            "data": {"reviewer_id": "review", "finished": False},
+        }
+        reviewer_ready.set()
+        assert publish.wait(5)
+        yield {
+            "type": "event",
+            "name": AgentEventType.REVIEWER,
+            "data": {
+                "reviewer_id": "review",
+                "finished": True,
+                "round": 1,
+                "content": json.dumps({"correct": True, "findings": []}),
+            },
+        }
+        yield {"type": "result", "result": {"review_passed": True}}
+
+    def plan_controls(state):
+        tab = next(tab for tab in state["right_tabs"] if tab["id"] == "teaching")
+        panel = BeautifulSoup(tab["toolbox"][0]["blocks"][1]["html"], "html.parser")
+        return {button["data-action"]: button for button in panel.select("button")}
+
+    with teaching(tmp_path, TeachingRuntime(plan)) as runtime:
+        with navigation_scope(Navigation(class_id="lecture")):
+            controls = plan_controls(runtime.ui.state())
+            assert not controls["teaching.read_plan"].has_attr("disabled")
+            preview = runtime.ui.dispatch_action("teaching.read_plan")
+            assert preview.ok
+            assert (
+                runtime.ui.state()["page_content"][preview.open_page][0]["text"]
+                == "没有教案．"
+            )
+        service = runtime.services.require("conversation")
+        assert service.get("lecture") is None
+        conversation_id = "lecture"
+        page = f"conversation:{conversation_id}"
+
+        def activity():
+            with navigation_scope(
+                Navigation(page=page, class_id=conversation_id, pages=[page])
+            ):
+                blocks = runtime.ui.state()["page_content"][page]
+            assert [block["type"] for block in blocks] == [
+                BlockType.HTML,
+                BlockType.AGENT_ACTIVITY,
+            ]
+            return blocks[-1]
+
+        updates = queue.Queue()
+        subscription = runtime.bus.on("ui.changed", updates.put)
+        try:
+            with navigation_scope(Navigation(class_id=conversation_id)):
+                opened = runtime.ui.dispatch_action(
+                    "teaching.plan", json.loads(controls["teaching.plan"]["data-value"])
+                )
+                assert opened.ok and opened.open_page == page
+            assert writer_ready.wait(5)
+            (writer,) = activity()["agents"]
+            assert writer["status"] == ExecutionStatus.RUNNING
+            assert writer["blocks"][0]["arguments"]["path"] == "source.md"
+            review.set()
+            assert reviewer_ready.wait(5)
+            _, reviewer = activity()["agents"]
+            assert reviewer["status"] == ExecutionStatus.RUNNING
+            with navigation_scope(
+                Navigation(page=preview.open_page, class_id=conversation_id)
+            ):
+                state = runtime.ui.state()
+                title, draft = state["page_content"][preview.open_page]
+                assert title["text"] == "教案草稿"
+                assert "<h1" in draft["html"] and "Lesson plan" in draft["html"]
+                assert not plan_controls(state)["teaching.read_plan"].has_attr(
+                    "disabled"
+                )
+            assert not (
+                tmp_path / "conversations" / conversation_id / "plan.md"
+            ).exists()
+            publish.set()
+            wait_for_idle(runtime, conversation_id, updates)
+            writer, reviewer = activity()["agents"]
+            assert writer["status"] == ExecutionStatus.COMPLETED
+            assert reviewer["blocks"][-1]["report"]["correct"] is True
+            with navigation_scope(
+                Navigation(page=preview.open_page, class_id=conversation_id)
+            ):
+                (published,) = runtime.ui.state()["page_content"][preview.open_page]
+                assert published["text"] == "# Lesson plan\n"
+        finally:
+            review.set()
+            publish.set()
+            subscription.cancel()
+
+
 def test_plan_is_published_only_after_review(tmp_path):
     source(tmp_path, "lecture", "The independence criterion")
     verdicts = iter((True, False))
@@ -138,8 +341,20 @@ def test_plan_is_published_only_after_review(tmp_path):
         action_and_wait(runtime, conversation_id, generate)
         assert plan_path.read_text() == "# Approved plan\n"
         assert "教案未通过审阅" in conversation.messages()[-1]["text"]
+    with teaching(tmp_path, TeachingRuntime(None)) as runtime:
+        with navigation_scope(Navigation(class_id="lecture")):
+            result = runtime.ui.dispatch_action("teaching.read_plan")
+            state = runtime.ui.state()
+        status, draft, published = state["page_content"][result.open_page]
+        assert status["text"] == "教案草稿"
+        assert draft["text"] == "# Rejected plan\n"
+        assert published["blocks"][0]["text"] == "# Approved plan\n"
+        service = runtime.services.require("conversation")
         assert service.delete(conversation_id)
         assert not plan_path.exists()
+        with navigation_scope(Navigation(page=result.open_page, class_id="lecture")):
+            (empty,) = runtime.ui.state()["page_content"][result.open_page]
+        assert empty["text"] == "没有教案．"
 
 
 def test_restore_message_history_and_delete(tmp_path):
@@ -318,7 +533,6 @@ def test_guided_practice_resumes_without_revealing_answers(tmp_path):
             review = session["meta"]["review"]
             assert review["targets"] == ["practice.json"]
             assert review["sources"] == ["source.md"]
-            assert "覆盖核心目标" in review["prompt"]
             yield from practice_result()
         elif session["role"] == "teaching_assess":
             reply = json.loads(params["instruction"])["student_reply"]
@@ -363,7 +577,7 @@ def test_guided_practice_resumes_without_revealing_answers(tmp_path):
 
     with teaching(tmp_path, TeachingRuntime(respond)) as runtime:
         conversation_id = start(runtime, "lecture")
-        other_id = start(runtime, "lecture")
+        other_id = start(runtime, "other")
         conversations = runtime.services.require("conversation")
         conversation = conversations.get(conversation_id)
         press(runtime, conversation, "practice")

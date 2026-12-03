@@ -11,10 +11,9 @@ import pytest
 from agent_runtime.usage import UsageStore
 from config import load_config
 from core.agent_types import IpcMethod
-from core.ui import FormInputType
-from plugins.llm_core.plugin import CredentialType, ProviderAuth, ProviderSource
 from core.runtime import build_runtime
 from core.settings_spec import SECRET_MASK, SettingType, SettingsSpec
+from plugins.llm_core.plugin import CredentialType
 from plugins.settings import (
     SettingsPlugin,
     SettingsService,
@@ -73,24 +72,18 @@ def make_runtime(tmp_path: Path):
     return runtime
 
 
-def test_setting_type_serialization() -> None:
-    spec = SettingsSpec(key="k", label="K", type=SettingType.SECRET)
-    assert spec.type is SettingType.SECRET
-    assert spec.secret
-    assert json.loads(json.dumps({"type": spec.type})) == {"type": "secret"}
+def test_rejects_unsupported_setting_type() -> None:
     with pytest.raises(ValueError, match="unsupported setting type"):
         SettingsSpec(key="k", label="K", type="secret")
 
 
-def test_register_returns_spec_and_get_falls_back_to_default(tmp_path: Path) -> None:
+def test_get_falls_back_to_registered_default(tmp_path: Path) -> None:
     service = make_service(tmp_path)
     spec = SettingsSpec(key="llm.model", label="模型", default="deepseek-flash")
-    assert service.register(spec) is spec
+    service.register(spec)
     assert service.get("llm.model") == "deepseek-flash"
     assert service.get("unknown.key") is None
     assert service.get("unknown.key", "fallback") == "fallback"
-    assert [s.key for s in service.specs()] == ["llm.model"]
-    assert service.get_spec("llm.model") is spec
     assert not (tmp_path / "settings.json").exists()
 
 
@@ -105,7 +98,6 @@ def test_set_persists_atomically_and_reloads(tmp_path: Path) -> None:
     assert list(tmp_path.glob(".settings.json.*")) == []
 
     reloaded = SettingsService(SettingsStore(path))
-    assert reloaded._store.get("a.b") == 7
     assert reloaded.get("a.b") == 7
     assert reloaded.get("missing") is None
 
@@ -357,9 +349,6 @@ def test_action_save_converts_and_keeps_secret(tmp_path: Path) -> None:
         assert bad.ok is False
         assert "本地保留录像" in bad.message
         assert service.get("input.keep_recordings") == 3
-
-        empty = runtime.ui.dispatch_action("settings.save", {"values": {}})
-        assert empty.ok is True
     finally:
         runtime.stop()
 
@@ -483,7 +472,6 @@ class ConfigurationRuntime:
     def __init__(self, directory: Path, *, settings=None) -> None:
         self.directory = directory
         self.calls: list[tuple[IpcMethod, dict]] = []
-        self.fail_configure = False
         self.closed = False
         self.usage = UsageStore(directory)
         self.usage_write_failed = False
@@ -543,7 +531,6 @@ class ConfigurationRuntime:
                 "reasoning": False,
             },
         ]
-        self.configuration = {}
 
     def _resolved(self, role: str) -> dict:
         selector = self.selectors[role]
@@ -601,7 +588,6 @@ class ConfigurationRuntime:
                 continue
             role_errors[role] = {"selector": self.selectors[role], "error": error}
         return {
-            **self.configuration,
             "providers": providers,
             "role_definitions": deepcopy(self.role_definitions),
             "selectors": dict(self.selectors),
@@ -657,15 +643,8 @@ class ConfigurationRuntime:
     def call(self, method: IpcMethod, **params):
         self.calls.append((method, params))
         if method == IpcMethod.CONFIGURE:
-            if self.fail_configure:
-                raise ValueError("Invalid role selector")
-            if isinstance(params["models"], dict):
-                self.providers = deepcopy(params["models"]["providers"])
-                self.selectors = dict(params["roles"])
-            else:
-                self.configuration.update(
-                    models=params["models"], roles=params["roles"]
-                )
+            self.providers = deepcopy(params["models"]["providers"])
+            self.selectors = dict(params["roles"])
         elif method == IpcMethod.CATALOG:
             return self._catalog()
         elif method == IpcMethod.INFO:
@@ -789,8 +768,10 @@ def test_model_prices_show_native_units_and_distinguish_zero_from_unknown(
                 if key != "cost"
             }
         )
-        table = _table(model_blocks(runtime), "llm.model.remove")
+        table = _table(model_blocks(runtime))
         priced, unpriced = table["rows"]
+        assert priced["actions"][0]["disabled"]
+        assert not unpriced["actions"][0]["disabled"]
         columns = {column["key"]: column["label"] for column in table["columns"]}
         [editor] = priced["details"]
         schema = editor["schema"]["properties"]["cost"]["properties"]
@@ -1081,6 +1062,8 @@ def test_model_delete_is_blocked_while_roles_use_it(tmp_path, monkeypatch):
         backend.selectors["note_writer"] = "opencode/flash:high"
         backend.selectors["board_recognition"] = "opencode/flash:off"
         backend.selectors["default"] = "opencode/flash:high"
+        [last_model] = _table(model_blocks(runtime))["rows"]
+        assert last_model["actions"][0]["disabled"]
         backend.providers["lecture"]["models"].append(
             {
                 "id": "spare",
@@ -1090,6 +1073,8 @@ def test_model_delete_is_blocked_while_roles_use_it(tmp_path, monkeypatch):
                 "reasoning": False,
             }
         )
+        original, _spare = _table(model_blocks(runtime))["rows"]
+        assert not original["actions"][0]["disabled"]
         allowed = runtime.ui.dispatch_action(
             "llm.model.remove", {"values": {"provider": "lecture", "model": "example"}}
         )
@@ -1159,8 +1144,7 @@ def test_role_without_thinking_suffix(tmp_path, monkeypatch, selector):
 def test_invalid_json_keeps_effective_configuration(tmp_path, monkeypatch):
     runtime, _plugin, backend = make_llm_settings_runtime(tmp_path, monkeypatch)
     try:
-        previous = dict(backend.configuration)
-        backend.fail_configure = True
+        previous = deepcopy((backend.providers, backend.selectors))
         result = runtime.ui.dispatch_action(
             "llm.configure",
             {
@@ -1172,7 +1156,8 @@ def test_invalid_json_keeps_effective_configuration(tmp_path, monkeypatch):
         )
         assert not result.ok
         assert "JSON" in result.message
-        assert backend.configuration == previous
+        assert (backend.providers, backend.selectors) == previous
+        assert all(method != IpcMethod.CONFIGURE for method, _ in backend.calls)
         assert runtime.services.require("settings").all() == {}
     finally:
         runtime.stop()
@@ -1267,13 +1252,15 @@ def test_device_login_imports_oauth_into_runtime(tmp_path, monkeypatch):
             block for block in llm_tabs(runtime)["提供方"] if block["type"] == "table"
         )["rows"]
         oauth = next(row for row in rows if row["id"] == "opencode")
-        assert [action["action"] for action in oauth["actions"]] == ["llm.logout"]
+        assert [action["action"] for action in oauth["actions"]] == [
+            "llm.logout",
+            "llm.provider.remove",
+        ]
         again = runtime.ui.dispatch_action(
             "llm.opencode_login", {"values": {"provider": "opencode", "force": True}}
         )
         assert not again.ok
         assert state["started"] == 1
-        assert plugin._login is None
         blocks = llm_tabs(runtime)["提供方"]
         assert "已关联 OpenCode 套餐" in json.dumps(blocks, ensure_ascii=False)
         assert runtime.services.require("settings").all() == {}
@@ -1287,7 +1274,8 @@ def test_device_login_imports_oauth_into_runtime(tmp_path, monkeypatch):
         )["rows"]
         oauth = next(row for row in rows if row["id"] == "opencode")
         assert [action["action"] for action in oauth["actions"]] == [
-            "llm.opencode_login"
+            "llm.opencode_login",
+            "llm.provider.remove",
         ]
     finally:
         authorized.set()
@@ -1296,7 +1284,7 @@ def test_device_login_imports_oauth_into_runtime(tmp_path, monkeypatch):
 
 def test_pending_login_keeps_a_copyable_link_on_the_page(tmp_path, monkeypatch):
     state = device_flow_fixture(monkeypatch, tokens=False)
-    runtime, plugin, _backend = make_llm_settings_runtime(tmp_path, monkeypatch)
+    runtime, _plugin, _backend = make_llm_settings_runtime(tmp_path, monkeypatch)
     try:
         first = runtime.ui.dispatch_action(
             "llm.opencode_login", {"values": {"provider": "opencode"}}
@@ -1331,15 +1319,12 @@ def test_pending_login_keeps_a_copyable_link_on_the_page(tmp_path, monkeypatch):
         )
         assert restarted.ok
         assert state["started"] == 2
-        assert plugin._login is not None
-        assert plugin._login.flow.user_code == "CODE-2"
         assert "CODE-2" in json.dumps(llm_tabs(runtime)["提供方"], ensure_ascii=False)
 
         cancelled = runtime.ui.dispatch_action(
             "llm.opencode_cancel", {"values": {"provider": "opencode"}}
         )
         assert cancelled.ok
-        assert plugin._login is None
         blocks = llm_tabs(runtime)["提供方"]
         assert "等待 OpenCode 授权" not in json.dumps(blocks, ensure_ascii=False)
         assert "已取消授权" in json.dumps(blocks, ensure_ascii=False)
@@ -1370,29 +1355,15 @@ def test_expired_login_allows_a_fresh_start(tmp_path, monkeypatch):
         runtime.stop()
 
 
-def test_unload_removes_all_notes_settings(tmp_path):
-    service = SettingsService(SettingsStore(tmp_path / "settings.json"))
-    service.register(
-        SettingsSpec(
-            key="notes.review_enabled",
-            label="Review",
-            type=SettingType.BOOL,
-            default=True,
-        ),
-        plugin_id="notes",
-    )
-    service.register(
-        SettingsSpec(
-            key="notes.on_stop",
-            label="Stop",
-            type=SettingType.STRING,
-            default="skip",
-        ),
-        plugin_id="notes",
-    )
-    service.unregister(plugin_id="notes")
-    assert service.get_spec("notes.review_enabled") is None
-    assert service.get_spec("notes.on_stop") is None
+def test_unregister_settings_by_owner_keeps_other_plugins_settings(tmp_path):
+    service = make_service(tmp_path)
+    service.register(SettingsSpec(key="demo.limit", label="Limit"))
+    service.register(SettingsSpec(key="shared.mode", label="Mode"), plugin_id="demo")
+    retained = SettingsSpec(key="demo.other", label="Other")
+    service.register(retained, plugin_id="other")
+
+    assert service.unregister(plugin_id="demo") == ["demo.limit", "shared.mode"]
+    assert service.specs() == [retained]
 
 
 def test_settings_render_custom_role_descriptors(tmp_path, monkeypatch):

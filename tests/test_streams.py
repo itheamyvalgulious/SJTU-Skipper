@@ -170,7 +170,7 @@ def test_session_switch_keeps_old_stream_readable() -> None:
     assert second.audio.duration == 0
     assert first.audio.duration == pytest.approx(1.0)
     assert first.transcript[0].text == "one"
-    assert len(hub.list_sessions()) >= 3
+    assert hub.get_session("first") is first
 
 
 @pytest.mark.parametrize("with_content", [False, True])
@@ -180,11 +180,13 @@ def test_same_id_restart_replaces_stream(with_content) -> None:
 
     def emit(name, **payload):
         events.append((name, payload))
-        if name in ("session.started", "session.stopped"):
+        if (
+            name in ("session.started", "session.stopped")
+            and payload["session_id"] == "lecture"
+        ):
             resolved.append((name, hub.get_session(payload["session_id"])))
 
-    hub = StreamHub()
-    hub._emit = emit
+    hub = StreamHub(emit=emit)
     first = hub.start_session("lecture", meta={"run": 1})
     if with_content:
         first.audio.append(b"\x00\x00" * 16000)
@@ -217,15 +219,13 @@ def test_restart_historical_id_replaces_lookup() -> None:
     hub = StreamHub()
     original = hub.start_session("first")
     other = hub.start_session("second")
-    replacement = hub.start_session("first")
+    replacement = hub.start_session("first", meta={"run": 2})
     assert hub.get_session("first") is replacement is not original
     assert hub.get_session("second") is other
     assert other.ended_at is not None
-    assert [session.session_id for session in hub.list_sessions()] == [
-        "boot",
-        "second",
-        "first",
-    ]
+    (listed,) = [s for s in hub.list_sessions() if s.session_id == "first"]
+    assert listed.meta == {"run": 2}
+    assert listed.ended_at is None
 
 
 def test_queued_stop_keeps_old_metadata() -> None:
@@ -246,11 +246,10 @@ def test_queued_stop_keeps_old_metadata() -> None:
 
 
 def test_session_callbacks_release_hub_lock() -> None:
-    hub = StreamHub()
     callbacks = []
 
     def emit(name, **payload):
-        if not name.startswith("session."):
+        if not name.startswith("session.") or payload["session_id"] != "lecture":
             return
         completed = threading.Event()
 
@@ -264,7 +263,7 @@ def test_session_callbacks_release_hub_lock() -> None:
         reader.join()
         callbacks.append(name)
 
-    hub._emit = emit
+    hub = StreamHub(emit=emit)
     hub.start_session("lecture")
     hub.start_session("lecture")
     assert callbacks == ["session.started", "session.stopped", "session.started"]
@@ -275,14 +274,10 @@ def test_session_callbacks_release_hub_lock() -> None:
 )
 def test_session_id_rejects_unsafe_path(session_id) -> None:
     hub = StreamHub()
+    previous = hub.current
     with pytest.raises(ValueError, match="safe path component"):
         hub.start_session(session_id)
-    assert hub.current.session_id == "boot"
-
-
-def test_session_id_is_required() -> None:
-    with pytest.raises(TypeError):
-        StreamHub().start_session()  # type: ignore[call-arg]
+    assert hub.current is previous
 
 
 def test_stream_set_status() -> None:

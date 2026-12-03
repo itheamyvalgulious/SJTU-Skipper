@@ -393,7 +393,13 @@ class LearningPlugin(Plugin):
             else "learning.create",
             "title": "编辑记录" if record_id is not None else "新建记录",
             "fields": fields,
-            "submit": {"label": "保存记录", "action": "learning.save"},
+            "submit": {
+                "label": "保存记录",
+                "action": "learning.save",
+                "class": "btn-solid theme-primary btn-sm"
+                if record_id is not None
+                else "btn-solid theme-primary",
+            },
         }
 
     def _render_settings(self) -> list[dict[str, Any]]:
@@ -412,7 +418,7 @@ class LearningPlugin(Plugin):
                                 "label": "删除记录",
                                 "action": "learning.remove",
                                 "value": {"id": record.id},
-                                "class": "btn btn-sm theme-danger",
+                                "class": "btn-solid theme-danger btn-sm",
                             }
                         ],
                     }
@@ -443,7 +449,11 @@ class LearningPlugin(Plugin):
                         "input": FormInputType.TEXT,
                     }
                 ],
-                "submit": {"label": "搜索", "action": "learning.search"},
+                "submit": {
+                    "label": "搜索",
+                    "action": "learning.search",
+                    "class": "btn-outline theme-secondary",
+                },
                 "result": {"fallback_id": RECORDS_BLOCK},
             },
             record_list,
@@ -481,6 +491,7 @@ class LearningPlugin(Plugin):
                                     "label": "接受建议",
                                     "action": "learning.accept",
                                     "value": {"id": suggestion.id},
+                                    "class": "btn-solid theme-primary btn-sm",
                                 },
                                 {
                                     "label": "拒绝建议",

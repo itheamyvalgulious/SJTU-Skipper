@@ -122,8 +122,8 @@ class NotesView:
         ctx.events.on("session.stopped", self._stopped, plugin_id=self.id)
 
     def _render(self):
-        sid = current_navigation().class_id
-        if not sid or sid == "boot":
+        sid = self._action_sid({})
+        if not sid:
             return []
         status = self.pipeline.status(sid)
         state = status["generation_state"]
@@ -199,7 +199,7 @@ class NotesView:
                 "type": BlockType.HTML,
                 "html": f"""<section class="sidebar-section" aria-label="完整笔记">
               <div class="d-flex align-items-center justify-content-between gap-2 mb-3">
-                <h3 class="fs-md fw-semibold mb-0">完整笔记</h3>
+                <h3 class="ui-title mb-0">完整笔记</h3>
                 <span class="badge theme-{state_theme}" role="status">{state_label}</span>
               </div>
               {notice_html}
@@ -209,17 +209,17 @@ class NotesView:
                 {generation_buttons}
               </div>
               <div class="mt-3 pt-3 border-top">
-                <label class="d-block fw-semibold mb-2" for="notes-generation-mode">笔记生成模式</label>
+                <label class="d-block ui-title mb-2" for="notes-generation-mode">笔记生成模式</label>
                 <select id="notes-generation-mode" name="generation_mode" class="form-control min-w-0"
                   data-change-action="notes.set_generation_mode">{generation_options}</select>
               </div>
               <div class="mt-3 pt-3 border-top">
-                <label class="d-block fw-semibold mb-2" for="notes-supplement-level">课外补充范围</label>
+                <label class="d-block ui-title mb-2" for="notes-supplement-level">课外补充范围</label>
                 <select id="notes-supplement-level" name="supplement_level" class="form-control min-w-0"
                   data-change-action="notes.set_supplement_level">{supplement_options}</select>
               </div>
               <div class="mt-3 pt-3 border-top">
-                <label class="d-block fw-semibold mb-2" for="notes-on-stop">课次结束策略</label>
+                <label class="d-block ui-title mb-2" for="notes-on-stop">课次结束策略</label>
                 <select id="notes-on-stop" name="mode" class="form-control min-w-0"
                   data-change-action="notes.set_mode">{stop_options}</select>
               </div>
@@ -506,8 +506,8 @@ class NotesView:
             self.ctx.ui.remove_page(page)
 
     def _render_chunks(self):
-        sid = current_navigation().class_id
-        if not sid or sid == "boot":
+        sid = self._action_sid({})
+        if not sid:
             return []
         status = self.pipeline.status(sid)
         enabled = bool(self.settings.get("notes.chunks_enabled", True))
@@ -518,7 +518,7 @@ class NotesView:
                 "type": BlockType.HTML,
                 "html": f'''<section class="sidebar-section" aria-label="分段笔记">
               <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
-                <h3 class="fs-md fw-semibold mb-0">分段笔记</h3>
+                <h3 class="ui-title mb-0">分段笔记</h3>
                 <div class="d-flex align-items-center gap-2">
                   <div class="switch">
                     <input id="chunk-notes-enabled" type="checkbox" role="switch" switch

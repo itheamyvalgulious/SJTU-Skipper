@@ -292,10 +292,11 @@ class LLMPlugin(Plugin):
         except Exception as exc:
             logger.exception("failed to read the LLM catalog")
             return [
+                {"type": BlockType.HTML, "html": '<h3 class="ui-title mb-0">LLM</h3>'},
                 {
-                    "type": BlockType.MARKDOWN,
-                    "text": f"### LLM\n\n运行时不可用：{exc}．修改配置前请先解决启动问题．",
-                }
+                    "type": BlockType.TEXT,
+                    "text": f"运行时不可用：{exc}．修改配置前请先解决启动问题．",
+                },
             ]
         view = SettingsView(
             catalog,

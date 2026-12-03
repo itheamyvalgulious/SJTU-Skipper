@@ -491,7 +491,7 @@
     const details =
       existing ||
       el("details", { class: "disclosure" }, [
-        el("summary"),
+        el("summary", { class: "ui-title mb-0" }),
         el("div", { class: "disclosure-body" }),
       ]);
     if (!existing) details.open = Boolean(block.open);
@@ -568,7 +568,7 @@
         if (sharedEditor) {
           const button = el("button", {
             type: "button",
-            class: "btn-text btn-icon theme-secondary btn-sm",
+            class: "btn-solid btn-icon theme-secondary btn-sm",
             "aria-label": `编辑 ${rowObj.title || rowObj.model || rowObj.role || key}`,
             title: `编辑 ${rowObj.title || rowObj.model || rowObj.role || key}`,
             "aria-pressed": String(key === selectedKey),
@@ -590,7 +590,13 @@
           const baseClass = action.class || "btn-solid theme-secondary btn-sm";
           const btnClass =
             action.icon && !baseClass.includes("btn-icon") ? `${baseClass} btn-icon` : baseClass;
-          const button = actionButton(action.label || "执行", action.action, value, btnClass);
+          const button = actionButton(
+            action.label || "执行",
+            action.action,
+            value,
+            btnClass,
+            Boolean(action.disabled),
+          );
           if (action.icon) {
             const label = `${action.label || "执行"} ${rowObj.model || rowObj.title || key}`;
             button.setAttribute("aria-label", label);
@@ -816,7 +822,7 @@
       }
       const [head, body, actions] = card.children;
       head.replaceChildren();
-      if (item.title) head.appendChild(el("h3", { class: "h5 mb-1", text: item.title }));
+      if (item.title) head.appendChild(el("h3", { class: "ui-title mb-1", text: item.title }));
       if (item.subtitle)
         head.appendChild(el("p", { class: "small fg-2 mb-0", text: item.subtitle }));
       if (item.meta) {
@@ -862,8 +868,7 @@
     const submitSpec = block.submit || {};
     const action = block.action || submitSpec.action || "";
     const form = el("form", { class: "settings-form" });
-    if (block.title)
-      form.appendChild(el("h3", { class: "settings-form-title", text: block.title }));
+    if (block.title) form.appendChild(el("h3", { class: "ui-title mb-0", text: block.title }));
     if (block.description)
       form.appendChild(el("p", { class: "form-description", text: block.description }));
     const sections = new Map();
@@ -873,7 +878,7 @@
         let section = card;
         if (name) {
           section = el("fieldset", { class: "form-section-fields" }, [
-            el("legend", { text: name }),
+            el("legend", { class: "ui-title", text: name }),
           ]);
           card.appendChild(section);
         }
@@ -903,7 +908,11 @@
       }
       const id = `f-${Math.random().toString(36).slice(2)}`;
       const fieldName = field.name || field.key;
-      const label = el("label", { for: id, text: field.label || fieldName });
+      const label = el("label", {
+        class: "ui-title mb-0",
+        for: id,
+        text: field.label || fieldName,
+      });
       row.appendChild(label);
       if (field.type === SETTING_TYPE.ACTION || field.input === FIELD_INPUT.BUTTON) {
         const button = actionButton(
@@ -1159,7 +1168,7 @@
       }
       if (schema["x-hidden"]) return { node: null, read: () => value };
       const box = el("fieldset", { class: "schema-field", dataset: { path } });
-      const legend = el("legend", { text: schema.title || title });
+      const legend = el("legend", { class: "ui-title mb-0", text: schema.title || title });
       box.appendChild(legend);
       const body = el("fieldset", { class: "schema-field-body" });
       const booleanField = schema.type === "boolean";
@@ -1167,7 +1176,7 @@
       box.classList.toggle("schema-scalar", !grouped);
       if (optional && grouped) {
         const details = el("details", { class: "disclosure", dataset: { path } }, [
-          el("summary", { text: schema.title || title }),
+          el("summary", { class: "ui-title mb-0", text: schema.title || title }),
         ]);
         details.open = disclosureStates.get(path) || false;
         const content = el("div", { class: "disclosure-body" });
@@ -1187,7 +1196,10 @@
           holder.hidden = !enabled.checked;
         };
         content.append(
-          el("label", { class: "schema-option" }, [enabled, document.createTextNode("启用")]),
+          el("label", { class: "schema-option ui-title" }, [
+            enabled,
+            document.createTextNode("启用"),
+          ]),
           holder,
         );
         details.appendChild(content);
@@ -1212,7 +1224,7 @@
       if (optional && !booleanField) {
         omitted = el("input", { type: "checkbox", class: "check" });
         omitted.checked = grouped ? value !== undefined : value === undefined;
-        const label = el("label", { class: "schema-option" }, [
+        const label = el("label", { class: "schema-option ui-title" }, [
           omitted,
           document.createTextNode(grouped ? "启用" : "使用默认值"),
         ]);
@@ -1322,7 +1334,10 @@
           if (!Object.hasOwn(properties, key)) addEntry(key, entryValue);
         if (schema.additionalProperties !== false || rows.length) {
           body.append(
-            el("h4", { class: "fs-md", text: Object.keys(properties).length ? "扩展参数" : title }),
+            el("h4", {
+              class: "ui-title",
+              text: Object.keys(properties).length ? "扩展参数" : title,
+            }),
             list,
           );
           body.appendChild(localButton("添加参数", () => addEntry("", seed(additional))));
@@ -1463,8 +1478,7 @@
           omitted && (grouped ? !omitted.checked : omitted.checked) ? undefined : read(),
       };
     };
-    if (block.title)
-      form.appendChild(el("h3", { class: "settings-form-title", text: block.title }));
+    if (block.title) form.appendChild(el("h3", { class: "ui-title mb-0", text: block.title }));
     if (block.description)
       form.appendChild(el("p", { class: "form-description", text: block.description }));
     const editor = field(rootSchema, block.value, block.title || "配置", false, "");
@@ -1794,7 +1808,7 @@
       const pane = el("div", { class: "card player-pane min-w-0" });
       pane.appendChild(
         el("div", {
-          class: "card-header",
+          class: "card-header ui-title mb-0",
           text: source.label || source.key || "",
         }),
       );
@@ -1832,7 +1846,7 @@
 
     if (block.screen_missing) {
       const emptyPane = el("div", { class: "card player-pane min-w-0" }, [
-        el("div", { class: "card-header", text: "屏幕画面" }),
+        el("div", { class: "card-header ui-title mb-0", text: "屏幕画面" }),
         el("div", { class: "player-stage-empty", text: "该课次没有屏幕流" }),
       ]);
       grid.appendChild(emptyPane);
@@ -1873,7 +1887,7 @@
       postAction(block.action, { enabled: input.checked });
     });
     const content = el("div", { class: "form-field-content" }, [
-      el("label", { for: id, text: block.label || "" }),
+      el("label", { class: "ui-title mb-0", for: id, text: block.label || "" }),
       block.hint ? el("small", { class: "form-text", text: block.hint }) : null,
     ]);
     return el("div", { class: "block form-field" }, [
@@ -2143,11 +2157,6 @@
     if (focused && !agentDraft(focused).composing) restoreAgentEditor(focused, true);
   }
 
-  function updateConversationComposer(node, block) {
-    node.querySelector(".conv-status").textContent = block.composer_status;
-    node.querySelector(".conv-send").disabled = block.composer_disabled;
-  }
-
   function updateBlocks(parent, blocks) {
     if (parent.querySelector("[data-ask-editor]")) {
       parent._deferred = true;
@@ -2181,19 +2190,22 @@
         else if (block.type === BLOCK_TYPE.TABLE) renderTable(block, node.firstElementChild);
         else if (block.type === BLOCK_TYPE.SCHEMA_FORM)
           renderSchemaForm(block, node.firstElementChild);
-        else if (block.composer_status !== undefined) {
-          updateConversationComposer(node, block);
-        } else if (node._blockSignature !== signature) {
+        else if (node._blockSignature !== signature) {
           const focused = document.activeElement;
           if (
             !(node.contains(focused) && ["INPUT", "TEXTAREA", "SELECT"].includes(focused.tagName))
           ) {
+            const messages = node.querySelector(".conv-messages");
+            const top = messages?.scrollTop ?? 0;
+            const atEnd = !messages || messages.scrollHeight - messages.clientHeight - top <= 8;
             destroyPlayers(node);
             const replacement = renderBlock(block);
             if (replacement) {
               if (block.type === BLOCK_TYPE.FORM)
                 retainFormDraft(node.firstElementChild, replacement.firstElementChild);
               node.replaceWith(replacement);
+              const next = replacement.querySelector(".conv-messages");
+              if (next) next.scrollTop = atEnd ? next.scrollHeight : top;
               node = replacement;
             }
           } else deferred = true;
@@ -2206,10 +2218,7 @@
       if (node.firstElementChild?._deferred) deferred = true;
       wanted.add(node);
       const current = parent.children[index];
-      // The composer is last. Remove stale controls without moving its editor.
-      const retainComposer =
-        block.composer_status !== undefined && node === parent.lastElementChild;
-      if (current !== node && !retainComposer) {
+      if (current !== node) {
         if (composingWithin(node) || (current && composingWithin(current))) deferred = true;
         else moveActivityNode(parent, node, current || null);
       }
@@ -2255,7 +2264,7 @@
   const pageSurfaces = new Map();
 
   function agentDraft(view, target = view.target) {
-    const key = JSON.stringify([view.key, target]);
+    const key = JSON.stringify([view.key, view.sendToAgent ? target : null]);
     if (!agentDrafts.has(key))
       agentDrafts.set(key, {
         value: "",
@@ -2336,19 +2345,20 @@
     const draft = agentDraft(view, target);
     if (draft.pending || draft.composing || !draft.value.trim()) return;
     const sessionId = view.targets.get(target)?.session_id;
-    if (!sessionId || !view.sendAction) {
+    if (!view.sendAction || (view.sendToAgent && !sessionId)) {
       toast("会话记录不可用", TOAST_KIND.ERR);
       return;
     }
     const message = draft.value;
     const revision = draft.revision;
     const action = view.sendAction;
-    const values = { ...view.sendValues, agent_session_id: sessionId, message };
+    const values = { ...view.sendValues, message };
+    if (view.sendToAgent) values.agent_session_id = sessionId;
     draft.pending = true;
     updateAgentSend(view);
     try {
       const result = await postAction(action, values, view.page, null, true);
-      if (view.target === target) saveAgentEditor(view);
+      if (!view.sendToAgent || view.target === target) saveAgentEditor(view);
       if (result?.ok && draft.revision === revision && draft.composing)
         draft.clearRevision = revision;
       if (result?.ok && draft.revision === revision && !draft.composing) {
@@ -2356,11 +2366,11 @@
         draft.start = draft.end = draft.top = draft.left = 0;
         draft.direction = "none";
         draft.revision += 1;
-        if (view.target === target) restoreAgentEditor(view);
+        if (!view.sendToAgent || view.target === target) restoreAgentEditor(view);
       }
     } finally {
       draft.pending = false;
-      if (view.target === target) updateAgentSend(view);
+      if (!view.sendToAgent || view.target === target) updateAgentSend(view);
       settleQaEditor(view);
     }
   }
@@ -2386,8 +2396,9 @@
   function disposeAgentView(key) {
     const view = agentViews.get(key);
     view?.dispose();
-    if (view)
+    if (view?.sendToAgent) {
       for (const target of view.targets.keys()) agentDrafts.delete(JSON.stringify([key, target]));
+    } else agentDrafts.delete(JSON.stringify([key, null]));
     agentViews.delete(key);
     agentSelections.delete(key);
   }
@@ -2535,12 +2546,12 @@
     const body = el("div", { class: "execution-body p-3" });
     if (block.kind === EXECUTION_BLOCK_KIND.TOOL) {
       body.append(
-        el("h4", { class: "h6", text: "Arguments" }),
+        el("h4", { class: "ui-title", text: "Arguments" }),
         el("pre", { text: executionText(block.arguments) || "Unavailable" }),
       );
       if (block.result !== undefined)
         body.append(
-          el("h4", { class: "h6", text: "Result" }),
+          el("h4", { class: "ui-title", text: "Result" }),
           el("pre", { text: executionText(block.result) }),
         );
     } else if (block.kind === EXECUTION_BLOCK_KIND.REVIEW) {
@@ -2663,14 +2674,11 @@
       });
       const composer = el(
         "div",
-        { class: "execution-composer d-flex align-items-end gap-2 flex-shrink-0" },
+        { class: "execution-composer align-items-end gap-2 flex-shrink-0" },
         [input, send],
       );
       root.append(
-        el("div", { class: "agent-toolbar d-flex flex-wrap align-items-center gap-2" }, [
-          select,
-          metrics,
-        ]),
+        el("div", { class: "agent-toolbar flex-wrap align-items-center gap-2" }, [select, metrics]),
         log,
         composer,
       );
@@ -2775,6 +2783,7 @@
     }
     view.sendAction = block.send_action;
     view.sendValues = block.send_values || {};
+    view.sendToAgent = block.send_to_agent !== false;
     // No channel means the run is closed: keep the log, hide the composer.
     view.composer.hidden = !view.sendAction;
     view.agents = Array.isArray(block.agents) ? block.agents : [];
@@ -2796,10 +2805,12 @@
         view.labels.set(target, { base: label, number });
       }
     });
-    for (const [target, agent] of view.targets) {
-      const draft = agentDraft(view, target);
-      if (!targets.has(target) && (target === view.target || draft.value.length || draft.pending))
-        targets.set(target, { ...agent, closed: true });
+    if (view.sendToAgent) {
+      for (const [target, agent] of view.targets) {
+        const draft = agentDraft(view, target);
+        if (!targets.has(target) && (target === view.target || draft.value.length || draft.pending))
+          targets.set(target, { ...agent, closed: true });
+      }
     }
     if (!targets.size) targets.set("legacy:unavailable", {});
     view.targets = targets;
@@ -2809,7 +2820,7 @@
         label &&
         Array.from(view.labels.values()).filter((entry) => entry.base === label.base).length > 1;
       const text = label
-        ? `${label.base}${duplicates ? ` ${label.number}` : ""}${agent.role === EXECUTION_ROLE.REVIEWER ? (agent.review_passed ? "（已通过）" : "（未通过）") : ""}${agent.closed ? "（已关闭）" : ""}`
+        ? `${label.base}${duplicates ? ` ${label.number}` : ""}${agent.role === EXECUTION_ROLE.REVIEWER ? (agent.status === EXECUTION_BLOCK_STATUS.RUNNING ? "（审阅中）" : agent.review_passed ? "（已通过）" : "（未通过）") : ""}${agent.closed ? "（已关闭）" : ""}`
         : "查看会话";
       let option = view.options.get(value);
       if (!option) {
@@ -2829,6 +2840,10 @@
         option.remove();
         view.options.delete(value);
         agentDrafts.delete(JSON.stringify([key, value]));
+        if (!view.sendToAgent) {
+          view.labels.delete(value);
+          view.positions.delete(value);
+        }
       }
     }
     showAgentExecution(view, key);
@@ -2868,16 +2883,36 @@
         ? `${((100 * latest.context_tokens) / latest.context_window).toFixed(1)}%/${executionTokens(latest.context_window)}`
         : "unavailable";
     const seconds = (value) => (executionNumber(value) ? `${value.toFixed(1)}s` : "unavailable");
+    const main = view.agents[0];
+    select.parentElement.hidden = !view.sendToAgent && !main?.operation;
     metrics.replaceChildren(
-      ...[
-        `${latest.model || "unavailable"}:${latest.thinking || "unavailable"}`,
-        `上下文 ${context}`,
-        `LLM ${seconds(latest.llm_seconds)}`,
-        `工具调用 ${seconds(latest.tool_seconds)}`,
-        executionNumber(latest.tokens_per_second)
-          ? `${latest.tokens_per_second.toFixed(1)} tok/s`
-          : "tok/s unavailable",
-      ].map((text) => el("span", { class: "execution-metric", text })),
+      ...(main?.operation
+        ? [
+            el("span", {
+              class: "execution-metric",
+              role: "status",
+              text: `${main.operation} · ${
+                {
+                  running: "进行中",
+                  completed: "已完成",
+                  failed: STATUS_LABEL.FAILED,
+                  cancelled: STATUS_LABEL.CANCELLED,
+                }[main.status]
+              }`,
+            }),
+          ]
+        : []),
+      ...(view.sendToAgent || latest.model
+        ? [
+            `${latest.model || "unavailable"}:${latest.thinking || "unavailable"}`,
+            `上下文 ${context}`,
+            `LLM ${seconds(latest.llm_seconds)}`,
+            `工具调用 ${seconds(latest.tool_seconds)}`,
+            executionNumber(latest.tokens_per_second)
+              ? `${latest.tokens_per_second.toFixed(1)} tok/s`
+              : "tok/s unavailable",
+          ].map((text) => el("span", { class: "execution-metric", text }))
+        : []),
     );
     const rows = [];
     for (const agent of agents) {
@@ -2902,13 +2937,14 @@
         rows.push(cached.node);
       }
     }
-    if (!rows.length)
+    if (!rows.length && (view.sendToAgent || main?.status === EXECUTION_BLOCK_STATUS.RUNNING))
       rows.push(
         el("p", {
           class: "fg-2",
-          text: "Waiting for execution blocks",
+          text: view.sendToAgent ? "Waiting for execution blocks" : "等待 Agent 输出",
         }),
       );
+    log.hidden = rows.length === 0;
     for (const child of Array.from(log.children)) if (!rows.includes(child)) child.remove();
     rows.forEach((row, index) => {
       if (log.children[index] !== row) log.insertBefore(row, log.children[index] || null);
@@ -2988,7 +3024,7 @@
           const actionSignature = JSON.stringify(item.actions);
           if (currentActions?.dataset.signature !== actionSignature) {
             const actions = el("div", {
-              class: "queue-actions d-flex flex-row flex-shrink-0 ms-auto",
+              class: "d-flex flex-row flex-shrink-0 ms-auto gap-2",
               dataset: { signature: actionSignature },
             });
             for (const action of item.actions) {
@@ -2996,7 +3032,8 @@
                 action.label,
                 action.action,
                 action.value,
-                `btn-text theme-${action.theme || "secondary"} btn-sm p-2 border-0`,
+                `btn-solid theme-${action.theme || "secondary"} btn-sm${action.icon ? " btn-icon" : ""}`,
+                Boolean(action.disabled),
               );
               const icon = icons[action.icon];
               if (typeof icon === "string") {
@@ -3026,7 +3063,7 @@
           "div",
           { class: "card-header d-flex flex-row align-items-center justify-content-between gap-2" },
           [
-            el("h3", { class: "fs-md fw-semibold mb-0", text: "任务队列" }),
+            el("h3", { class: "ui-title mb-0", text: "任务队列" }),
             el("span", { class: "queue-summary small fg-2" }),
           ],
         ),
@@ -3047,7 +3084,6 @@
                 action: task.cancel.action,
                 label: task.cancel.label || "取消",
                 icon: "x",
-                theme: "danger",
                 value: task.cancel.payload,
               },
             ]
@@ -3096,18 +3132,15 @@
             "div",
             { class: "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3" },
             [
-              el("h3", { class: "fs-md fw-semibold mb-0", text: block.title }),
+              el("h3", { class: "ui-title mb-0", text: block.title }),
               el("span", { class: "small fg-2", text: block.summary }),
             ],
           ),
           renderQueue(block.items),
         ],
       );
-    if (type === BLOCK_TYPE.HTML) {
-      const node = openLinksInNewTab(el("div", { class: "block", html: block.html || "" }));
-      if (block.composer_status !== undefined) updateConversationComposer(node, block);
-      return node;
-    }
+    if (type === BLOCK_TYPE.HTML)
+      return openLinksInNewTab(el("div", { class: "block", html: block.html || "" }));
     if (type === BLOCK_TYPE.MARKDOWN) {
       return openLinksInNewTab(
         el("div", {
@@ -3822,7 +3855,7 @@
     editor.append(
       el("div", { class: "card-header flex-row align-items-center gap-2" }, [
         el("span", { class: "badge theme-primary", text: "问" }),
-        el("span", { text: "提问" }),
+        el("span", { class: "ui-title mb-0", text: "提问" }),
       ]),
       form,
     );
@@ -3939,7 +3972,7 @@
             })
           : null,
         el("div", { class: "min-w-0 flex-grow-1" }, [
-          el("div", { class: "fw-semibold text-break", text: context.title || "" }),
+          el("div", { class: "ui-title mb-0 text-break", text: context.title || "" }),
           context.subtitle ? el("div", { class: "small fg-2 mt-1", text: context.subtitle }) : null,
         ]),
       ]),
@@ -4020,7 +4053,7 @@
       const title = item.title && item.title !== current.title ? item.title : "";
       if (title || item.description || pageId) {
         const head = el("div", { class: "d-flex flex-wrap align-items-center gap-2 mb-2" }, [
-          title ? el("h3", { class: "h6 mb-0", text: title }) : null,
+          title ? el("h3", { class: "ui-title mb-0", text: title }) : null,
           item.description ? el("small", { class: "fg-2", text: item.description }) : null,
         ]);
         if (pageId) {
@@ -4103,7 +4136,7 @@
       '<defs><linearGradient id="empty-logo-grad" x1="16" y1="3.5" x2="16" y2="28.5" gradientUnits="userSpaceOnUse"><stop offset="0%" class="brand-logo-stop-1"/><stop offset="50%" class="brand-logo-stop-2"/><stop offset="100%" class="brand-logo-stop-3"/></linearGradient></defs><g class="brand-logo-cloud"><circle cx="8.8" cy="18.8" r="5.6"/><circle cx="16" cy="13.8" r="6.8"/><circle cx="23.2" cy="18.8" r="5.4"/><rect x="8.4" y="15.2" width="15.2" height="9.2" rx="4.6"/></g><path d="M22.2 5.4C20.2 3.4 17.6 4.4 17 8.6L15 23.4C14.4 27.6 11.8 28.6 9.8 26.6" stroke="url(#empty-logo-grad)" stroke-width="3.2" stroke-linecap="round"/>';
     return el("div", { class: "welcome-empty" }, [
       el("div", { class: "welcome-emblem", "aria-hidden": "true" }, [logo]),
-      el("h2", { text: "未选择课次" }),
+      el("h2", { class: "ui-title mb-0", text: "未选择课次" }),
       el("p", { text: "从左侧课程列表选择一节课次，或按 Ctrl+P 打开命令面板" }),
     ]);
   }
@@ -4449,47 +4482,12 @@
     const form = event.target.closest("form[data-action]");
     if (!form) return;
     event.preventDefault();
-    const composer = form.classList.contains("conv-composer");
     const values = formValues(form);
     if (form._resultPanel) {
       await submitResultForm(form, values);
       return;
     }
-    if (!composer) {
-      await postAction(form.dataset.action, values);
-      return;
-    }
-    if (form._submitting || form.querySelector(".conv-send").disabled) return;
-    form._submitting = true;
-    try {
-      const result = await postAction(form.dataset.action, values, null, null, true);
-      const textarea = form.querySelector("textarea");
-      if (result?.ok && textarea.value === values.message) {
-        textarea.value = "";
-        textarea.style.height = "";
-        textarea.style.overflowY = "hidden";
-      }
-    } finally {
-      form._submitting = false;
-    }
-  });
-
-  document.addEventListener("keydown", (event) => {
-    const textarea = event.target.closest?.(".conv-composer textarea");
-    if (!textarea) return;
-    if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key === "Enter") {
-      event.preventDefault();
-      textarea.closest("form")?.requestSubmit();
-    }
-  });
-
-  document.addEventListener("input", (event) => {
-    const textarea = event.target.closest?.(".conv-composer textarea");
-    if (!textarea) return;
-    textarea.style.height = "auto";
-    const height = Math.min(textarea.scrollHeight, 160);
-    textarea.style.height = `${height}px`;
-    textarea.style.overflowY = textarea.scrollHeight > 160 ? "auto" : "hidden";
+    await postAction(form.dataset.action, values);
   });
 
   let refreshTimer = null;

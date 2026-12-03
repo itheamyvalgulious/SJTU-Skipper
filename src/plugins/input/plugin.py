@@ -1538,7 +1538,9 @@ class InputPlugin(Plugin):
                         "action": "input.pause_processing"
                         if self._processing
                         else "input.resume",
-                        "class": "btn-solid theme-secondary",
+                        "class": "btn-solid theme-secondary"
+                        if self._processing
+                        else "btn-solid theme-primary",
                     },
                     {
                         "label": "停止处理",
@@ -1604,7 +1606,7 @@ class InputPlugin(Plugin):
                     {
                         "label": "补录缺失内容",
                         "action": "input.fill",
-                        "class": "btn-solid theme-primary",
+                        "class": "btn-solid theme-secondary",
                     }
                 )
             if not finished and job is not None and job.session_id == "":
@@ -1612,7 +1614,7 @@ class InputPlugin(Plugin):
                     {
                         "label": "开始处理",
                         "action": "input.start_processing",
-                        "class": "btn-solid theme-secondary",
+                        "class": "btn-solid theme-primary",
                     }
                 )
             buttons.append(
@@ -1644,7 +1646,7 @@ class InputPlugin(Plugin):
                 "type": BlockType.HTML,
                 "html": f"""<section class="sidebar-section" aria-label="课次处理">
           <div class="d-flex align-items-center justify-content-between gap-2">
-            <h3 class="fs-md fw-semibold mb-0">课次处理</h3>
+            <h3 class="ui-title mb-0">课次处理</h3>
             <span class="badge theme-{state_theme}" role="status">{escape(state_label)}</span>
           </div>
           {detail_html}
@@ -1705,7 +1707,6 @@ class InputPlugin(Plugin):
                     "action": "input.queue_cancel",
                     "label": "取消",
                     "icon": "x",
-                    "theme": "danger",
                     "value": {"id": job.id},
                 }
             )
@@ -1806,9 +1807,14 @@ class InputPlugin(Plugin):
         live = cls.get("kind") == SourceKind.LIVE
         title = str(cls.get("label", "") or cls.get("name", "") or "课次")
         name = str(cls.get("name", "") or "")
-        heading = f"### {name} {title}" if name else f"### {title}"
+        heading = f"{name} {title}" if name else title
         heading += "  直播" if live else "  录播"
-        blocks: list[dict[str, Any]] = [{"type": BlockType.MARKDOWN, "text": heading}]
+        blocks: list[dict[str, Any]] = [
+            {
+                "type": BlockType.HTML,
+                "html": f'<h3 class="ui-title mb-0">{escape(heading)}</h3>',
+            }
+        ]
 
         if job is not None and job_state == JobState.QUEUED and not active:
             with self._class_lock:

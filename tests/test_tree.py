@@ -160,14 +160,19 @@ def test_build_tree_unmatched_live_goes_to_other_node() -> None:
 
 def test_live_state_tracks_time() -> None:
     now = datetime(2026, 11, 5, 8, 30)
-    states = {
-        live_state("2026-11-05 08:00:00", "2026-11-05 09:00:00", now=now),
-        live_state("2026-11-05 10:00:00", "2026-11-05 11:00:00", now=now),
-        live_state("2026-11-05 06:00:00", "2026-11-05 07:00:00", now=now),
-    }
-    assert states == {LiveState.LIVE, LiveState.UPCOMING, LiveState.ENDED}
-    assert all(isinstance(state, LiveState) for state in states)
-    assert live_state("", "") is LiveState.UNKNOWN
+    assert (
+        live_state("2026-11-05 08:00:00", "2026-11-05 09:00:00", now=now)
+        is LiveState.LIVE
+    )
+    assert (
+        live_state("2026-11-05 10:00:00", "2026-11-05 11:00:00", now=now)
+        is LiveState.UPCOMING
+    )
+    assert (
+        live_state("2026-11-05 06:00:00", "2026-11-05 07:00:00", now=now)
+        is LiveState.ENDED
+    )
+    assert live_state("", "", now=now) is LiveState.UNKNOWN
 
 
 def _live(live_id: str, begin: str, end: str, name: str = "高等数学（A）") -> dict:

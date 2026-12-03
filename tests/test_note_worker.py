@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 
 from core.streams import StreamHub
-from core.workspace import FileWorkspace
 from plugins.agent import AgentService
 from plugins.notes.pipeline import NotesPipeline
 from plugins.notes.types import (
@@ -21,7 +20,6 @@ from core.agent_types import (
     RuntimeFrameType,
 )
 from core.agent_types import IpcMethod
-from plugins.notes.prompts import NOTE_HEADERS, SOURCE_FILENAME
 from tests.support import FakeSettings
 from tests.test_agent import ScriptedRuntime
 
@@ -94,7 +92,7 @@ def test_stop_cancels_all_active_sdk_sessions(tmp_path):
         )
 
 
-def test_writer_preview_is_published_before_terminal_result(tmp_path):
+def test_target_writer_publishes_preview_before_approval(tmp_path):
     release = threading.Event()
     changed = threading.Event()
 
@@ -111,55 +109,51 @@ def test_writer_preview_is_published_before_terminal_result(tmp_path):
         assert release.wait(5)
         yield {
             "type": RuntimeFrameType.RESULT,
-            "result": {"final_message": "Saved", "steps": 2},
+            "result": {"final_message": "Saved", "steps": 2, "review_passed": True},
         }
 
-    with pipeline_context(tmp_path, script) as (pipeline, agent, sdk):
-        directory = tmp_path / "private"
-        directory.mkdir()
-        files = {name: directory / name for name in (*NOTE_HEADERS, SOURCE_FILENAME)}
-        for name, path in files.items():
-            path.write_text(NOTE_HEADERS.get(name, "Complete original source"))
-        session = agent.create_session(
-            "writer",
-            role="note_writer",
-            workspace=FileWorkspace(files, readonly=(SOURCE_FILENAME,)),
+    with pipeline_context(tmp_path, script) as (pipeline, _, sdk):
+        streams = pipeline.ctx.streams
+        target = streams.start_session(
+            "target", meta={"course_name": "Target course", "date": "2026-11-10"}
         )
-        results = queue.Queue()
-        thread = threading.Thread(
-            target=lambda: results.put(
-                pipeline._agent_run("lecture", session.id, "Write chapters")
-            )
-        )
-        thread.start()
+        target.transcript.append("First theorem and all conditions.", start=0, end=4)
+        streams.end_session()
+        other = streams.start_session("other", meta={"course_name": "Other course"})
+        other.transcript.append("Unrelated lemma.", start=0, end=4)
+        assert pipeline.start(target.session_id)
         try:
             assert changed.wait(3)
-            assert thread.is_alive()
-            notes = tmp_path / "sessions" / "lecture" / "notes"
-            assert "First theorem" in (notes / "note_knowledge.md").read_text()
-            assert "未审阅" in (notes / "note_knowledge.md").read_text()
-            assert "First theorem" in files["note_knowledge.md"].read_text()
-            assert pipeline.status("lecture")["phase"] != NotePhase.PUBLISHED
+            (run,) = sdk.runs
+            assert set(run) == {"session_id", "instruction"}
+            declaration = sdk.sessions[run["session_id"]]
+            assert declaration["class_id"] == target.session_id
+            assert "Target course" in run["instruction"]
+            assert "2026-11-10" in run["instruction"]
+            assert "Other course" not in run["instruction"]
+            lecture = tmp_path / "sessions" / target.session_id
+            note = lecture / "notes" / "note_knowledge.md"
+            assert "First theorem" in note.read_text()
+            assert "未审阅" in note.read_text()
+            source = pipeline.source_path(target.session_id).read_text()
+            assert "First theorem" in source
+            assert "Unrelated lemma" not in source
+            assert pipeline.source_path(other.session_id) is None
+            assert pipeline.status(target.session_id)["phase"] != NotePhase.PUBLISHED
         finally:
             release.set()
-            thread.join(3)
-            agent.close(session.id)
-        assert not results.get(timeout=1).error
-
-
-def test_note_runs_send_only_session_and_instruction(tmp_path):
-    with pipeline_context(tmp_path, None) as (pipeline, agent, sdk):
-        session = agent.create_session("writer", role="note_writer", tools=[])
-        try:
-            first = pipeline._agent_run("lecture", session.id, "First stage")
-            second = pipeline._agent_run("lecture", session.id, "Continue")
-            assert first.final_message == second.final_message == "Answer"
-            assert len(sdk.runs) == 2
-            assert all(set(run) == {"session_id", "instruction"} for run in sdk.runs)
-            assert all(run["session_id"] == session.id for run in sdk.runs)
-            assert "lecture" in sdk.runs[0]["instruction"]
-        finally:
-            agent.close(session.id)
+        with pipeline.condition:
+            assert pipeline.condition.wait_for(
+                lambda: (
+                    pipeline.status(target.session_id)["generation_state"]
+                    == GenerationState.FINISHED
+                ),
+                timeout=3,
+            )
+            status = pipeline.status(target.session_id)
+        assert status["phase"] == NotePhase.PUBLISHED, status["error"]
+        assert "First theorem" in note.read_text()
+        assert "未审阅" not in note.read_text()
 
 
 def test_empty_finalization_releases_generation(tmp_path):

@@ -171,36 +171,38 @@ test("snapshot changes mark reviewer events stale", async () => {
   }
 });
 
-test("review failures remain deliverable and cancellation waits", async () => {
+test("cancellation waits for the reviewer and discards its report", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "review-cancel-"));
+  const release = Promise.withResolvers<void>();
   try {
     await reviewFiles(directory);
     const started = Promise.withResolvers<void>();
-    const stopped = Promise.withResolvers<void>();
+    const aborted = Promise.withResolvers<void>();
+    let stopped = false;
     const gate = new ReviewGate(
       directory,
       { prompt: "Review", system: "Review", maxRounds: 2, ...reviewScope },
       async (_role, _prompt, _files, signal) => {
         started.resolve();
         // biome-ignore lint/style/noNonNullAssertion: ReviewGate supplies the cancellation signal to its reviewer.
-        signal!.addEventListener("abort", () => stopped.resolve(), { once: true });
-        await stopped.promise;
-        throw new Error("Reviewer stopped");
+        signal!.addEventListener("abort", () => aborted.resolve(), { once: true });
+        await release.promise;
+        stopped = true;
+        return correct;
       },
     );
     const pending = gate.tool().execute("r", {}, undefined, undefined, {} as never);
     await started.promise;
-    await gate.cancel();
+    const cancellation = gate.cancel().then(() => expect(stopped).toBe(true));
+    await aborted.promise;
+    release.resolve();
+    await cancellation;
     await pending;
     expect(gate.hasPending()).toBe(false);
     expect(await gate.satisfied()).toBe(false);
-    expect(() => parseReviewReport("not json", reviewScope.targets)).toThrow(
-      "Invalid review report",
-    );
-    expect(() => parseReviewReport('{"correct":true}', reviewScope.targets)).toThrow(
-      "Invalid review report",
-    );
+    expect(gate.takeDelivery()).toBeUndefined();
   } finally {
+    release.resolve();
     await rm(directory, { recursive: true, force: true });
   }
 });

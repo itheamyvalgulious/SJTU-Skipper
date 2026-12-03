@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import re
 import shutil
 import threading
 import time
@@ -21,13 +22,22 @@ from core.ui import BlockType, Side, render_markdown
 LOG = logging.getLogger("lecture_agent.plugin.conversation")
 LIST_TAB = "conversations"
 PAGE_PREFIX = "conversation:"
+TEACHING_KIND = "teaching"
 
 BUSY_MESSAGE = "对话正在处理请求．请等待处理完成后重试．"
+MISSING_CONVERSATION = "没有对话．"
 
 
 def _values(payload):
     nested = payload.get("values")
     return nested if isinstance(nested, Mapping) else payload
+
+
+def _valid_class_id(class_id: str) -> bool:
+    return (
+        class_id != "boot"
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", class_id) is not None
+    )
 
 
 class Conversation:
@@ -59,14 +69,14 @@ class Conversation:
 
 ConversationWork = Callable[[Conversation], None]
 SendHandler = Callable[[Conversation, str], None]
-ControlsHandler = Callable[[Conversation, list[dict[str, Any]]], list[dict[str, Any]]]
+RenderHandler = Callable[[Conversation, list[dict[str, Any]]], list[dict[str, Any]]]
 InterruptHandler = Callable[[Conversation, str], bool]
 
 
 @dataclass(frozen=True)
 class _Provider:
     send: SendHandler
-    controls: ControlsHandler | None
+    render: RenderHandler
     interrupt: InterruptHandler | None
 
 
@@ -145,8 +155,8 @@ class _Conversations:
         self,
         kind: str,
         send: SendHandler,
-        controls: ControlsHandler | None = None,
         *,
+        render: RenderHandler,
         interrupt: InterruptHandler | None = None,
     ) -> None:
         with self._lock:
@@ -154,7 +164,7 @@ class _Conversations:
                 raise RuntimeError(f"Cannot register conversation provider: {kind}")
             if kind in self._providers:
                 raise ValueError(f"Conversation provider is already registered: {kind}")
-            self._providers[kind] = _Provider(send, controls, interrupt)
+            self._providers[kind] = _Provider(send, render, interrupt)
         self.ctx.ui.refresh("conversation.provider")
 
     def unregister_provider(self, kind: str) -> None:
@@ -181,7 +191,9 @@ class _Conversations:
         self, conversation_id: str, work: ConversationWork, message: str
     ) -> dict[str, Any]:
         conversation = self._items.get(conversation_id)
-        provider = self._providers.get(conversation.kind) if conversation else None
+        if conversation is None:
+            return {"ok": False, "message": MISSING_CONVERSATION}
+        provider = self._providers.get(conversation.kind)
         pool = self._pool
         if provider is None or pool is None:
             return {"ok": False, "message": "对话不可用．请重新打开对话．"}
@@ -297,17 +309,27 @@ class _Conversations:
             kind = str(meta.get("kind") or "")
             if not kind:
                 continue
+            context = meta.get("context") or {}
+            if kind == TEACHING_KIND and (
+                not _valid_class_id(conversation_id)
+                or context.get("session_id") != conversation_id
+                or directory.is_symlink()
+            ):
+                LOG.warning(
+                    "Ignore teaching conversation with invalid class ID: %s", directory
+                )
+                continue
             conversation = Conversation(
                 conversation_id,
                 kind,
                 str(meta.get("title") or conversation_id),
-                meta.get("context") or {},
+                context,
                 directory / "messages.jsonl",
                 transient=bool(meta.get("transient")),
             )
             with self._lock:
                 self._items[conversation_id] = conversation
-            self._add_page(conversation)
+                self._add_page(conversation)
 
     def _add_page(self, conversation: Conversation) -> None:
         self.ctx.ui.add_page(
@@ -319,12 +341,45 @@ class _Conversations:
         )
 
     def create(self, kind, title, context, *, transient=False) -> str:
+        kind = str(kind)
+        if kind == TEACHING_KIND:
+            raise ValueError("Use the class ID to open a teaching conversation.")
         conversation_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            self._create_locked(
+                conversation_id, kind, title, context, transient=transient
+            )
+            self.ctx.ui.open_page(PAGE_PREFIX + conversation_id)
+        self.ctx.ui.refresh("conversation.create")
+        return conversation_id
+
+    def open_teaching(
+        self, class_id: str, title: str, context: Mapping[str, Any]
+    ) -> str:
+        if not _valid_class_id(class_id):
+            raise ValueError("The class ID must be a safe path component.")
+        with self._lock:
+            conversation = self._items.get(class_id)
+            if conversation is not None:
+                if conversation.kind != TEACHING_KIND:
+                    raise RuntimeError(
+                        f"The class ID matches another conversation: {class_id}"
+                    )
+                return class_id
+            self._create_locked(
+                class_id, TEACHING_KIND, title, {**context, "session_id": class_id}
+            )
+        self.ctx.ui.refresh("conversation.create")
+        return class_id
+
+    def _create_locked(
+        self, conversation_id, kind, title, context, *, transient=False
+    ) -> None:
         directory = self._root() / conversation_id
-        directory.mkdir(parents=True, exist_ok=True)
+        directory.mkdir(parents=True)
         conversation = Conversation(
             conversation_id,
-            str(kind),
+            kind,
             str(title),
             context,
             directory / "messages.jsonl",
@@ -345,12 +400,8 @@ class _Conversations:
             + "\n",
             "utf-8",
         )
-        with self._lock:
-            self._items[conversation_id] = conversation
+        self._items[conversation_id] = conversation
         self._add_page(conversation)
-        self.ctx.ui.open_page(PAGE_PREFIX + conversation_id)
-        self.ctx.ui.refresh("conversation.create")
-        return conversation_id
 
     def delete(self, conversation_id) -> bool:
         with self._lock:
@@ -359,8 +410,7 @@ class _Conversations:
                 return False
             shutil.rmtree(conversation.directory)
             del self._items[conversation.id]
-            page = PAGE_PREFIX + conversation.id
-        self.ctx.ui.remove_page(page)
+            self.ctx.ui.remove_page(PAGE_PREFIX + conversation.id)
         self.ctx.ui.refresh("conversation.delete")
         return True
 
@@ -404,7 +454,7 @@ class _Conversations:
         for item in items:
             if str(item.context.get("session_id") or "") != str(class_id):
                 continue
-            kind = "教学对话" if item.kind == "teaching" else "提问"
+            kind = "教学对话" if item.kind == TEACHING_KIND else "提问"
             rows.append(
                 {"id": item.id, "label": kind, "title": item.title, "kind": item.kind}
             )
@@ -431,7 +481,9 @@ class _Conversations:
             return {"ok": False, "message": "请输入消息．"}
         with self._lock:
             conversation = self._items.get(conversation_id)
-            provider = self._providers.get(conversation.kind) if conversation else None
+            if conversation is None:
+                return {"ok": False, "message": MISSING_CONVERSATION}
+            provider = self._providers.get(conversation.kind)
             if provider is None:
                 return {"ok": False, "message": "对话不可用．请重新打开对话．"}
             pending = self._operations.get(conversation_id)
@@ -450,13 +502,13 @@ class _Conversations:
         if not self.delete(conversation_id):
             if self.is_busy(conversation_id):
                 return {"ok": False, "message": BUSY_MESSAGE}
-            return {"ok": False, "message": "对话已不存在．"}
+            return {"ok": False, "message": MISSING_CONVERSATION}
         return {"ok": True, "refresh": True, "message": "已删除对话"}
 
     def _open_action(self, payload):
         conversation_id = str(_values(payload).get("id") or "")
         if self.get(conversation_id) is None:
-            return {"ok": False, "message": "对话已不存在．"}
+            return {"ok": False, "message": MISSING_CONVERSATION}
         return {"ok": True, "open_page": PAGE_PREFIX + conversation_id}
 
     # -- UI ------------------------------------------------------------
@@ -475,20 +527,20 @@ class _Conversations:
             groups.setdefault(course, {}).setdefault(session, []).append(item)
         blocks: list[dict[str, Any]] = []
         if not groups:
-            blocks.append({"type": BlockType.TEXT, "text": "还没有对话。"})
+            blocks.append({"type": BlockType.TEXT, "text": MISSING_CONVERSATION})
             return blocks
         for course, sessions in groups.items():
             blocks.append(
                 {
                     "type": BlockType.HTML,
-                    "html": f'<div class="conv-side-course">{html.escape(course)}</div>',
+                    "html": f'<div class="conv-side-course ui-title">{html.escape(course)}</div>',
                 }
             )
             for session, conversations in sessions.items():
                 blocks.append(
                     {
                         "type": BlockType.HTML,
-                        "html": f'<div class="conv-side-session">{html.escape(session)}</div>',
+                        "html": f'<div class="conv-side-session ui-title">{html.escape(session)}</div>',
                     }
                 )
                 rows = []
@@ -499,11 +551,11 @@ class _Conversations:
                     disabled = " disabled" if item.id in busy else ""
                     rows.append(
                         '<div class="conv-list-row">'
-                        f'<button type="button" class="conv-list-item" data-action="conversation.open" data-value="{payload}">'
+                        f'<button type="button" class="conv-list-item btn-outline theme-secondary btn-sm" data-action="conversation.open" data-value="{payload}">'
                         f'<span class="conv-list-title">{html.escape(item.title)}</span>'
-                        f'<span class="conv-list-kind">{html.escape("教学" if item.kind == "teaching" else "提问")}</span>'
+                        f'<span class="conv-list-kind">{html.escape("教学" if item.kind == TEACHING_KIND else "提问")}</span>'
                         "</button>"
-                        f'<button type="button" class="conv-list-delete" data-action="conversation.delete" data-value="{payload}" title="删除对话"{disabled}>×</button>'
+                        f'<button type="button" class="btn-solid theme-danger btn-sm flex-shrink-0" data-action="conversation.delete" data-value="{payload}" title="删除对话"{disabled}>删除</button>'
                         "</div>"
                     )
                 blocks.append(
@@ -518,13 +570,17 @@ class _Conversations:
         with self._lock:
             conversation = self._items.get(conversation_id)
             if conversation is None:
-                return [{"type": BlockType.TEXT, "text": "对话已不存在．"}]
+                return [{"type": BlockType.TEXT, "text": MISSING_CONVERSATION}]
             provider = self._providers.get(conversation.kind)
-            pending = self._operations.get(conversation_id)
-            busy = pending is not None
-            queued = len(pending) if pending is not None else 0
             entries = conversation.messages()
-        blocks = [{"type": BlockType.MARKDOWN, "text": f"### {conversation.title}"}]
+        blocks = []
+        if conversation.kind != TEACHING_KIND:
+            blocks.append(
+                {
+                    "type": BlockType.HTML,
+                    "html": f'<h3 class="ui-title mb-0">{html.escape(conversation.title)}</h3>',
+                }
+            )
         bubbles = []
         for entry in entries:
             if "text" not in entry:
@@ -543,36 +599,11 @@ class _Conversations:
             {
                 "type": BlockType.HTML,
                 "id": "conversation.messages",
-                "html": f'<div class="markdown prose conv-messages" data-kind="{html.escape(conversation.kind, quote=True)}">'
+                "html": '<div class="markdown prose conv-messages" tabindex="0">'
                 + "".join(bubbles)
                 + "</div>",
             }
         )
-        if provider is not None and provider.controls is not None:
-            blocks.extend(provider.controls(conversation, entries))
-        status = ""
-        if queued:
-            status = f"正在处理请求（{queued} 条消息等待处理）"
-        elif busy:
-            status = "正在处理请求"
-        elif provider is None:
-            status = "对话暂不可用"
-        blocks.append(
-            {
-                "type": BlockType.HTML,
-                "id": "conversation.composer",
-                "composer_status": status,
-                "composer_disabled": provider is None
-                or (busy and provider.interrupt is None),
-                "html": (
-                    '<form class="conv-composer" data-action="conversation.send">'
-                    f'<input type="hidden" name="conversation_id" value="{html.escape(conversation_id, quote=True)}">'
-                    '<div class="conv-status" role="status"></div>'
-                    '<div class="conv-composer-row">'
-                    '<textarea name="message" rows="1" placeholder="输入消息" aria-label="消息" required></textarea>'
-                    '<button type="submit" class="conv-send">发送</button>'
-                    "</div></form>"
-                ),
-            }
-        )
+        if provider is not None:
+            blocks.extend(provider.render(conversation, entries))
         return blocks

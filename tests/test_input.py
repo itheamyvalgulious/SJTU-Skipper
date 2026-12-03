@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from core.media import MediaKind, ProcessingMode, SourceKind
-from core.settings_spec import SettingType
 from core.ui import BlockType
 from core.streams import StreamKind
 from plugins.input.tree import TreeBadge
@@ -9,13 +8,12 @@ from plugins.input.plugin import JobState, StreamView
 from plugins.input.sources import DownloadState, SourceState
 
 import json
-import logging
 import os
 import threading
 import time
 from dataclasses import dataclass, field
 from queue import Queue
-from typing import Any, Callable
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -47,8 +45,6 @@ from plugins.input.sources import (
 from plugins.input.tree import next_boundary
 from tests.support import FakeSettings
 
-_log = logging.getLogger(__name__)
-
 
 @pytest.fixture(autouse=True)
 def _disable_media_probe(monkeypatch, tmp_path):
@@ -59,109 +55,6 @@ def _disable_media_probe(monkeypatch, tmp_path):
         "tests.test_input._make_context",
         lambda data_dir=None: make_context(tmp_path if data_dir is None else data_dir),
     )
-
-
-class FakeSource:
-    """A source that appends fake audio/video data without ffmpeg."""
-
-    def __init__(self, spec: SourceSpec, *, hub: Any, emit: Callable[..., Any]):
-        self.spec = spec
-        self._hub = hub
-        self._emit = emit
-        self._thread: threading.Thread | None = None
-        self._stop = threading.Event()
-        self._pause = threading.Event()
-        self._pause.set()
-        self._running = False
-        self._started_at: float = 0.0
-
-    @property
-    def running(self) -> bool:
-        return self._running
-
-    @property
-    def paused(self) -> bool:
-        return not self._pause.is_set()
-
-    @property
-    def started_at(self) -> float:
-        return self._started_at
-
-    def start(self) -> None:
-        if self._running:
-            return
-        self._running = True
-        self._started_at = time.time()
-        self._pause.set()
-        self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._run,
-            name=f"fake-input-{self.spec.title}",
-            daemon=True,
-        )
-        self._thread.start()
-        self._emit("input.status", status=SourceState.PLAYING, source=self.spec.title)
-
-    def stop(self) -> None:
-        self._running = False
-        self._stop.set()
-        self._pause.set()
-        self._emit("input.status", status=SourceState.STOPPED, source=self.spec.title)
-
-    def pause(self) -> None:
-        self._pause.clear()
-        self._emit("input.status", status=SourceState.PAUSED, source=self.spec.title)
-
-    def resume(self) -> None:
-        self._pause.set()
-        self._emit("input.status", status=SourceState.PLAYING, source=self.spec.title)
-
-    def status(self) -> dict[str, Any]:
-        return {
-            "running": self._running,
-            "paused": self.paused,
-            "kind": self.spec.kind,
-            "title": self.spec.title,
-        }
-
-    def _run(self) -> None:
-        sample_rate = 16000
-        fake_audio_chunk = b"\x00" * (sample_rate * 2)  # 1 second of silence
-        fake_jpeg = (
-            b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
-            b"\xff\xdb\x00\x43\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07"
-            b"\x09\x09\x08\x0a\x0c\x14\x0d\x0c\x0b\x0b\x0c\x19\x12\x13\x0f"
-            b"\x14\x1d\x1a\x1f\x1e\x1d\x1a\x1c\x1c\x20\x24\x2e\x27\x20\x22"
-            b"\x2c\x23\x1c\x1c\x28\x37\x29\x2c\x30\x31\x34\x34\x34\x1f\x27"
-            b"\x39\x3d\x38\x32\x3c\x2e\x33\x34\x32\xff\xc0\x00\x0b\x08\x00"
-            b"\x01\x00\x01\x01\x01\x11\x00\xff\xc4\x00\x1f\x00\x00\x01\x05"
-            b"\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01"
-            b"\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\xff\xc4\x00\xb5\x10"
-            b"\x00\x02\x01\x03\x03\x02\x04\x03\x05\x05\x04\x04\x00\x00\x01"
-            b"\x7d\x01\x02\x03\x00\x04\x11\x05\x12\x21\x31\x41\x06\x13\x51"
-            b"\x61\x07\x22\x71\x14\x32\x81\x91\xa1\x08\x23\x42\xb1\xc1\x15"
-            b"\x52\xd1\xf0\x24\x33\x62\x72\x82\x09\x0a\x16\x17\x18\x19\x1a"
-            b"\x25\x26\x27\x28\x29\x2a\x34\x35\x36\x37\x38\x39\x3a\x43\x44"
-            b"\x45\x46\x47\x48\x49\x4a\x53\x54\x55\x56\x57\x58\x59\x5a\x63"
-            b"\x64\x65\x66\x67\x68\x69\x6a\x73\x74\x75\x76\x77\x78\x79\x7a"
-            b"\x83\x84\x85\x86\x87\x88\x89\x8a\x92\x93\x94\x95\x96\x97\x98"
-            b"\x99\x9a\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xb2\xb3\xb4\xb5"
-            b"\xb6\xb7\xb8\xb9\xba\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xd2"
-            b"\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xe1\xe2\xe3\xe4\xe5\xe6\xe7"
-            b"\xe8\xe9\xea\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xff\xda"
-            b"\x00\x08\x01\x01\x00\x00\x3f\x00\xd2\xff\xd9"
-        )
-        while not self._stop.is_set():
-            self._pause.wait()
-            if self._stop.is_set():
-                break
-            try:
-                current = self._hub.current
-                current.audio.append(fake_audio_chunk)
-                current.video.append_frame(fake_jpeg)
-            except Exception:
-                _log.exception("fake source append")
-            time.sleep(0.05)
 
 
 def _make_context(data_dir: Any = None) -> PluginContext:
@@ -298,21 +191,17 @@ class TestJPEGSplitter:
         jpeg = _fake_jpeg()
         data = jpeg + b"\xaa\xbb\xcc" + jpeg
         frames = split_jpeg_frames(data)
-        assert len(frames) == 2
+        assert frames == [jpeg, jpeg]
 
     def test_sticky_half_frame(self):
         jpeg = _fake_jpeg()
         half = len(jpeg) // 2
         chunk1 = jpeg + jpeg[:half]
         frames = split_jpeg_frames(chunk1)
-        assert len(frames) == 1
-        # The second (partial) is dropped because EOI is missing.
+        assert frames == [jpeg]
 
         chunk2 = jpeg[half:] + jpeg
-        frames2 = split_jpeg_frames(chunk2)
-        # chunk2 starts mid-frame, but parser finds the EOI first.
-        # The remaining data (mid-frame start to EOI) + another jpeg.
-        assert len(frames2) >= 1
+        assert split_jpeg_frames(chunk2) == [jpeg]
 
     def test_no_frame(self):
         assert split_jpeg_frames(b"hello world") == []
@@ -335,47 +224,20 @@ class TestJPEGSplitter:
         frames = split_jpeg_frames(data)
         assert len(frames) == 100
 
-    def test_embedded_fake_marker(self):
-        jpeg = _fake_jpeg()
-        # Insert a fake EOI-like sequence inside the data portion.
-        # The parser only looks for exact \xff\xd8 and \xff\xd9 byte sequences.
-        modified = jpeg[:50] + b"\xff\xd9" + jpeg[52:]
-        frames = split_jpeg_frames(modified)
-        assert len(frames) == 1
-        assert len(frames[0]) < len(modified)
-
 
 class TestBuildCommands:
-    def test_audio_cmd_basic(self):
-        cmd = build_audio_cmd("http://example.com/video.mp4")
-        assert cmd[0] == "ffmpeg"
-        assert "-i" in cmd
-        assert "http://example.com/video.mp4" in cmd
-        assert "-acodec" in cmd
-        assert "pcm_s16le" in cmd
-        assert "-ar" in cmd
-        assert "16000" in cmd
-        assert "-ac" in cmd
-        assert "1" in cmd
-        assert "-f" in cmd
-        assert "s16le" in cmd
-        assert cmd[-1] == "pipe:1"
-
-    def test_audio_cmd_custom_params(self):
-        cmd = build_audio_cmd(
-            "file.mp4",
-            sample_rate=8000,
-            channels=2,
-        )
-        assert "8000" in cmd
-        assert "2" in cmd
+    @pytest.mark.parametrize("sample_rate", [8000, 16000])
+    def test_audio_decoder_format(self, sample_rate):
+        cmd = build_audio_cmd("lesson.mp4", sample_rate=sample_rate)
+        assert cmd[cmd.index("-acodec") + 1] == "pcm_s16le"
+        assert cmd[cmd.index("-ar") + 1] == str(sample_rate)
+        assert cmd[cmd.index("-ac") + 1] == "1"
+        assert cmd[-3:] == ["-f", "s16le", "pipe:1"]
 
     def test_video_cmd_basic(self):
         cmd = build_video_cmd("http://example.com/stream.flv")
-        assert cmd[0] == "ffmpeg"
-        assert "mjpeg" in cmd
-        assert "image2pipe" in cmd
-        assert cmd[-1] == "pipe:1"
+        assert cmd[cmd.index("-c:v") + 1] == "mjpeg"
+        assert cmd[-3:] == ["-f", "image2pipe", "pipe:1"]
 
     def test_video_cmd_live(self):
         cmd = build_video_cmd("http://example.com/live.flv", live=True)
@@ -401,16 +263,9 @@ class TestBuildCommands:
 
     def test_reconnect_args(self):
         args = build_reconnect_args(max_retries=5)
-        assert "-reconnect" in args
-        assert "1" in args
-        assert "-reconnect_streamed" in args
-        assert "-reconnect_delay_max" in args
-        assert "5" in args
-
-    def test_extra_args(self):
-        cmd = build_audio_cmd("url", extra_args=["-ss", "10"])
-        assert "-ss" in cmd
-        assert "10" in cmd
+        assert args[args.index("-reconnect") + 1] == "1"
+        assert args[args.index("-reconnect_streamed") + 1] == "1"
+        assert args[args.index("-reconnect_delay_max") + 1] == "5"
 
 
 class TestSourceManager:
@@ -436,68 +291,6 @@ class TestSourceManager:
         assert mgr.status()["source"] is None
         assert any(e["type"] == "input.error" for e in events)
         assert hub.current.ended_at is not None
-
-    def test_start_stop_idle(self):
-        mgr = SourceManager(
-            hub=mock.MagicMock(),
-            emit=mock.MagicMock(),
-        )
-        assert mgr.state is SourceState.IDLE
-        spec = SourceSpec(kind=SourceKind.URL, url="test://source", title="Test")
-
-        src1 = FakeSource(spec, hub=mock.MagicMock(), emit=mock.MagicMock())
-        src2 = FakeSource(
-            SourceSpec(kind=SourceKind.URL, url="test://other", title="Other"),
-            hub=mock.MagicMock(),
-            emit=mock.MagicMock(),
-        )
-
-        src1.start()
-        assert src1.running
-        src1.stop()
-        assert not src1.running
-
-        src2.start()
-        assert src2.running
-        src2.stop()
-        assert not src2.running
-
-    def test_fake_source_lifecycle(self):
-        hub = StreamHub(emit=lambda *a, **kw: None)
-        events: list[dict] = []
-
-        def track_emit(event_type: str, **kw: Any) -> None:
-            events.append({"type": event_type, **kw})
-
-        spec = SourceSpec(kind=SourceKind.FILE, url="fake://input", title="Fake")
-        src = FakeSource(spec, hub=hub, emit=track_emit)
-        src.start()
-        assert src.running
-        import time
-
-        time.sleep(0.2)
-        src.pause()
-        assert src.paused
-        src.resume()
-        assert not src.paused
-        time.sleep(0.1)
-        src.stop()
-        assert not src.running
-
-        statuses = [e["status"] for e in events if e.get("type") == "input.status"]
-        assert SourceState.PLAYING in statuses
-        assert SourceState.PAUSED in statuses
-        assert SourceState.STOPPED in statuses
-
-        assert hub.current.audio.duration > 0
-        assert hub.current.video.duration > 0
-
-    def test_source_manager_session_start(self):
-        hub = StreamHub(emit=lambda *a, **kw: None)
-        old_session = hub.current.session_id
-        mgr = SourceManager(hub=hub, emit=lambda *a, **kw: None)
-
-        assert mgr.state is SourceState.IDLE
 
     def test_continue_session(self, monkeypatch):
         import plugins.input.sources as sources_mod
@@ -557,43 +350,13 @@ class TestSourceManager:
         mgr.stop()
 
 
-class TestCatalogNoToken:
+class TestCatalog:
     def test_no_token_message(self):
         from integrations.sjtu_canvas import InputError, SJTUCatalog
 
         cat = SJTUCatalog(token="", base_url="https://oc.sjtu.edu.cn")
         with pytest.raises(InputError, match="token"):
             cat.list_courses()
-
-    def test_has_token_method(self):
-        from plugins.input.catalog import Catalog
-
-        settings = FakeSettings()
-        settings.register(
-            __import__("core.settings_spec", fromlist=["SettingsSpec"]).SettingsSpec(
-                key="input.canvas_token",
-                label="Token",
-                type=SettingType.SECRET,
-                default="",
-            )
-        )
-        cat = Catalog(settings=settings)
-        assert not cat.has_token()
-        settings.set("input.canvas_token", "fake123")
-        assert cat.has_token()
-
-
-class TestCatalogMapping:
-    def test_catalog_uses_fake_settings(self):
-        from plugins.input.catalog import Catalog
-
-        settings = FakeSettings(
-            {"input.canvas_token": "fake", "input.canvas_base_url": "http://localhost"}
-        )
-        cat = Catalog(settings=settings)
-        assert cat.has_token()
-        cat.close()
-        cat.reset()
 
     def test_has_token_ignores_env(self, monkeypatch):
         from plugins.input.catalog import Catalog
@@ -951,21 +714,7 @@ class TestInputPluginUI:
         plugin.setup(ctx)
 
         result = ctx.ui.dispatch_action("input.stop", {})
-        assert not result.ok
-
-        plugin.teardown()
-
-    def test_action_pause_resume_without_source(self):
-        ctx = _make_context()
-        plugin = InputPlugin()
-        plugin.setup(ctx)
-
-        plugin._playback_class_id = "manual-test"
-        plugin._processing = True
-        result_pause = ctx.ui.dispatch_action("input.pause", {"id": "manual-test"})
-        assert result_pause.ok
-        result_resume = ctx.ui.dispatch_action("input.resume", {})
-        assert not result_resume.ok
+        assert not result.ok and result.message == "当前没有处理任务"
 
         plugin.teardown()
 
@@ -975,123 +724,33 @@ class TestInputPluginUI:
         plugin.setup(ctx)
 
         result = ctx.ui.dispatch_action("input.play_url", {"url": ""})
-        assert not result.ok
+        assert not result.ok and result.message == "请输入 URL"
 
         plugin.teardown()
 
-    def test_action_play_url_with_url(self):
+    @pytest.mark.parametrize(
+        ("kind", "message"),
+        [
+            (SourceKind.RECORDING, "缺少录播 ID"),
+            (SourceKind.LIVE, "缺少直播 ID"),
+        ],
+    )
+    def test_open_class_requires_source_id(self, kind, message):
         ctx = _make_context()
         plugin = InputPlugin()
         plugin.setup(ctx)
-
-        # This will try to start ffmpeg which won't work, but the action
-        # returns ok immediately (start is sync).
-        result = ctx.ui.dispatch_action(
-            "input.play_url",
-            {"url": "fake://test", "title": "Fake Source", "kind": SourceKind.URL},
-        )
-        assert result.ok
-        plugin.teardown()
-
-    def test_manual_form_payload_has_url_title_kind(self):
-        ctx = _make_context()
-        plugin = InputPlugin()
-        plugin.setup(ctx)
-
-        result = ctx.ui.dispatch_action(
-            "input.play_url",
-            {
-                "url": "rtsp://example.com/live",
-                "title": "Test Live",
-                "kind": SourceKind.LIVE,
-            },
-        )
-        assert result.ok
-        assert result.open_page == f"input:session:{current_navigation().class_id}"
-
-        result2 = ctx.ui.dispatch_action("input.play_url", {"title": "No URL"})
-        assert not result2.ok
-
-        plugin.teardown()
-
-    def test_action_open_class_missing_videos(self):
-        ctx = _make_context()
-        plugin = InputPlugin()
-        plugin.setup(ctx)
-
-        result = ctx.ui.dispatch_action(
-            "input.open_class", {"kind": SourceKind.RECORDING}
-        )
-        assert not result.ok
-
-        plugin.teardown()
-
-    def test_action_open_class_live_missing_id(self):
-        ctx = _make_context()
-        plugin = InputPlugin()
-        plugin.setup(ctx)
-
-        result = ctx.ui.dispatch_action("input.open_class", {"kind": SourceKind.LIVE})
-        assert not result.ok
-
-        plugin.teardown()
-
-    def test_refresh_courses(self):
-        ctx = _make_context()
-        plugin = InputPlugin()
-        plugin.setup(ctx)
-
-        result = ctx.ui.dispatch_action("input.refresh_courses", {})
-        assert result.ok
-        plugin.teardown()
+        try:
+            result = ctx.ui.dispatch_action(
+                "input.open_class", {"id": "lesson", "kind": kind}
+            )
+            assert not result.ok and result.message == message
+            assert not ctx.ui.has_page("input:session:lesson")
+        finally:
+            plugin.teardown()
 
 
 class TestFFmpegSourceInternals:
-    def test_read1_is_used_over_read(self):
-        from plugins.input.sources import FFmpegSource
-
-        spec = SourceSpec(kind=SourceKind.FILE, url="/tmp/test.mp4", title="test")
-        src = FFmpegSource(
-            spec,
-            hub=mock.MagicMock(),
-            emit=mock.MagicMock(),
-            reconnect=False,
-        )
-
-        class HasRead1:
-            read1_called = False
-            read_called = False
-
-            def read1(self, size: int = -1) -> bytes:
-                HasRead1.read1_called = True
-                return b""
-
-            def read(self, size: int = -1) -> bytes:
-                HasRead1.read_called = True
-                return b""
-
-        stdout = HasRead1()
-        read = getattr(stdout, "read1", stdout.read)
-        read(4096)
-        assert HasRead1.read1_called, "read1 should be preferred over read"
-        assert not HasRead1.read_called, "read should not be called when read1 exists"
-
-    def test_read_fallback_when_no_read1(self):
-
-        class NoRead1:
-            read_called = False
-
-            def read(self, size: int = -1) -> bytes:
-                NoRead1.read_called = True
-                return b""
-
-        stdout = NoRead1()
-        read = getattr(stdout, "read1", stdout.read)
-        read(4096)
-        assert NoRead1.read_called, "read fallback should work when read1 is absent"
-
     def test_restart_local_file_no_http_headers(self, monkeypatch):
-        from plugins.input.ffmpeg import build_audio_cmd, build_video_cmd
         from plugins.input.sources import FFmpegSource
 
         spec = SourceSpec(
@@ -1273,12 +932,20 @@ class TestRecordingIngest:
         ):
             popen.return_value.stdout = None
             popen.return_value.poll.return_value = 1
-            src.start()
-            src._download_done.wait(2)
-        assert downloaded, "recording should be downloaded first"
-        assert hub.current.meta["media_name"] == "rec.mp4"
-        assert src._input_url.startswith(str(tmp_path))
-        assert hub.current.meta["media_path"].startswith(str(tmp_path))
+            try:
+                src.start()
+                assert src._download_done.wait(2)
+                assert len(downloaded) == 1
+                commands = [call.args[0] for call in popen.call_args_list]
+                assert len(commands) == 2
+                assert all(
+                    command[command.index("-i") + 1] == downloaded[0]
+                    for command in commands
+                )
+                assert hub.current.meta["media_name"] == "rec.mp4"
+                assert hub.current.meta["media_path"] == downloaded[0]
+            finally:
+                src.stop()
 
     def test_download_failure_stops_input(self, tmp_path) -> None:
         from plugins.input.sources import FFmpegSource
@@ -1339,20 +1006,13 @@ class TestMediaPrune:
 
 
 class TestSJTUCatalogUnit:
-    def test_no_token_raises_input_error(self):
+    def test_catalog_rejects_requests_after_close(self):
         from integrations.sjtu_canvas import InputError, SJTUCatalog
 
-        cat = SJTUCatalog(token="", base_url="http://localhost")
-        with pytest.raises(InputError, match="token"):
-            cat.list_courses()
-
-    def test_context_manager(self):
-        from integrations.sjtu_canvas import SJTUCatalog
-
-        with SJTUCatalog(token="test", base_url="http://localhost") as cat:
+        with SJTUCatalog(token="test", base_url="https://canvas.test") as catalog:
             pass
-        with pytest.raises(Exception):
-            cat.list_courses()
+        with pytest.raises(InputError, match="catalog 已关闭"):
+            catalog.list_courses()
 
     def test_list_lives_needs_token(self):
         from integrations.sjtu_canvas import InputError, SJTUCatalog
@@ -1361,13 +1021,20 @@ class TestSJTUCatalogUnit:
         with pytest.raises(InputError):
             cat.list_lives("2024-01-01 00:00:00", "2024-01-01 23:59:59")
 
-    def test_get_live_devices_no_token(self):
+    def test_live_devices_reports_timeout(self, monkeypatch):
+        import httpx2
         from integrations.sjtu_canvas import InputError, SJTUCatalog
 
-        cat = SJTUCatalog(token="test", base_url="http://localhost")
-        # No real Canvas to resolve auth → will fail trying to connect
-        with pytest.raises(InputError):
-            cat.get_live_devices("live123")
+        def timeout(*_args, **_kwargs):
+            raise httpx2.ReadTimeout("no response")
+
+        monkeypatch.setattr(httpx2.Client, "get", timeout)
+        with SJTUCatalog(token="test", base_url="https://canvas.test") as catalog:
+            monkeypatch.setattr(
+                catalog, "_ensure_live_token", lambda: ("video-token", {})
+            )
+            with pytest.raises(InputError, match="直播设备查询超时"):
+                catalog.get_live_devices("live123")
 
     def test_list_lives_name_fallback_to_subj_name(self):
         """name field maps subjName > courName > name (real API uses subjName)."""
@@ -1416,9 +1083,7 @@ class TestLocalTime:
     def test_local_time(self):
         from plugins.input.plugin import _local_time
 
-        result = _local_time("2024-12-15 08:30:00")
-        assert result
-        assert "12-15" in result or "12-15" in result
+        assert _local_time("2024-12-15 08:30:59") == "12-15 08:30"
 
     def test_local_time_empty(self):
         from plugins.input.plugin import _local_time
@@ -1511,7 +1176,8 @@ class TestClassPlayer:
             assert current_navigation().class_id == class_id
             assert ctx.service("input").resolve_class(class_id)["name"] == "高等数学"
             assert ctx.ui.state()["context"]["title"] == "高等数学"
-            assert plugin._render_session()[0]["text"].startswith("### 高等数学")
+            heading = plugin._render_session()[0]["html"]
+            assert '<h3 class="ui-title mb-0">高等数学' in heading
             assert _course(plugin).session_meta == meta
             resolve.assert_not_called()
             from core.navigation import Navigation, navigation_scope
@@ -1580,9 +1246,14 @@ class TestClassPlayer:
             plugin._jobs[sid].state = JobState.FAILED
         dispatch.reset_mock()
         before = plugin._render_session_item()[0]["html"]
-        assert 'data-action="input.delete"' in before
+        assert 'class="btn-solid theme-danger" data-action="input.delete"' in before
         assert "删除板书" in before
-        assert 'data-action="input.fill"' in before
+        assert 'class="btn-solid theme-secondary" data-action="input.fill"' in before
+        if failed:
+            assert (
+                'class="btn-solid theme-primary" data-action="input.start_processing"'
+                in before
+            )
         assert not ctx.ui.has_action("input.reprocess")
 
         result = ctx.ui.dispatch_action("input.delete", {})
@@ -2337,33 +2008,32 @@ class TestProcessingQueue:
 
 
 @pytest.mark.parametrize("kind", [SourceKind.RECORDING, SourceKind.LIVE])
-def test_manual_source_combines_audio_transport_and_video_buffer_limits(
-    monkeypatch, kind
-) -> None:
+def test_manual_playback_opens_class_and_applies_limits(monkeypatch, kind) -> None:
     ctx = _make_context()
     plugin = InputPlugin()
     plugin.setup(ctx)
     ctx.streams.register_consumer("stt", MediaKind.AUDIO, buffer_limit_fn=lambda: 37.0)
     ctx.streams.register_consumer("vlm", MediaKind.VIDEO, buffer_limit_fn=lambda: 75.0)
-    started = []
-    ready = threading.Event()
+    started = Queue()
+    url = "https://media.test/lesson"
+    title = "Test Lesson"
 
-    def start(spec):
-        started.append(spec)
-        ready.set()
-
-    monkeypatch.setattr(plugin, "_start_source", start)
+    monkeypatch.setattr(plugin, "_start_source", started.put)
     try:
         result = ctx.ui.dispatch_action(
             "input.play_url",
-            {"url": "https://example.com/media", "kind": kind},
+            {"url": url, "title": title, "kind": kind},
         )
         assert result.ok
-        assert ready.wait(5.0)
-        assert started[0].audio_buffer_limit == 37.0
-        assert started[0].video_buffer_limit == (
-            0.0 if kind == SourceKind.LIVE else 75.0
-        )
+        assert result.open_page == f"input:session:{current_navigation().class_id}"
+        assert ctx.ui.state()["context"]["title"] == title
+        spec = started.get(timeout=3)
+        assert (spec.url, spec.title, spec.kind) == (url, title, kind)
+        live = kind == SourceKind.LIVE
+        assert spec.realtime == live
+        assert spec.download != live
+        assert spec.audio_buffer_limit == 37.0
+        assert spec.video_buffer_limit == (0.0 if live else 75.0)
     finally:
         plugin.teardown()
 
@@ -2546,15 +2216,6 @@ def test_recording_fill_after_restart_preserves_recognition_and_part_order(
         assert not CoverageStore(tmp_path, sid).covers(MediaKind.VIDEO, 20, 35)
     finally:
         plugin.teardown()
-
-
-def test_audio_enabled_uses_public_service_only() -> None:
-    plugin = InputPlugin()
-    plugin._ctx = SimpleNamespace(service=lambda name: None)
-    assert not plugin._audio_enabled()
-    service = SimpleNamespace(enabled=lambda: True)
-    plugin._ctx = SimpleNamespace(service=lambda name: service)
-    assert plugin._audio_enabled()
 
 
 def _run_audio_reader(hub, chunks, *, enabled=None, emit=None):

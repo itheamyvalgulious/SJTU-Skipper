@@ -11,17 +11,10 @@ from plugins.input.download import MediaDownloader
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     payload = b"0123456789" * 1024
-    fail = False
-
-    def do_HEAD(self) -> None:  # noqa: N802 - stdlib naming
-        self.send_response(200)
-        self.send_header("Content-Type", "video/mp4")
-        self.send_header("Content-Length", str(len(self.payload)))
-        self.send_header("Accept-Ranges", "bytes")
-        self.end_headers()
+    parallel: threading.Barrier | None = None
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
-        if self.fail:
+        if self.path == "/missing.mp4":
             self.send_response(500)
             self.end_headers()
             return
@@ -33,6 +26,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             start = int(start_text or 0)
             end = int(end_text) if end_text else len(self.payload) - 1
             end = min(end, len(self.payload) - 1)
+            if self.path == "/parallel" and start and self.parallel is not None:
+                self.parallel.wait(timeout=2)
             body = self.payload[start : end + 1]
             self.send_response(206)
             self.send_header("Content-Type", "video/mp4")
@@ -62,7 +57,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 @pytest.fixture()
-def http_base():
+def http_base(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -88,14 +84,19 @@ def test_downloads_to_final_path(http_base: str, tmp_path: Path) -> None:
     assert progress and progress[-1][0] == len(_Handler.payload)
 
 
-def test_reuses_complete_file_without_network(tmp_path: Path) -> None:
+def test_reuses_complete_file_without_network(tmp_path: Path, monkeypatch) -> None:
     dest = tmp_path / "lecture.mp4"
     dest.write_bytes(b"cached")
     progress: list[tuple[int, int]] = []
     downloader = MediaDownloader()
 
+    def unexpected_client(*args, **kwargs):
+        pytest.fail("Reuse must not contact the source.")
+
+    monkeypatch.setattr(downloader, "_make_client", unexpected_client)
+
     handle = downloader.start(
-        "http://127.0.0.1:1/unreachable.mp4",
+        "https://example.test/lecture.mp4",
         dest,
         on_progress=lambda received, total: progress.append((received, total)),
     )
@@ -111,40 +112,44 @@ def test_reuses_complete_file_without_network(tmp_path: Path) -> None:
 
 
 def test_failure_keeps_no_partial_file(http_base: str, tmp_path: Path) -> None:
-    _Handler.fail = True
-    try:
-        result = MediaDownloader().download(
-            f"{http_base}/missing.mp4", tmp_path / "media" / "x.mp4"
-        )
-    finally:
-        _Handler.fail = False
+    result = MediaDownloader().download(
+        f"{http_base}/missing.mp4", tmp_path / "media" / "x.mp4"
+    )
     assert result.ok is False
     assert not (tmp_path / "media" / "x.mp4").exists()
     assert not (tmp_path / "media" / "x.mp4.part").exists()
 
 
-def test_cancel_before_download(tmp_path: Path) -> None:
+def test_cancel_before_download(tmp_path: Path, monkeypatch) -> None:
     stop = threading.Event()
     stop.set()
     downloader = MediaDownloader()
+
+    def unexpected_client(*args, **kwargs):
+        pytest.fail("A cancelled download must not contact the source.")
+
+    monkeypatch.setattr(downloader, "_make_client", unexpected_client)
     result = downloader.download(
-        "http://127.0.0.1:9/never.mp4", tmp_path / "x.mp4", stop_event=stop
+        "https://example.test/lecture.mp4", tmp_path / "x.mp4", stop_event=stop
     )
-    assert result.ok is False
+    assert not result.ok
+    assert result.error == "cancelled"
+    assert not list(tmp_path.iterdir())
 
 
-def test_large_file_uses_parallel_ranges(http_base: str, tmp_path: Path) -> None:
-    payload = bytes(range(256)) * (200 * 1024)  # ~51 MB
-    _Handler.payload = payload
-    try:
-        result = MediaDownloader().download(
-            f"{http_base}/big.mp4", tmp_path / "big.mp4"
-        )
-    finally:
-        _Handler.payload = b"0123456789" * 1024
-    assert result.ok is True
-    assert result.path.read_bytes() == payload
-    assert not list(tmp_path.glob("big.mp4*chunk*"))
+def test_downloads_multiple_ranges_in_parallel(
+    http_base: str, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("plugins.input.media_cache.BLOCK_SIZE", 4096)
+    monkeypatch.setattr(_Handler, "parallel", threading.Barrier(2))
+
+    result = MediaDownloader(connections=2).download(
+        f"{http_base}/parallel", tmp_path / "lecture.mp4"
+    )
+
+    assert result.ok, result.error
+    assert result.path.read_bytes() == _Handler.payload
+    assert list(tmp_path.iterdir()) == [result.path]
 
 
 def test_cache_ranges(http_base: str, tmp_path: Path) -> None:
@@ -171,9 +176,7 @@ def test_cache_ranges(http_base: str, tmp_path: Path) -> None:
             assert response.status_code == 200
             assert int(response.headers["content-length"]) == len(_Handler.payload)
         assert handle.wait().ok
-        assert handle.wait().ok
     finally:
-        handle.close()
         handle.close()
 
 

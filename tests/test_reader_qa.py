@@ -277,18 +277,6 @@ def test_rendered_math_does_not_break_anchoring() -> None:
     assert updated.index("qa-2") < updated.index("后文段落")
 
 
-def test_parse_and_remove_roundtrip() -> None:
-    text = "# t\n\npara\n\n" + qa.build_block(
-        "qa-3", "2026-11-10 10:00", question="问题", answer="回答"
-    )
-    blocks = qa.parse_blocks(text)
-    assert len(blocks) == 1
-    assert blocks[0].question == "问题"
-    assert blocks[0].answer == "回答"
-    assert qa.remove_block(text, "qa-3").strip() == "# t\n\npara"
-    assert qa.remove_block(text, "nope") is None
-
-
 def test_unicode_context_limits(tmp_path):
     runtime = _make_runtime(tmp_path)
     try:

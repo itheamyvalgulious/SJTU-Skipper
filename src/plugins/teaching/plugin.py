@@ -3,18 +3,30 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from functools import partial
+from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
+from time import monotonic
+from weakref import WeakKeyDictionary
 from typing import TYPE_CHECKING
 from enum import StrEnum
 from typing import Any
 
-from core.agent_types import AgentEvent, AgentEventType, AgentRunResult, AgentToolName
+from core.agent_activity import apply_execution_event, execution_agent
+from core.agent_types import (
+    AgentEvent,
+    AgentEventType,
+    AgentRunResult,
+    AgentToolName,
+    ExecutionBlockStatus,
+    ExecutionRole,
+    ExecutionStatus,
+)
 from core.class_material import collect_material, render
 from core.file_access import publication_lock
 from core.navigation import current_navigation
@@ -22,6 +34,7 @@ from core.note_document import strip_blocks
 from core.plugin import Plugin, PluginContext
 from core.ui import BlockType, Side
 from core.workspace import FileWorkspace
+from plugins.conversation.plugin import MISSING_CONVERSATION
 
 from .practice import (
     PRACTICE_NAME,
@@ -52,6 +65,7 @@ PLAN_ROLE = "teaching_plan"
 REVIEW_ROLE = "teaching_review"
 ASSESS_ROLE = "teaching_assess"
 PLAN_NAME = "plan.md"
+PLAN_DRAFT_NAME = "plan.draft.md"
 SOURCE_NAME = "source.md"
 HISTORY_NAME = "history.jsonl"
 HISTORY_CHARS = 8000
@@ -72,6 +86,8 @@ class TeachingAction(StrEnum):
 class ActiveRun:
     session_id: str
     steer: bool
+    agents: dict[str, Any]
+    last_refresh: float = 0
     interrupted: bool = False
 
 
@@ -94,6 +110,7 @@ def _recent_history(messages: list[dict[str, Any]]) -> str:
 class TeachingPlugin(Plugin):
     id = KIND
     requires = ("agent", "conversation")
+    provides = ("teaching.plan_page",)
     action_namespace = KIND
 
     def setup(self, ctx: PluginContext) -> None:
@@ -102,6 +119,9 @@ class TeachingPlugin(Plugin):
         self.conversations = ctx.require("conversation")
         self._lock = Lock()
         self._active: dict[str, ActiveRun] = {}
+        self._activities: WeakKeyDictionary[Conversation, ActiveRun] = (
+            WeakKeyDictionary()
+        )
         self._stopping = False
         for role, title in (
             (KIND, "交互式教学"),
@@ -110,11 +130,13 @@ class TeachingPlugin(Plugin):
             (ASSESS_ROLE, "练习评阅"),
         ):
             ctx.llm.register_role(self.id, role, title)
+        ctx.register_service("teaching.plan_page", self._plan_page)
         self.conversations.register_provider(
-            KIND, self._reply, self._controls, interrupt=self._interrupt
+            KIND, self._reply, render=self._render, interrupt=self._interrupt
         )
         ctx.ui.register_action("teaching.start", self._start, plugin_id=self.id)
         ctx.ui.register_action("teaching.plan", self._plan, plugin_id=self.id)
+        ctx.ui.register_action("teaching.read_plan", self._read_plan, plugin_id=self.id)
         for action in TeachingAction:
             ctx.ui.register_action(
                 action, partial(self._action, action), plugin_id=self.id
@@ -139,110 +161,234 @@ class TeachingPlugin(Plugin):
                 )
         self.conversations.unregister_provider(KIND)
 
-    def _entry(self) -> list[dict]:
-        if not current_navigation().class_id:
-            return []
-        return [
-            {
-                "type": BlockType.BUTTONS,
-                "buttons": [
-                    {
-                        "label": "新建教学对话",
-                        "action": "teaching.start",
-                        "class": "btn-solid theme-primary",
-                    },
-                ],
-            }
+    def _read_plan(self, _payload: dict) -> dict:
+        sid = current_navigation().class_id
+        if not sid:
+            return {"ok": False, "message": "请先选择课次．"}
+        return {"ok": True, "open_page": self._plan_page(sid)}
+
+    def _plan_page(self, sid: str) -> str:
+        page = f"teaching:plan:{sid}"
+        conversation = self.conversations.get(sid)
+        navigation = current_navigation()
+        label = (
+            conversation.context.get("session_title")
+            if conversation is not None and conversation.kind == KIND
+            else navigation.class_meta.get("label")
+            if navigation.class_id == sid
+            else ""
+        )
+        with self._lock:
+            if not self.ctx.ui.has_page(page):
+                self.ctx.ui.add_page(
+                    page,
+                    f"教案 · {label or sid}",
+                    render=partial(self._render_plan, sid),
+                    plugin_id=self.id,
+                )
+        return page
+
+    def _render_plan(self, sid: str) -> list[dict]:
+        conversation = self.conversations.get(sid)
+        draft = plan = ""
+        if conversation is not None and conversation.kind == KIND:
+            directory = conversation.directory
+
+            def read(name: str) -> str:
+                try:
+                    return (directory / name).read_text("utf-8")
+                except FileNotFoundError:
+                    return ""
+
+            with self._lock:
+                draft = read(PLAN_DRAFT_NAME)
+                plan = read(PLAN_NAME)
+        if not draft.strip():
+            if plan:
+                return [{"type": BlockType.MARKDOWN, "text": plan}]
+            return [{"type": BlockType.TEXT, "text": "没有教案．"}]
+        blocks = [
+            {"type": BlockType.TEXT, "text": "教案草稿"},
+            {"type": BlockType.MARKDOWN, "text": draft},
         ]
+        if plan:
+            blocks.append(
+                {
+                    "type": BlockType.DISCLOSURE,
+                    "title": "审阅通过的教案",
+                    "blocks": [{"type": BlockType.MARKDOWN, "text": plan}],
+                }
+            )
+        return blocks
 
     def _start(self, _payload: dict) -> dict:
         navigation = current_navigation()
         sid = navigation.class_id
-        if not sid or sid in {".", "..", "boot"} or Path(sid).name != sid:
+        if not sid:
             return {"ok": False, "message": "请先选择课次．"}
-        class_title = navigation.class_meta.get("label") or sid
-        conversation_id = self.conversations.create(
-            KIND,
-            f"{class_title} 交互式教学",
-            {
-                "session_id": sid,
-                "session_title": class_title,
-                "course": navigation.class_meta.get("name"),
-            },
-        )
-        return {"ok": True, "open_page": f"conversation:{conversation_id}"}
+        try:
+            self._ensure_conversation(sid)
+        except ValueError:
+            return {"ok": False, "message": "课次 ID 无效．请重新选择课次．"}
+        return {"ok": True, "open_page": f"conversation:{sid}"}
 
-    def _controls(self, conversation: Conversation, messages: list[dict]) -> list[dict]:
-        plan = FileWorkspace({PLAN_NAME: conversation.directory / PLAN_NAME}).text(
-            PLAN_NAME
+    def _ensure_conversation(self, sid: str) -> None:
+        meta = current_navigation().class_meta
+        label = meta.get("label") or sid
+        self.conversations.open_teaching(
+            sid,
+            f"{label} 交互式教学",
+            {"session_title": label, "course": meta.get("name")},
         )
-        turn = TeachingTurn.from_messages(messages)
+
+    def _render(self, conversation: Conversation, _messages: list[dict]) -> list[dict]:
+        with self._lock:
+            run = self._activities.get(conversation)
+            agents = (
+                [
+                    {**agent, "blocks": list(agent["blocks"])}
+                    for agent in run.agents.values()
+                ]
+                if run
+                else [{"id": "main", "label": "交互式教学", "blocks": []}]
+            )
+        return [
+            {
+                "type": BlockType.AGENT_ACTIVITY,
+                "id": "teaching.activity",
+                "agents": agents,
+                "send_action": "conversation.send",
+                "send_values": {"conversation_id": conversation.id},
+                "send_to_agent": False,
+            },
+        ]
+
+    def _entry(self) -> list[dict]:
+        sid = current_navigation().class_id
+        if not sid:
+            return []
+        conversation = self.conversations.get(sid)
+        if conversation is not None and conversation.kind != KIND:
+            return []
+        plan = (
+            conversation is not None and (conversation.directory / PLAN_NAME).is_file()
+        )
+        turn = TeachingTurn.from_messages(
+            conversation.messages() if conversation else []
+        )
         progress = turn.progress
-        steps = self._steps(conversation) if progress is not None else []
+        steps = (
+            self._steps(conversation) if conversation and progress is not None else []
+        )
         active = (
             progress is not None and not progress.paused and progress.step < len(steps)
         )
-        busy = self.conversations.is_busy(conversation.id)
+        busy = self.conversations.is_busy(sid)
 
-        def button(label, action):
+        values = escape(
+            json.dumps({"conversation_id": sid, "turn": turn.index}), quote=True
+        )
+
+        def button(label, action, style="btn-solid theme-secondary", *, write=True):
+            disabled = " disabled" if write and busy else ""
+            return (
+                f'<button type="button" class="{style}" data-action="{action}" '
+                f'data-value="{values}"{disabled}>{label}</button>'
+            )
+
+        def panel(title, buttons, status=""):
+            badge = (
+                f'<span class="badge theme-secondary" role="status">{escape(status)}</span>'
+                if status
+                else ""
+            )
             return {
-                "label": label,
-                "action": action,
-                "value": {"conversation_id": conversation.id, "turn": turn.index},
-                "class": "btn-outline theme-primary btn-sm",
-                "disabled": busy,
+                "type": BlockType.HTML,
+                "html": f"""<section class="sidebar-section" aria-label="{title}">
+              <div class="d-flex align-items-center justify-content-between gap-2">
+                <h3 class="ui-title mb-0">{title}</h3>
+                {badge}
+              </div>
+              <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+                {"".join(buttons)}
+              </div>
+            </section>""",
             }
 
-        buttons = [button("重写教案" if plan else "生成教案", "teaching.plan")]
+        dialogue = [
+            button(
+                "打开教学对话",
+                "teaching.start",
+                "btn-outline theme-primary",
+                write=False,
+            )
+        ]
         if active:
-            buttons += [
-                button("跳过此题", TeachingAction.SKIP),
-                button("暂停练习", TeachingAction.PAUSE),
-            ]
+            dialogue.extend(
+                [
+                    button("跳过此题", TeachingAction.SKIP),
+                    button("暂停练习", TeachingAction.PAUSE),
+                ]
+            )
         else:
             label = "开始分步练习"
             if progress is not None:
                 label = "继续练习" if progress.step < len(steps) else "重做练习"
-            buttons.append(button(label, TeachingAction.PRACTICE))
+            dialogue.append(
+                button(label, TeachingAction.PRACTICE, "btn-solid theme-primary")
+            )
         if turn.question:
-            buttons.extend(
+            dialogue.extend(
                 [
                     button("给提示", TeachingAction.HINT),
                     button("直接讲解", TeachingAction.EXPLAIN),
                 ]
             )
         if turn.index >= 0 and not turn.prerequisite:
-            buttons.append(button("检查前置知识", TeachingAction.PREREQUISITE))
-        blocks = [
-            {"type": BlockType.BUTTONS, "id": "teaching.controls", "buttons": buttons}
-        ]
+            dialogue.append(button("检查前置知识", TeachingAction.PREREQUISITE))
+        status = ""
         if progress is not None:
             if progress.step >= len(steps):
-                label = "分步练习已完成"
+                status = "分步练习已完成"
             elif progress.paused:
-                label = "分步练习已暂停"
+                status = "分步练习已暂停"
             else:
-                label = f"第 {progress.step + 1}/{len(steps)} 步 · {steps[progress.step].topic}"
-            blocks.insert(
-                0, {"type": BlockType.TEXT, "id": "teaching.progress", "text": label}
-            )
-        if plan:
-            blocks.append(
-                {
-                    "type": BlockType.DISCLOSURE,
-                    "id": "teaching.plan",
-                    "title": "教案",
-                    "blocks": [{"type": BlockType.MARKDOWN, "text": plan}],
-                }
-            )
-        return blocks
+                status = f"第 {progress.step + 1}/{len(steps)} 步 · {steps[progress.step].topic}"
+        return [
+            panel("教学对话", dialogue, status),
+            panel(
+                "教案",
+                [
+                    button(
+                        "查看教案",
+                        "teaching.read_plan",
+                        "btn-outline theme-primary",
+                        write=False,
+                    ),
+                    button(
+                        "重写教案" if plan else "生成教案",
+                        "teaching.plan",
+                        "btn-solid theme-primary",
+                    ),
+                ],
+            ),
+        ]
 
     def _plan(self, payload: dict) -> dict:
-        conversation_id = str(payload.get("conversation_id") or "")
-        conversation = self.conversations.get(conversation_id)
-        if conversation is None or conversation.kind != KIND:
-            return {"ok": False, "message": "教学对话已不存在．"}
-        return self.conversations.submit(conversation_id, self._generate_plan)
+        return self._submit(payload, self._generate_plan)
+
+    def _submit(self, payload: dict, work: Callable[[Conversation], None]) -> dict:
+        navigation = current_navigation()
+        sid = str(payload.get("conversation_id") or navigation.class_id)
+        conversation = self.conversations.get(sid)
+        if conversation is None and sid and sid == navigation.class_id:
+            self._ensure_conversation(sid)
+        elif conversation is None or conversation.kind != KIND:
+            return {"ok": False, "message": MISSING_CONVERSATION}
+        result = self.conversations.submit(sid, work)
+        if result["ok"]:
+            result["open_page"] = f"conversation:{sid}"
+        return result
 
     def _source(self, conversation: Conversation, directory: Path) -> FileWorkspace:
         sid = conversation.context["session_id"]
@@ -303,17 +449,49 @@ class TeachingPlugin(Plugin):
             if target
             else None,
         )
-        active = ActiveRun(session.id, steer)
+        if role == PLAN_ROLE:
+            operation = "生成分步练习" if target == PRACTICE_NAME else "生成教案"
+        else:
+            operation = "练习评阅" if role == ASSESS_ROLE else "教学回答"
+        writer = execution_agent(
+            "main", ExecutionRole.WRITER, "交互式教学", session.model
+        )
+        writer["operation"] = operation
+        active = ActiveRun(session.id, steer, {"main": writer})
         try:
             with self._lock:
                 if self._stopping:
                     raise RuntimeError("交互式教学已停止．")
                 self._active[conversation.id] = active
+                self._activities[conversation] = active
+            self.ctx.ui.refresh("teaching.activity")
             yield active
+        except Exception:
+            self._finish_activity(active, ExecutionStatus.FAILED)
+            raise
+        else:
+            self._finish_activity(active, writer["status"])
         finally:
             with self._lock:
                 self._active.pop(conversation.id, None)
             self.agent.close(session.id)
+
+    def _finish_activity(self, active: ActiveRun, status: ExecutionStatus) -> None:
+        with self._lock:
+            if active.interrupted:
+                status = ExecutionStatus.CANCELLED
+            active.agents["main"]["status"] = status
+            for agent in active.agents.values():
+                if agent["status"] == ExecutionStatus.RUNNING:
+                    agent["status"] = status
+                agent["blocks"] = [
+                    {**block, "status": ExecutionBlockStatus(agent["status"])}
+                    if block["status"]
+                    in (ExecutionBlockStatus.RUNNING, ExecutionBlockStatus.STREAMING)
+                    else block
+                    for block in agent["blocks"]
+                ]
+        self.ctx.ui.refresh("teaching.activity")
 
     def _run(
         self, conversation: Conversation, active: ActiveRun, instruction: str
@@ -321,8 +499,32 @@ class TeachingPlugin(Plugin):
         def on_event(event: AgentEvent) -> None:
             if event.type == AgentEventType.RUN_READY:
                 self.conversations.interrupt_pending(conversation.id)
+            if event.type not in (
+                AgentEventType.EXECUTION,
+                AgentEventType.FILE,
+                AgentEventType.REVIEWER,
+            ):
+                return
+            with self._lock:
+                apply_execution_event(
+                    active.agents, event.type, event.data, reviewer_label="教学文稿审阅"
+                )
+                now = monotonic()
+                refresh = (
+                    now - active.last_refresh >= 0.25
+                    or event.type != AgentEventType.EXECUTION
+                )
+                if refresh:
+                    active.last_refresh = now
+            if refresh:
+                self.ctx.ui.refresh("teaching.activity")
 
-        return self.agent.run(active.session_id, instruction, on_event=on_event)
+        result = self.agent.run(active.session_id, instruction, on_event=on_event)
+        with self._lock:
+            active.agents["main"]["status"] = (
+                ExecutionStatus.FAILED if result.error else ExecutionStatus.COMPLETED
+            )
+        return result
 
     def _interrupt(self, conversation: Conversation, text: str) -> bool:
         with self._lock:
@@ -352,10 +554,14 @@ class TeachingPlugin(Plugin):
                 plan = conversation.directory / PLAN_NAME
                 if plan.is_file():
                     workspace.register(PLAN_NAME, plan, readonly=True)
-            candidate = directory / target
+            candidate = (
+                conversation.directory / PLAN_DRAFT_NAME
+                if target == PLAN_NAME
+                else directory / target
+            )
             candidate.touch()
             workspace.register(target, candidate)
-            published = FileWorkspace({target: conversation.directory / target})
+            published = conversation.directory / target
             with self._session(
                 conversation, workspace, role=PLAN_ROLE, target=target, review=review
             ) as active:
@@ -370,8 +576,11 @@ class TeachingPlugin(Plugin):
                     content = candidate.read_text("utf-8")
                     if not content.strip():
                         raise RuntimeError(f"{kind}为空．请重新生成．")
-                    steps = parse_steps(content) if target == PRACTICE_NAME else None
-                    published.write(target, content)
+                    if target == PLAN_NAME:
+                        candidate.replace(published)
+                        return None
+                    steps = parse_steps(content)
+                    FileWorkspace({target: published}).write(target, content)
                     return steps
 
     def _reply(self, conversation: Conversation, text: str) -> None:
@@ -449,13 +658,7 @@ class TeachingPlugin(Plugin):
             self._say(conversation, body, question=question)
 
     def _action(self, action: TeachingAction, payload: dict) -> dict:
-        conversation_id = str(payload.get("conversation_id") or "")
-        conversation = self.conversations.get(conversation_id)
-        if conversation is None or conversation.kind != KIND:
-            return {"ok": False, "message": "教学对话已不存在．"}
-        return self.conversations.submit(
-            conversation_id, partial(self._teach, action, payload.get("turn"))
-        )
+        return self._submit(payload, partial(self._teach, action, payload.get("turn")))
 
     def _teach(
         self, action: TeachingAction, expected: object, conversation: Conversation

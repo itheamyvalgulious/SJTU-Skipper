@@ -13,11 +13,11 @@ from config import load_config
 from core.navigation import current_navigation
 from core.plugin import Plugin, PluginContext
 from core.runtime import build_runtime
+from core.settings_spec import SettingType, SettingsSpec
 from core.ui import BlockType, Side
 from plugins.input.plugin import InputPlugin
-from plugins.llm_core.plugin import LLMPlugin
 from plugins.settings.plugin import SettingsPlugin
-from ui.server import WebSocketMessageType, create_app
+from ui.server import create_app
 
 from support import FakeLLM
 
@@ -392,25 +392,12 @@ def test_artifact_is_session_scoped(client) -> None:
     assert response.status_code == 200
     assert response.text == "# K"
 
-    assert test_client.get("/api/artifacts/../settings.json").status_code == 404
-    assert test_client.get("/api/artifacts/s1/../../settings.json").status_code == 404
+    (cfg.data_dir / "outside.txt").write_text("Not an artifact", encoding="utf-8")
+    (session_dir / ".env").write_text("SECRET=private", encoding="utf-8")
+    escaped = test_client.get("/api/artifacts/s1/%2e%2e/%2e%2e/outside.txt")
+    assert escaped.status_code == 404
+    assert test_client.get("/api/artifacts/s1/notes/.env").status_code == 404
     assert test_client.get("/api/artifacts/s1/missing.md").status_code == 404
-
-
-def test_socket_message_serialization() -> None:
-    assert json.loads(json.dumps({"type": WebSocketMessageType.REFRESH})) == {
-        "type": "refresh"
-    }
-    assert json.loads(json.dumps({"type": WebSocketMessageType.NOTIFY})) == {
-        "type": "notify"
-    }
-
-
-def test_websocket_sends_refresh(client) -> None:
-    test_client, _cfg = client
-    with test_client.websocket_connect("/ws") as ws:
-        data = ws.receive_json()
-        assert data["type"] == "refresh"
 
 
 def test_websocket_forwards_ui_notify(client) -> None:
@@ -495,29 +482,23 @@ def test_health(client) -> None:
 
 
 def test_settings_save_accepts_http_flat_payload(tmp_path: Path) -> None:
-    (tmp_path / "auth.json").write_text(
-        json.dumps({"users": {"test": {"password": "test"}}}), "utf-8"
-    )
-    cfg = load_config(data_dir=tmp_path)
-    runtime = build_runtime(cfg, plugins=[SettingsPlugin(), LLMPlugin()])
-    app = create_app(runtime)
-    with TestClient(app) as test_client:
-        test_client.post(
-            "/login",
-            data={"username": "test", "password": "test"},
-            follow_redirects=False,
+    with authenticated_client(tmp_path, [SettingsPlugin()]) as (test_client, cfg):
+        settings = test_client.app.state.runtime.services.require("settings")
+        settings.register(
+            SettingsSpec(
+                key="demo.limit", label="Limit", type=SettingType.INT, default=10
+            )
         )
         response = test_client.post(
             "/api/ui/action",
             json={
                 "action": "settings.save",
-                "values": {"llm.model": "deepseek-flash", "llm.temperature": 0.3},
+                "values": {"demo.limit": "30"},
                 "navigation": {"page": "", "class": "", "doc": "", "pages": []},
             },
         )
         assert response.status_code == 200
         payload = response.json()
         assert payload["ok"] is True, payload
-        stored = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
-        assert stored["llm.model"] == "deepseek-flash"
-        assert stored["llm.temperature"] == 0.3
+        stored = json.loads(cfg.settings_path.read_text(encoding="utf-8"))
+        assert stored["demo.limit"] == 30

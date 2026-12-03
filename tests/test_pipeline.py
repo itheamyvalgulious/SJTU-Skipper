@@ -1,43 +1,33 @@
 from __future__ import annotations
 
 import threading
-import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
 
 from core.streams import MediaBufferLimiter
 
 
-class TestMediaBufferLimiter:
-    def test_disabled_limiter_returns_immediately(self) -> None:
-        limiter = MediaBufferLimiter("audio", limit=0.0)
-        assert limiter.wait(10_000.0) is True
+@pytest.mark.parametrize("cancel", [False, True])
+def test_blocked_reader_resumes_on_release_or_close(monkeypatch, cancel: bool) -> None:
+    limiter = MediaBufferLimiter("audio", limit=5.0)
+    assert limiter.wait(5.0)
+    waiting = threading.Event()
+    wait = limiter._lock.wait
 
-    def test_blocks_until_released(self) -> None:
-        limiter = MediaBufferLimiter("audio", limit=5.0)
-        limiter.configure(5.0)
-        assert limiter.wait(5.0) is True
-        result: list[bool] = []
-        worker = threading.Thread(target=lambda: result.append(limiter.wait(10.0)))
-        worker.start()
-        time.sleep(0.2)
-        assert result == []
-        limiter.release(10.0)
-        worker.join(timeout=2.0)
-        assert result == [True]
+    def observe_wait(timeout: float):
+        waiting.set()
+        return wait(timeout)
 
-    def test_close_unblocks_waiter(self) -> None:
-        limiter = MediaBufferLimiter("video", limit=1.0)
-        limiter.configure(1.0)
-        result: list[bool] = []
-        worker = threading.Thread(target=lambda: result.append(limiter.wait(60.0)))
-        worker.start()
-        time.sleep(0.2)
-        limiter.close()
-        worker.join(timeout=2.0)
-        assert result == [False]
-
-    def test_configure_resets_released(self) -> None:
-        limiter = MediaBufferLimiter("audio", limit=5.0)
-        limiter.configure(5.0)
-        limiter.release(100.0)
-        limiter.configure(5.0)
-        assert limiter.released == 0.0
+    monkeypatch.setattr(limiter._lock, "wait", observe_wait)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(limiter.wait, 10.0)
+        try:
+            assert waiting.wait(2)
+            if cancel:
+                limiter.close()
+            else:
+                limiter.release(5.0)
+            assert result.result(timeout=2) is not cancel
+        finally:
+            limiter.close()

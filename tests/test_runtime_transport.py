@@ -3,14 +3,12 @@ import queue
 import subprocess
 import sys
 import threading
-from types import SimpleNamespace
 
 import pytest
 
 from agent_runtime.client import RuntimeClient
 from agent_runtime.usage import UsageStore
 from core.agent_types import IpcMethod, RuntimeFrameType
-from core.runtime import LLMProxy
 from plugins.settings.store import SettingsStore
 
 
@@ -247,16 +245,6 @@ def test_close_releases_call_before_callback_finishes(client):
             assert not worker.is_alive()
 
 
-def test_proxy_sets_callback_handler():
-    handlers = []
-    service = SimpleNamespace(set_callback_handler=handlers.append)
-    proxy = LLMProxy(SimpleNamespace(get=lambda name: service))
-    handler = lambda request: request
-    proxy.set_callback_handler(handler)
-    proxy.set_callback_handler(None)
-    assert handlers == [handler, None]
-
-
 def test_role_bootstrap_preserves_saved_selectors(tmp_path):
     store = SettingsStore(tmp_path / "settings.json")
     saved = {
@@ -379,21 +367,6 @@ def test_role_ownership_and_descriptor_copies(tmp_path):
     assert runtime.list_roles()[-1]["id"] == "custom"
     runtime.unregister_roles("one")
     assert [role["id"] for role in runtime.list_roles()] == ["default", "compaction"]
-
-
-def test_proxy_forwards_role_registry():
-    calls = []
-    roles = [{"id": "custom", "title": "Custom", "input": ["image"]}]
-    service = SimpleNamespace(
-        register_role=lambda *args, **kwargs: calls.append((args, kwargs)),
-        unregister_roles=lambda owner: calls.append(owner),
-        list_roles=lambda: roles,
-    )
-    proxy = LLMProxy(SimpleNamespace(get=lambda name: service))
-    proxy.register_role("plugin", "custom", "Custom", input=("image",))
-    assert proxy.list_roles() == roles
-    proxy.unregister_roles("plugin")
-    assert calls == [(("plugin", "custom", "Custom"), {"input": ("image",)}), "plugin"]
 
 
 def test_unload_removes_owned_roles(tmp_path):

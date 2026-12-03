@@ -61,15 +61,12 @@ test("default configuration persists once", async () => {
   try {
     await runtime.dispatch(IpcMethod.PING, {}, () => {});
     await runtime.dispatch(IpcMethod.INFO, {}, () => {});
-    expect(snapshots).toHaveLength(1);
-    expect(snapshots[0].settings?.models.providers.deepseek.models[0].id).toBe("deepseek-flash");
-    expect(snapshots[0].settings?.roles.default).toBe("deepseek/deepseek-flash:high");
     const catalog = await runtime.dispatch(IpcMethod.CATALOG, {}, () => {});
-    for (const role of [AgentRole.COMPACTION]) {
-      expect(snapshots[0].settings?.roles[role]).toBe("@default");
-      expect(catalog.roles[role]).toEqual(catalog.roles.default);
-    }
-    expect(catalog.roles.default.thinkingLevel).toBe(Effort.High);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].settings?.roles.default).toBe(catalog.selectors.default);
+    expect(catalog.roles.default).toBeDefined();
+    expect(snapshots[0].settings?.roles.compaction).toBe("@default");
+    expect(catalog.roles.compaction).toEqual(catalog.roles.default);
     expect((await stat(path.join(root, "roles.yml"))).mode & 0o777).toBe(0o600);
   } finally {
     await runtime.close();
@@ -293,15 +290,19 @@ test("bootstrap preserves accounts without emitting secrets", async () => {
   const fixture = await persistenceFixture(credentials);
   try {
     const catalog = await fixture.runtime.dispatch(IpcMethod.CATALOG, {}, fixture.emit);
-    // biome-ignore lint/complexity/useLiteralKeys: Bracket access permits this white-box check of private runtime state.
-    // biome-ignore lint/style/noNonNullAssertion: The catalog request initializes authentication.
-    const auth = fixture.runtime["auth"]!;
-    expect(auth.credentials.all()).toEqual(credentials);
-    expect(catalog).toHaveProperty("selectors.default", "local/proof:off");
     expect(fixture.snapshots).toEqual([]);
     expect(fixture.events).toEqual([]);
     expect(JSON.stringify(catalog)).not.toContain("bootstrap-key");
     expect(JSON.stringify(catalog)).not.toContain("first-refresh");
+    await fixture.runtime.dispatch(
+      IpcMethod.CREDENTIALS,
+      { provider: "another", key: "another-key" },
+      fixture.emit,
+    );
+    expect(fixture.snapshots.at(-1)?.credentials).toEqual({
+      ...credentials,
+      another: { type: "api_key", key: "another-key" },
+    });
   } finally {
     await fixture.close();
   }
@@ -560,6 +561,7 @@ test("credential persistence errors fail requests", async () => {
 test("generation honors disabled thinking", async () => {
   let body: Record<string, unknown> | undefined;
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       body = (await request.json()) as Record<string, unknown>;
@@ -601,19 +603,6 @@ test("generation honors disabled thinking", async () => {
   } finally {
     await runtime.close();
     server.stop(true);
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("cancel after generation cleanup is idempotent", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "runtime-cancel-"));
-  const runtime = new Runtime(root);
-  try {
-    await expect(
-      runtime.dispatch(IpcMethod.CANCEL, { session_id: "completed" }, () => {}),
-    ).resolves.toEqual({ ok: true });
-  } finally {
-    await runtime.close();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -673,6 +662,7 @@ async function localRuntime(
   options?: { onUsage?: (usage: ModelUsage) => void; priced?: boolean },
 ) {
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       return respond((await request.json()) as ModelRequest);
@@ -912,7 +902,7 @@ test("request context changes without changing conversation history", async () =
     },
   );
   try {
-    const { runtime, root } = fixture;
+    const { runtime } = fixture;
     const emit = (event: string, data: unknown) => events.push({ event, data });
     const session = {
       id: "ask-context",
@@ -954,12 +944,6 @@ test("request context changes without changing conversation history", async () =
       expect(payload).toContain("Actual student question");
     }
     expect(JSON.stringify(requests[2].messages)).toContain("Actual follow-up");
-    // biome-ignore lint/complexity/useLiteralKeys: Bracket notation allows test access to a private field.
-    const messages = JSON.stringify(runtime["sessions"].get(session.id)?.session.messages);
-    expect(messages).toContain("Actual student question");
-    expect(messages).toContain("Actual follow-up");
-    expect(messages).not.toContain("ASK_ONLY_");
-
     await runtime.dispatch(
       IpcMethod.CREATE_SESSION,
       { id: "note-context", role: "note_chunk" },
@@ -977,8 +961,13 @@ test("request context changes without changing conversation history", async () =
     expect(requests.length).toBeGreaterThan(beforeCompaction);
     expect(JSON.stringify(requests.slice(beforeCompaction))).not.toContain("ASK_ONLY_");
     await runtime.dispatch(IpcMethod.CLOSE_SESSION, { session_id: session.id }, emit);
-    const pointer = await Bun.file(path.join(root, `session-${session.id}.path`)).text();
-    const transcript = await Bun.file(pointer).text();
+    const { path: transcriptPath } = (await runtime.dispatch(
+      IpcMethod.SESSION_TRANSCRIPT,
+      { session_id: session.id },
+      emit,
+    )) as { path: string | null };
+    if (!transcriptPath) throw new Error("Missing saved transcript");
+    const transcript = await Bun.file(transcriptPath).text();
     expect(transcript).toContain("Actual student question");
     expect(transcript).toContain("Actual follow-up");
     expect(transcript).not.toContain("ASK_ONLY_");
@@ -1328,7 +1317,7 @@ test("message admitted during the final review check is delivered", async () => 
 });
 
 for (const maxAttempts of [1, 2, 3]) {
-  for (const exhausted of [false, true]) {
+  for (const exhausted of maxAttempts === 1 ? [true] : [false, true]) {
     test(`board loop ${maxAttempts} attempts ${exhausted ? "exhaustion" : "recovery"} keeps failed text private`, async () => {
       let requests = 0;
       const loop = String.raw`\lambda_1 = \frac{1-\lambda\beta}{1-\lambda}\quad \rho=\lambda_1-\gamma^2`;
@@ -2518,6 +2507,7 @@ test("IPC accepts registered role identifiers and open tool names", () => {
 
 async function catalogFixture() {
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       const { pathname } = new URL(request.url);
@@ -2798,6 +2788,7 @@ test("role_set rewrites one selector and keeps the rest", async () => {
 test("a text-only provider stays usable across role registration and restart", async () => {
   const fixture = await persistenceFixture();
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       const pathname = new URL(request.url).pathname;

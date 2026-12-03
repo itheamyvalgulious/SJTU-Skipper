@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import threading
-import time
 
 from core.events import CLOCK_TICK, EVENT_ERROR, Clock, EventBus
 
@@ -76,28 +75,38 @@ def test_handler_exception_emits_error_event() -> None:
         bus.stop()
 
 
-def test_define_returns_stable_type() -> None:
+def test_named_and_typed_events_reach_each_others_subscribers() -> None:
     bus = EventBus()
-    a = bus.define("custom.event", "desc")
-    b = bus.define("custom.event")
-    assert a is b
-    assert str(a) == "custom.event"
+    event_type = bus.define("custom.event")
+    received = []
+    bus.on(event_type, lambda event: received.append(("typed", event.get("value"))))
+    bus.on("custom.event", lambda event: received.append(("named", event.get("value"))))
+    bus.emit("custom.event", value=1)
+    bus.emit(event_type, value=2)
+    assert bus.flush(2.0)
+    assert received == [("typed", 1), ("named", 1), ("typed", 2), ("named", 2)]
 
 
 def test_clock_tick() -> None:
     bus = EventBus()
     ticks: list[int] = []
-    bus.on(CLOCK_TICK, lambda e: ticks.append(e.get("tick")))
+    received = threading.Event()
+
+    def on_tick(event):
+        ticks.append(event.get("tick"))
+        if len(ticks) >= 2:
+            received.set()
+
+    bus.on(CLOCK_TICK, on_tick)
     bus.start()
     clock = Clock(bus, interval=0.05)
     clock.start()
     try:
-        time.sleep(0.18)
-        clock.stop()
-        assert bus.flush(2.0)
-        assert ticks
-        assert ticks[-1] >= 2
+        assert received.wait(2.0)
+        assert ticks[:2] == [1, 2]
     finally:
+        clock.stop()
+        clock.join(2.0)
         bus.stop()
 
 

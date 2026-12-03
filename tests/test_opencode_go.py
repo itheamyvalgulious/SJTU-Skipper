@@ -102,6 +102,7 @@ def test_poll_pending_then_token(monkeypatch) -> None:
             },
         )
 
+    monkeypatch.setattr(opencode_go.time, "time", lambda: 1000.0)
     monkeypatch.setattr(opencode_go.httpx2, "post", fake_post)
     assert poll_device_token(flow) is None
     tokens = poll_device_token(flow)
@@ -109,7 +110,7 @@ def test_poll_pending_then_token(monkeypatch) -> None:
     assert tokens.access_token == "st_new"
     assert tokens.refresh_token == "rt_new"
     assert tokens.org_id == "org_test"
-    assert tokens.expires_at_ms > 0
+    assert tokens.expires_at_ms == 4_600_000
 
 
 def test_refresh_token(monkeypatch) -> None:

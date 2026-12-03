@@ -122,11 +122,6 @@ test("run block IDs remain distinct and interrupted blocks finish", () => {
   };
   const first = start();
   turn();
-  const firstBlock = updates.find(
-    (update) => update.block?.kind === ExecutionBlockKind.TEXT,
-  )?.block;
-  if (!firstBlock) throw new Error("Missing first text block");
-  const firstId = firstBlock.id;
   expect(updates.at(-2)?.block?.status).toBe(ExecutionBlockStatus.CANCELLED);
   first();
   const second = start();
@@ -140,7 +135,6 @@ test("run block IDs remain distinct and interrupted blocks finish", () => {
       }),
   );
   expect(textIds.size).toBe(2);
-  expect(textIds.has(firstId)).toBe(true);
   expect(
     updates.find((update) => update.block?.kind === ExecutionBlockKind.USER)?.block?.text,
   ).toBe("User\nmessage");

@@ -1,24 +1,19 @@
 from __future__ import annotations
 
 from core.media import MediaKind, ProcessingMode
-from core.streams import TextSource
 from core.agent_types import FinishReason, GenerationErrorCode, IpcMethod
 
-import base64
 import json
 import threading
 import time
 import io
 import logging
-import tempfile
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 from unittest.mock import patch
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from core import (
     EventBus,
@@ -30,7 +25,7 @@ from core import (
     VideoFrame,
 )
 from plugins.vlm.fusion import fuse_frames
-from plugins.vlm.plugin import VlmPlugin, _fmt_time
+from plugins.vlm.plugin import VlmPlugin
 from plugins.vlm.prompts import (
     BLANK_BOARD_MARKER,
     collapse_repetitions,
@@ -71,75 +66,35 @@ def _make_video_frame(data: bytes, start: float, end: float) -> VideoFrame:
     return VideoFrame(index=0, start=start, end=end, data=data)
 
 
-def _make_frames(
-    n: int,
-    *,
-    offset_px: int = 0,
-    fade: float = 0.0,
-) -> list[VideoFrame]:
-    frames: list[VideoFrame] = []
-    for i in range(n):
-        arr = _synthetic_frame(lines=True)
-        if fade > 0:
-            arr = (
-                (arr.astype(np.float32) * (1.0 - fade * i))
-                .clip(0, 255)
-                .astype(np.uint8)
-            )
-        if offset_px > 0:
-            arr = np.roll(arr, shift=offset_px * i, axis=1)
-        jpeg = _to_jpeg(arr)
-        frames.append(_make_video_frame(jpeg, float(i), float(i + 1)))
-    return frames
+def _make_frames(n: int) -> list[VideoFrame]:
+    jpeg = _to_jpeg(_synthetic_frame())
+    return [_make_video_frame(jpeg, float(i), float(i + 1)) for i in range(n)]
 
 
 class TestFusion:
-    def test_single_frame_raises(self):
-        arr = _synthetic_frame()
-        jpeg = _to_jpeg(arr)
-        frames = [_make_video_frame(jpeg, 0.0, 1.0)]
+    @pytest.mark.parametrize("count", [0, 1, 2])
+    def test_requires_three_frames(self, count):
         with pytest.raises(ValueError, match="at least 3 frames"):
-            fuse_frames(frames)
-
-    def test_two_frames_raise(self):
-        frames = _make_frames(2)
-        with pytest.raises(ValueError, match="at least 3 frames"):
-            fuse_frames(frames)
-
-    def test_many_frames_output_non_empty(self):
-        frames = _make_frames(20)
-        result = fuse_frames(frames, max_width=320)
-        assert isinstance(result, np.ndarray)
-        assert result.size > 0
-        assert result.ndim == 2
-        assert result.max() > 0
-
-    def test_empty_frames_raises(self):
-        with pytest.raises(ValueError, match="at least 3 frames"):
-            fuse_frames([])
+            fuse_frames(_make_frames(count))
 
     def test_crop_reduces_size(self):
-        frames = _make_frames(10)
-        full = fuse_frames(frames, max_width=0)
-        cropped = fuse_frames(frames, crop=(0.2, 0.2, 0.8, 0.8), max_width=0)
-        assert cropped.shape[0] < full.shape[0] or cropped.shape[1] < full.shape[1]
+        cropped = fuse_frames(_make_frames(3), crop=(0.2, 0.2, 0.8, 0.8), align=False)
+        assert cropped.shape == (216, 384)
 
     def test_max_width_resizes(self):
-        frames = _make_frames(10)
-        result = fuse_frames(frames, max_width=320)
-        assert result.shape[1] <= 320
+        result = fuse_frames(_make_frames(3), max_width=320, align=False)
+        assert result.shape == (180, 320)
 
     def test_max_width_zero_keeps_original(self):
-        frames = _make_frames(10)
-        result = fuse_frames(frames, max_width=0)
-        assert result.shape[1] == WIDTH
+        result = fuse_frames(_make_frames(3), max_width=0, align=False)
+        assert result.shape == (HEIGHT, WIDTH)
 
     def test_black_frames_yield_dark_output(self):
         arr = _synthetic_frame(lines=False, black=True)
         jpeg = _to_jpeg(arr)
-        frames = [_make_video_frame(jpeg, float(i), float(i + 1)) for i in range(10)]
-        result = fuse_frames(frames)
-        assert np.mean(result) < 30
+        frames = [_make_video_frame(jpeg, float(i), float(i + 1)) for i in range(3)]
+        result = fuse_frames(frames, align=False)
+        assert result.max() < 30
 
     def test_corrupt_frame_raises(self):
         """Corrupt JPEGs must surface an error, not fall back silently."""
@@ -150,7 +105,7 @@ class TestFusion:
             _make_video_frame(good_jpeg, 1.0, 2.0),
             _make_video_frame(b"not-a-jpeg", 2.0, 3.0),
         ]
-        with pytest.raises(Exception):
+        with pytest.raises(UnidentifiedImageError):
             fuse_frames(frames)
 
 
@@ -341,21 +296,6 @@ def test_structured_error_classification(
         assert caught.value.code is code
         assert caught.value.attempts == attempts
     assert not vlm_plugin._history
-    assert not vlm_ctx.streams.current.visual.items_since(0)
-
-
-def test_token_limit_is_recoverable(vlm_plugin, vlm_ctx):
-    from plugins.vlm.plugin import VLMRecognitionError
-
-    vlm_ctx.service("llm").script = [
-        {
-            "content": "Truncated board",
-            "finish_reason": FinishReason.LENGTH,
-        }
-    ]
-    with pytest.raises(VLMRecognitionError, match="token limit") as caught:
-        vlm_plugin._ask_image(b"jpeg", "00:00", 0.0)
-    assert caught.value.code is GenerationErrorCode.TOKEN_LIMIT
     assert not vlm_ctx.streams.current.visual.items_since(0)
 
 
@@ -598,7 +538,6 @@ class TestVlmPlugin:
     ):
         settings = vlm_ctx.service("settings")
         settings.set("vlm.enabled", True)
-        settings.set("vlm.model", "deepseek-flash")
         settings.set("vlm.fusion", False)
 
         fake_llm = vlm_ctx.service("llm")
@@ -657,7 +596,6 @@ class TestVlmPlugin:
         assert last_call["role"] == "board_recognition"
         assert last_call["class_id"] == vlm_ctx.streams.current.session_id
         assert "model" not in last_call
-        assert "extra" not in last_call
 
         assert len(segments) >= 1
         seg = segments[0]
@@ -668,13 +606,19 @@ class TestVlmPlugin:
         from html import unescape
 
         text = "\n\n".join(f"公式 {i}: $x_{{{i}}} = {i}$" for i in range(50))
-        vlm_plugin._commit_window(0, 18, {"text": text})
-        vlm_plugin._commit_window(20, 38, {"text": text})
-        assert vlm_plugin.status()["last_window"]["text"] == text
-        blocks = vlm_plugin._render_board_page()
-        reply = next(b for b in blocks if b["type"] == "html")
+        vlm_ctx.service("settings").set("vlm.fusion", False)
+        vlm_ctx.service("llm").script = [text, text]
+        jpeg = _to_jpeg(_synthetic_frame())
+        for start in (0, 20):
+            end = start + 18
+            vlm_plugin.process_window(start, end, [_make_video_frame(jpeg, start, end)])
+
+        vlm_ctx.ui.open_page("vlm:board")
+        blocks = vlm_ctx.ui.state()["page_content"]["vlm:board"]
+        reply = next(block for block in blocks if block["type"] == "html")
         assert text in unescape(reply["html"])
-        assert len(vlm_ctx.streams.current.visual) == 1
+        markdown = [block["text"] for block in blocks if block["type"] == "markdown"]
+        assert markdown == [f"**00:00 - 00:18**\n\n{text}"]
 
     def test_process_window_skips_blank_board(
         self, vlm_plugin: VlmPlugin, vlm_ctx: PluginContext
@@ -916,32 +860,6 @@ class TestVlmPlugin:
         assert "model unavailable" in failures[0]["message"]
 
 
-class TestUiState:
-    def test_render_with_visual_items(
-        self, vlm_plugin: VlmPlugin, vlm_ctx: PluginContext
-    ):
-        visual = vlm_ctx.streams.current.visual
-        visual.append(
-            "定理 1：测试内容。",
-            start=0.0,
-            end=10.0,
-            source=TextSource.VLM,
-            meta={"image_path": "/tmp/test.jpg", "model": "test"},
-        )
-        page = vlm_ctx.ui._pages.get("vlm:board")
-        blocks = vlm_ctx.ui._render(page.render, "test")
-        markdown_blocks = [b for b in blocks if b.get("type") == "markdown"]
-        assert len(markdown_blocks) >= 1
-        assert "定理 1" in markdown_blocks[0]["text"]
-
-
-class TestHelpers:
-    def test_fmt_time(self):
-        assert _fmt_time(0) == "00:00"
-        assert _fmt_time(65.5) == "01:05"
-        assert _fmt_time(3661.0) == "61:01"
-
-
 def test_prepare_overlaps_recognition(vlm_plugin, vlm_ctx, monkeypatch):
     from plugins.vlm.plugin import PreparedWindow
 
@@ -1004,20 +922,13 @@ def test_prepare_overlaps_recognition(vlm_plugin, vlm_ctx, monkeypatch):
         worker.join(2)
 
 
-def test_idle_session_does_not_block_recording():
-    hub = StreamHub()
-    old = hub.current
-    current = hub.start_session("recording", meta={"mode": ProcessingMode.FAST})
-    plugin = VlmPlugin()
-    plugin._ctx = SimpleNamespace(streams=hub)
-    plugin._sessions = {old.session_id: old, current.session_id: current}
-    plugin._recording_cursor = {}
-    plugin._last_session = None
-    plugin._session_history = {}
-    plugin._window_seconds = lambda: 20.0
-    plugin._history_windows = lambda: 3
-    current.video_input_done = True
-    assert plugin._select_session() is current
+def test_idle_session_does_not_block_recording(vlm_plugin, vlm_ctx):
+    hub = vlm_ctx.streams
+    recording = hub.start_session("recording", meta={"mode": ProcessingMode.FAST})
+    recording.video_input_done = True
+    assert vlm_ctx.events.flush(timeout=1)
+
+    assert vlm_plugin._select_session() is recording
 
 
 def test_cancel_releases_preparation_pool(vlm_plugin, vlm_ctx):

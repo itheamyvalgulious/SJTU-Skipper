@@ -338,10 +338,10 @@ hr {
 .btn-outline:active:not(:disabled) {
   background: var(--pressed);
 }
-:is(.btn-text, .btn-icon, .btn-link):hover:not(:disabled) {
+:is(.btn-text, .btn-icon:where(:not(.btn-solid, .btn-outline)), .btn-link):hover:not(:disabled) {
   background: var(--tone-subtle, var(--hover));
 }
-:is(.btn-text, .btn-icon, .btn-link):active:not(:disabled) {
+:is(.btn-text, .btn-icon:where(:not(.btn-solid, .btn-outline)), .btn-link):active:not(:disabled) {
   background: var(--pressed);
 }
 .btn-sm {

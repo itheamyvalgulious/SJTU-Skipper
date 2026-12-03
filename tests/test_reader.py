@@ -23,7 +23,7 @@ def _write(tmp_path: Path, name: str, text: str) -> str:
     return str(path)
 
 
-def test_show_opens_reader_page(tmp_path: Path) -> None:
+def test_reader_action_opens_document_tabs(tmp_path: Path) -> None:
     runtime = _make_runtime(tmp_path)
     try:
         docs = [
@@ -38,12 +38,14 @@ def test_show_opens_reader_page(tmp_path: Path) -> None:
                 "path": _write(tmp_path, "g.md", "# 闲话\n\n聊天。\n"),
             },
         ]
-        reader = runtime.services.require("reader")
-        reader.show(title="笔记", docs=docs, active="gossip")
+        result = runtime.ui.dispatch_action(
+            "reader.open", {"title": "笔记", "docs": docs, "active": "gossip"}
+        )
+        assert result.ok, result.message
 
         state = runtime.ui.state()
-        assert state["active_page"] == "reader:main"
-        blocks = state["page_content"]["reader:main"]
+        assert state["active_page"] == result.open_page == "reader:main"
+        blocks = state["page_content"][result.open_page]
         tabs = next(block for block in blocks if block["type"] == BlockType.TABS)
         assert [tab["title"] for tab in tabs["tabs"]] == ["知识", "闲话"]
         assert tabs["tabs"][0]["active"] is False
@@ -96,19 +98,6 @@ def test_reader_action_rejects_empty_docs(tmp_path: Path) -> None:
     try:
         result = runtime.ui.dispatch_action("reader.open", {"docs": []})
         assert not result.ok
-    finally:
-        runtime.stop()
-
-
-def test_reader_action_opens_page(tmp_path: Path) -> None:
-    runtime = _make_runtime(tmp_path)
-    try:
-        docs = [
-            {"key": "k", "label": "知识", "path": _write(tmp_path, "k.md", "# hi\n")}
-        ]
-        result = runtime.ui.dispatch_action("reader.open", {"title": "T", "docs": docs})
-        assert result.ok
-        assert result.open_page == "reader:main"
     finally:
         runtime.stop()
 

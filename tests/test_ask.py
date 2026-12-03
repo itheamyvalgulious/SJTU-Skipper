@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -78,24 +79,21 @@ def _open_note(runtime, tmp_path: Path) -> Path:
     return note
 
 
+def _rendered_qa(runtime, qa_id):
+    page_id = "reader:notes:ask-session"
+    with navigation_scope(Navigation(page=page_id, pages=[page_id], doc="knowledge")):
+        blocks = runtime.ui.state()["page_content"][page_id]
+    tabs = next(block["tabs"] for block in blocks if block["type"] == BlockType.TABS)
+    return next(
+        block
+        for tab in tabs
+        for block in tab["blocks"]
+        if block["type"] == BlockType.QA and block["id"] == qa_id
+    )
+
+
 def test_instant_ask_answers_and_persists_fold(tmp_path: Path) -> None:
     snapshots = []
-
-    def rendered_qa(qa_id):
-        page_id = "reader:notes:ask-session"
-        with navigation_scope(
-            Navigation(page=page_id, pages=[page_id], doc="knowledge")
-        ):
-            blocks = runtime.ui.state()["page_content"][page_id]
-        tabs = next(
-            block["tabs"] for block in blocks if block["type"] == BlockType.TABS
-        )
-        return next(
-            block
-            for tab in tabs
-            for block in tab["blocks"]
-            if block["type"] == BlockType.QA and block["id"] == qa_id
-        )
 
     def script(sdk, params):
         yield {
@@ -112,7 +110,7 @@ def test_instant_ask_answers_and_persists_fold(tmp_path: Path) -> None:
             },
         }
         assert runtime.bus.flush()
-        snapshots.append(rendered_qa(events[0]["id"])["activity"])
+        snapshots.append(_rendered_qa(runtime, events[0]["id"])["activity"])
         yield {
             "type": RuntimeFrameType.RESULT,
             "result": {"final_message": "Answer", "steps": 1},
@@ -123,15 +121,22 @@ def test_instant_ask_answers_and_persists_fold(tmp_path: Path) -> None:
     runtime.bus.on("ui.notify", lambda event: events.append(dict(event.get("payload"))))
     try:
         note = _open_note(runtime, tmp_path)
-        result = runtime.ui.dispatch_action(
-            "ask.ask",
-            {
-                "path": str(note),
-                "selection": "第一段：这是定义。",
-                "question": "这一段在说什么？",
-                "intensity": AskIntensity.INSTANT,
-            },
+        metadata = note.parent.parent / "meta.json"
+        metadata.write_text(
+            json.dumps({"meta": {"course_name": "Target course"}}), encoding="utf-8"
         )
+        with navigation_scope(
+            Navigation(class_id="unrelated", class_meta={"course_name": "Other course"})
+        ):
+            result = runtime.ui.dispatch_action(
+                "ask.ask",
+                {
+                    "path": str(note),
+                    "selection": "第一段：这是定义。",
+                    "question": "这一段在说什么？",
+                    "intensity": AskIntensity.INSTANT,
+                },
+            )
         assert result.ok, result.message
         assert _wait_until(lambda: '"status": "done"' in note.read_text("utf-8")), (
             note.read_text("utf-8")
@@ -148,7 +153,10 @@ def test_instant_ask_answers_and_persists_fold(tmp_path: Path) -> None:
         )
         assert declaration["role"] == "ask_instant"
         assert declaration["tools"] == []
+        assert declaration["class_id"] == "ask-session"
         prompt = llm.runs[0]["instruction"]
+        assert "Target course" in prompt
+        assert "Other course" not in prompt
         assert "第一段：这是定义。" in prompt
         assert "第二段：这是例题。" in prompt
 
@@ -166,7 +174,7 @@ def test_instant_ask_answers_and_persists_fold(tmp_path: Path) -> None:
         assert events[0]["activity"]["agents"][0]["blocks"] == []
         assert snapshots[0]["agents"][0]["model"] == "test-model"
         assert snapshots[0]["agents"][0]["role"] == ExecutionRole.QUESTION_ANSWER
-        completed = rendered_qa(final["id"])
+        completed = _rendered_qa(runtime, final["id"])
         assert completed["status"] == QaStatus.DONE
         assert "activity" not in completed
     finally:
@@ -321,16 +329,6 @@ def test_live_hides_channel_without_agent_action() -> None:
     assert activity["send_values"] == {}
 
 
-def test_live_binds_exact_session():
-    plugin = SimpleNamespace(ctx=SimpleNamespace(ui=Mock(), logger=Mock()))
-    live = _Live(plugin, "/note.md", "question")
-    live.bind_session("native-qa-session")
-    activity = plugin.ctx.ui.notify.call_args.args[1]["activity"]
-    assert activity["send_action"] == "agent.message"
-    assert activity["send_values"] == {}
-    assert activity["agents"][0]["session_id"] == "native-qa-session"
-
-
 def test_completed_qa_message_does_not_reopen_or_finish_twice(tmp_path):
     runtime, sdk = _build(tmp_path, None)
     try:
@@ -399,13 +397,17 @@ def test_live_qa_messages_keep_one_owning_run(tmp_path):
     sdk.call = call
     try:
         note = _open_note(runtime, tmp_path)
-        assert runtime.ui.dispatch_action(
+        asked = runtime.ui.dispatch_action(
             "ask.ask", {"path": str(note), "question": "Question"}
-        ).ok
+        )
+        assert asked.ok, asked.message
         assert started.wait(3)
-        session_id = next(iter(sdk.sessions))
+        activity = _rendered_qa(runtime, asked.data["qa_id"])["activity"]
+        (owner,) = activity["agents"]
+        session_id = owner["session_id"]
+        assert session_id == sdk.runs[0]["session_id"]
         result = runtime.ui.dispatch_action(
-            "agent.message",
+            activity["send_action"],
             {"agent_session_id": session_id, "message": "Use this\ncondition"},
         )
         assert result.ok
@@ -416,22 +418,6 @@ def test_live_qa_messages_keep_one_owning_run(tmp_path):
     finally:
         release.set()
         runtime.stop()
-
-
-def test_course_context_uses_note_target(tmp_path, navigation):
-    from core.streams import StreamHub
-
-    hub = StreamHub()
-    hub.start_session("processing", meta={"course_name": "Background course"})
-    plugin = AskPlugin()
-    plugin.ctx = SimpleNamespace(streams=hub, data_dir=tmp_path)
-    path = str(tmp_path / "sessions" / "unprocessed" / "notes" / "note.md")
-    assert plugin._course_name(path) == "未知课程"
-    navigation.class_id = "selected"
-    navigation.class_meta = {"course_name": "Selected course"}
-    assert plugin._course_name(path) == "未知课程"
-    target = str(tmp_path / "sessions" / "processing" / "notes" / "note.md")
-    assert plugin._course_name(target) == "Background course"
 
 
 def test_selection_character_limit():

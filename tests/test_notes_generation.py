@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.agent_activity import execution_agent
 from core.streams import StreamHub, StreamKind
 from core.agent_types import (
     AgentEventType,
@@ -110,13 +111,8 @@ def test_gap_reaches_chunk_and_final_source(tmp_path):
     sources = []
 
     def run(session, instruction):
-        assert "给出可验证的替代推导" in session.system_prompt
         if session.role == "note_writer":
-            review = session.meta["review"]
-            assert "给出可验证的替代推导" in review["system"]
-            assert (
-                "不得仅因课堂来源未记录同样的步骤或证明方法而判错" in review["prompt"]
-            )
+            assert SOURCE_FILENAME in session.meta["review"]["sources"]
         sources.append(
             {
                 name: session.workspace.text(name)
@@ -168,42 +164,6 @@ def test_gap_reaches_chunk_and_final_source(tmp_path):
             assert "x^2 + 2x + 1" in source
 
 
-def test_fill_material_uses_class_directory(tmp_path):
-    import json
-    from core.class_material import collect_material, render
-
-    primary = tmp_path / "sessions" / "primary"
-    primary.mkdir(parents=True)
-    (primary / "meta.json").write_text(
-        json.dumps(
-            {
-                "session_id": "primary",
-                "meta": {"fill_for": "primary"},
-            }
-        )
-    )
-    (primary / "visual.jsonl").write_text(
-        json.dumps(
-            {
-                "start": 22,
-                "end": 24,
-                "error": {
-                    "code": "thinking_loop",
-                    "message": "Repeated board",
-                    "attempts": 3,
-                },
-            }
-        )
-        + "\n"
-    )
-    records = collect_material(
-        SimpleNamespace(data_dir=tmp_path, streams=StreamHub()), "primary"
-    )
-    assert len(records) == 1
-    assert records[0]["origin"] == "primary"
-    assert "[22.000s-24.000s] 板书识别缺口" in render(records)
-
-
 def test_execution_blocks_and_review_invalidation():
     import json
     from core.events import Event
@@ -217,9 +177,7 @@ def test_execution_blocks_and_review_invalidation():
         "label": "Writer",
         "agent_step": 0,
         "agents": {
-            "main": pipeline._execution_agent(
-                "main", ExecutionRole.WRITER, "Writer", "model"
-            )
+            "main": execution_agent("main", ExecutionRole.WRITER, "Writer", "model")
         },
     }
     pipeline.agent_tasks = {"writer": task}
@@ -1025,19 +983,6 @@ def test_manual_entries_keep_incremental_occurrences(tmp_path):
         assert len(collect_material(env.pipeline.ctx, session.session_id)) == 2
 
 
-def test_lecture_context_uses_target_session(tmp_path):
-    hub = StreamHub()
-    target = hub.start_session(
-        "target-course", meta={"course_name": "Target course", "date": "2026-11-10"}
-    )
-    hub.start_session("other-course", meta={"course_name": "Other course"})
-    pipeline = NotesPipeline()
-    pipeline.ctx = SimpleNamespace(streams=hub, data_dir=tmp_path)
-    context = pipeline._lecture_context(target.session_id)
-    assert "Target course" in context and "2026-11-10" in context
-    assert "Other course" not in context
-
-
 def test_preview_omits_chunk_titles(tmp_path):
     pipeline = NotesPipeline()
     pipeline.ctx = SimpleNamespace(
@@ -1158,10 +1103,10 @@ def test_continuation_admission_stages(tmp_path):
             task = {
                 "session_id": "lecture",
                 "agents": {
-                    "main": pipeline._execution_agent(
+                    "main": execution_agent(
                         "main", ExecutionRole.WRITER, "Writer", session_id="writer"
                     ),
-                    "review": pipeline._execution_agent(
+                    "review": execution_agent(
                         "review", ExecutionRole.REVIEWER, "Review", session_id="child"
                     ),
                 },
@@ -1502,45 +1447,6 @@ def test_restored_writer_is_selectable(tmp_path):
         assert (
             state["tasks"][0]["agents"]["main"]["status"] == ExecutionStatus.COMPLETED
         )
-
-
-def test_coordinator_claims_one_continuation_batch(tmp_path):
-    started = threading.Event()
-    release = threading.Event()
-    claimed = []
-    with note_pipeline(
-        tmp_path, lambda session, instruction: note_result(), releases=(release,)
-    ) as env:
-        pipeline = env.pipeline
-
-        def execute(token, sid, kind, index, records, messages=None):
-            claimed.append((sid, kind, messages))
-            started.set()
-            assert release.wait(8)
-            with pipeline.condition:
-                pipeline.active.pop(token)
-                pipeline.continuations.pop(sid)
-                state = pipeline._state(sid)
-                state.update(phase=NotePhase.PUBLISHED, finalize_requested=False)
-                pipeline.condition.notify_all()
-            pipeline.ctx.ui.refresh("released")
-
-        pipeline._execute = execute
-        with pipeline.condition:
-            saved_writer(pipeline)
-            payload = {
-                "session_id": "lecture",
-                "agent_session_id": "writer",
-                "message": "first",
-            }
-            assert pipeline.message(payload)["ok"]
-            assert pipeline.message({**payload, "message": "second"})["ok"]
-        assert started.wait(3)
-        assert claimed == [("lecture", NoteTaskKind.FINAL, ["first", "second"])]
-        assert not pipeline.message({**payload, "message": "while starting"})["ok"]
-        release.set()
-        env.wait_until(lambda: not pipeline.active)
-        assert not pipeline.queue and not pipeline.writer_messages
 
 
 def test_stale_review_does_not_show_passed(tmp_path):

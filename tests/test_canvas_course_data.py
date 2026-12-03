@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx2
@@ -17,12 +18,11 @@ from integrations.sjtu_canvas_assistant.path_utils import (
 )
 
 
-def _client(handler) -> CanvasClient:
-    return CanvasClient(
-        "https://oc.test",
-        "token",
-        http_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
-    )
+@contextmanager
+def _client(handler):
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as http:
+        with CanvasClient("https://oc.test", "token", http_client=http) as client:
+            yield client
 
 
 def test_course_files_keep_canvas_folder_layout(tmp_path: Path) -> None:
@@ -148,46 +148,55 @@ def test_safe_path_segment_strips_illegal_characters() -> None:
     assert course_dir_name(Course(id=1, name="课程/一")) == "课程_一 [1]"
 
 
-def test_catalog_download_skips_and_dry_runs(tmp_path: Path) -> None:
+def test_catalog_download_skips_and_dry_runs(tmp_path: Path, monkeypatch) -> None:
     from integrations.sjtu_canvas import SJTUCatalog
-    from integrations.sjtu_canvas_assistant.models import CanvasFile, Folder
 
     payload = b"0123456789"
-    file = CanvasFile(
-        id=11,
-        folder_id=1,
-        display_name="讲义.pdf",
-        url="https://oc.test/files/11/download",
-        size=len(payload),
-    )
+    transfers = 0
 
-    class FakeClient:
-        def get_course(self, course_id: int) -> Course:
-            return Course(id=course_id, name="测试课程")
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal transfers
+        match request.url.path:
+            case "/api/v1/courses/1":
+                return httpx2.Response(200, json={"id": 1, "name": "测试课程"})
+            case "/api/v1/courses/1/folders":
+                return httpx2.Response(
+                    200, json=[{"id": 1, "full_name": "course files/课件"}]
+                )
+            case "/api/v1/courses/1/files":
+                return httpx2.Response(
+                    200,
+                    json=[
+                        {
+                            "id": 11,
+                            "folder_id": 1,
+                            "display_name": "讲义.pdf",
+                            "url": "https://oc.test/files/11/download",
+                            "size": len(payload),
+                        }
+                    ],
+                )
+            case "/files/11/download":
+                transfers += 1
+                return httpx2.Response(200, content=payload)
+        raise AssertionError(f"unexpected request: {request.url}")
 
-        def list_course_folders(self, course_id: int) -> list[Folder]:
-            return [Folder(id=1, full_name="course files/课件")]
+    path = tmp_path / "测试课程 [1]" / "课件" / "讲义.pdf"
+    with httpx2.Client(transport=httpx2.MockTransport(handler)) as http:
+        monkeypatch.setattr(
+            "integrations.sjtu_canvas.CanvasClient",
+            lambda **options: CanvasClient(**options, http_client=http),
+        )
+        with SJTUCatalog(token="token", base_url="https://oc.test") as catalog:
+            dry = catalog.download_course_files("1", tmp_path, dry_run=True)
+            assert dry["summary"]["would_download"] == 1
+            assert transfers == 0
+            assert not path.exists()
 
-        def list_course_files(self, course_id: int) -> list[CanvasFile]:
-            return [file]
+            first = catalog.download_course_files("1", tmp_path)
+            assert first["summary"]["downloaded"] == 1
+            assert path.read_bytes() == payload
 
-        def download_file(self, item: CanvasFile, destination: Path) -> None:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(payload)
-
-    catalog = SJTUCatalog(token="token", base_url="https://oc.test")
-    catalog._canvas = FakeClient()
-    try:
-        dry = catalog.download_course_files("1", tmp_path, match="讲义", dry_run=True)
-        assert dry["summary"]["would_download"] == 1
-        assert not (tmp_path / "测试课程 [1]" / "课件" / "讲义.pdf").exists()
-
-        first = catalog.download_course_files("1", tmp_path)
-        assert first["summary"]["downloaded"] == 1
-        path = tmp_path / "测试课程 [1]" / "课件" / "讲义.pdf"
-        assert path.read_bytes() == payload
-
-        second = catalog.download_course_files("1", tmp_path)
-        assert second["summary"]["skipped"] == 1
-    finally:
-        catalog.close()
+            second = catalog.download_course_files("1", tmp_path)
+            assert second["summary"]["skipped"] == 1
+            assert transfers == 1

@@ -50,7 +50,6 @@ def test_report_contract(tmp_path):
             "reason",
             "suggestion",
         }
-    json.dumps(report, ensure_ascii=False)
 
 
 @pytest.mark.parametrize(

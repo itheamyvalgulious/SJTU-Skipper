@@ -6,9 +6,6 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from bs4 import BeautifulSoup
-from test_agent import StubLLMPlugin
-
-from agent_runtime.client import RuntimeClient
 from config import load_config
 from core import note_document as qa
 from core.navigation import Navigation, navigation_scope
@@ -18,6 +15,8 @@ from plugins.agent import AgentPlugin
 from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin
+from tests.support import FakeLLM
+from tests.test_agent import StubLLMPlugin
 
 
 def test_headings_get_stable_ids() -> None:
@@ -108,7 +107,7 @@ def test_class_contents_before_opening_notes(tmp_path: Path) -> None:
         path.write_text(body, encoding="utf-8")
     runtime = build_runtime(
         load_config(data_dir=tmp_path),
-        llm=RuntimeClient(tmp_path),
+        llm=FakeLLM(),
         plugins=[
             SettingsPlugin(),
             StubLLMPlugin(),

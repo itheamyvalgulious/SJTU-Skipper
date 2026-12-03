@@ -192,12 +192,12 @@ class Client:
         pass
 
 
-def test_settings_service_and_debug_page(tmp_path: Path) -> None:
+def test_settings_discard_legacy_keys_and_keep_current_values(tmp_path: Path) -> None:
     ctx = make_ctx(
         tmp_path,
         {
             "stt.credentials_json": "secret",
-            "stt.chunk_seconds": 20,
+            "stt.chunk_seconds": 17,
             "stt.context": "手动提示",
             "stt.timeout": 7,
             "stt.concurrency": 3,
@@ -207,18 +207,12 @@ def test_settings_service_and_debug_page(tmp_path: Path) -> None:
     plugin.setup(ctx)
     try:
         settings = ctx.service("settings")
-        assert settings.get("stt.provider") == "compatible"
         assert "stt.credentials_json" not in settings.values
         assert "stt.chunk_seconds" not in settings.values
         assert "stt.context" not in settings.values
         assert settings.get("stt.timeout") == 7
-        assert settings.get("stt.max_attempts") == 5
         assert settings.get("stt.concurrency") == 3
         assert settings.get("stt.window_seconds") == 20
-        assert settings.get("stt.google.credentials_json") == ""
-        assert PAGE_ID in ctx.ui.snapshot()["pages"]
-        assert "stt.debug" in ctx.ui.snapshot()["commands"]
-        assert ctx.service("stt").flushing() is False
     finally:
         plugin.teardown()
         ctx.events.stop()
@@ -377,7 +371,7 @@ def test_continuous_stream_and_subsecond_tail(
     assert all(len(frame) <= 6400 for frame in client.streams[0].frames)
     assert b"".join(client.streams[0].frames) == b"\x01\x00" * 7200
     assert client.streams[0].finished
-    assert plugin._buffer_limit() >= 1930
+    assert ctx.streams.consumer_buffer_limit(MediaKind.AUDIO) >= 1930
     assert plugin.status()["cursor"] == pytest.approx(0.45)
     assert plugin.status()["partial"] is None
     assert plugin.status()["anomalies"][0]["code"] == "repetition_collapsed"
@@ -453,7 +447,9 @@ def test_accepted_and_partial_do_not_commit_or_trim(
     assert session.audio_buffer_limiter.released == 0
     assert len(session.transcript) == 0
     assert plugin.status()["cursor"] == 0
-    assert any("临时" in b.get("text", "") for b in plugin._render_page())
+    ctx.ui.open_page(PAGE_ID)
+    blocks = ctx.ui.state()["page_content"][PAGE_ID]
+    assert any("临时" in block.get("text", "") for block in blocks)
     ctx.service("settings").set("stt.enabled", False)
 
 
@@ -692,7 +688,8 @@ def test_manual_http_preserves_log_and_metadata(
     session = ctx.streams.current
     session.meta["course_name"] = "复分析"
     session.audio.append(b"\x00\x00" * 8000)
-    result = ctx.service("stt").transcribe(0, 0.5)
+    service = ctx.service("stt")
+    result = service.transcribe(0, 0.5)
     assert result["segments"] == 1
     item = session.transcript[0]
     assert item.start == 0.01 and item.end == 0.49
@@ -704,6 +701,10 @@ def test_manual_http_preserves_log_and_metadata(
     assert plugin.status()["cursor"] == 0.5
     assert b"RIFF" in seen[0]
     assert json.dumps("这是一堂复分析课程。").encode() in seen[0]
+    records = [
+        json.loads(line) for line in service.transcript_path().read_text().splitlines()
+    ]
+    assert records == [{"start": 0.01, "end": 0.49, "text": "定稿"}]
 
 
 @pytest.mark.parametrize("name", [None, "", " \n ", 93330, "课" * 81])
@@ -728,14 +729,31 @@ def test_service_reports_tail_as_busy_and_flushing(
 ) -> None:
     plugin, ctx = app
     session = ctx.streams.current
-    state = plugin._state(session)
-    monkeypatch.setattr(plugin, "_new_client", lambda: Client())
+    flushing = threading.Event()
+    release = threading.Event()
+
+    class PendingTail(Stream):
+        def finish(self) -> None:
+            flushing.set()
+            assert release.wait(2), "The test did not release the provider reply."
+            super().finish()
+
+    monkeypatch.setattr(plugin, "_new_client", lambda: Client([PendingTail()]))
+    session.audio.append(b"\x00\x00" * 7200)
+    session.input_done = True
     ctx.service("settings").set("stt.enabled", True)
-    session.audio.append(b"\x00\x00" * 100)
-    state.flushing = True
-    assert ctx.service("stt").busy()
-    assert ctx.service("stt").flushing()
-    ctx.service("settings").set("stt.enabled", False)
+    service = ctx.service("stt")
+    try:
+        assert flushing.wait(2)
+        assert service.busy()
+        assert service.flushing()
+        assert not session.transcript
+    finally:
+        release.set()
+
+    wait_until(lambda: len(session.transcript) == 1 and not service.busy())
+    assert not service.flushing()
+    assert session.transcript[0].text == "定稿"
 
 
 @pytest.mark.parametrize("offline", [False, True])

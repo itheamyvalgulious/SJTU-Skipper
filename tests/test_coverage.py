@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -49,12 +48,6 @@ def test_concurrent_stores_merge_instead_of_clobbering(tmp_path: Path) -> None:
     stt.mark(MediaKind.AUDIO, 20, 40)
     vlm.mark(MediaKind.VIDEO, 20, 40)
 
-    raw = json.loads(
-        (tmp_path / "sessions" / "sess-merge" / "coverage.json").read_text("utf-8")
-    )
-    assert raw["audio"] == [[0.0, 40.0]]
-    assert raw["video"] == [[0.0, 40.0]]
-    # A fresh reader (the input plugin renders progress this way) sees both.
     fresh = CoverageStore(tmp_path, "sess-merge")
     assert fresh.covered_seconds(MediaKind.AUDIO) == 40.0
     assert fresh.covered_seconds(MediaKind.VIDEO) == 40.0

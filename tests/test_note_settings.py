@@ -1,6 +1,3 @@
-from test_agent import StubLLMPlugin
-
-from agent_runtime.client import RuntimeClient
 from config import load_config
 from core.navigation import Navigation, navigation_scope
 from core.runtime import build_runtime
@@ -8,12 +5,14 @@ from plugins.agent import AgentPlugin
 from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin, SettingsStore
+from tests.support import FakeLLM
+from tests.test_agent import StubLLMPlugin
 
 
 def test_notes_settings_form_saves_changes(tmp_path):
     runtime = build_runtime(
         load_config(data_dir=tmp_path),
-        llm=RuntimeClient(tmp_path),
+        llm=FakeLLM(),
         plugins=[
             SettingsPlugin(),
             StubLLMPlugin(),
@@ -37,7 +36,6 @@ def test_notes_settings_form_saves_changes(tmp_path):
         assert fields["notes.chunks_enabled"]["value"] is False
         assert fields["notes.on_stop"]["value"] == "skip"
         assert fields["notes.generation_mode"]["options"] == ["default", "abstract"]
-        assert fields["notes.supplement_level"]["value"] == "none"
         assert fields["notes.supplement_level"]["options"] == ["none", "extend", "full"]
 
         values = {

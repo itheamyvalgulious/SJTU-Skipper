@@ -1,4 +1,3 @@
-from core.lecture import source_id
 from core.media import SourceKind
 from core.streams import StreamHub
 from plugins.input.sources import FFmpegSource, SourceManager, SourceSpec
@@ -39,7 +38,7 @@ def test_manual_source_identity_is_repeatable(monkeypatch):
     manager.start(SourceSpec(url=url))
     first = hub.current
     manager.start(SourceSpec(url=url))
-    assert hub.current.session_id == first.session_id == source_id(url)
+    assert hub.current.session_id == first.session_id
     assert hub.current is not first
     manager.start(SourceSpec(url=url + "?version=2"))
     assert hub.current.session_id != first.session_id

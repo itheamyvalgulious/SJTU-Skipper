@@ -184,6 +184,9 @@ class PreferencePlugin(Plugin):
             "submit": {
                 "label": "保存偏好" if key else "添加偏好",
                 "action": "preference.save",
+                "class": "btn-solid theme-primary btn-sm"
+                if key
+                else "btn-solid theme-primary",
             },
         }
 
@@ -224,11 +227,15 @@ class PreferencePlugin(Plugin):
                             "label": "接受建议" if after else "确认删除",
                             "action": "preference.accept",
                             "value": {"id": key},
+                            "class": "btn-solid theme-primary btn-sm"
+                            if after
+                            else "btn-solid theme-danger btn-sm",
                         },
                         {
                             "label": "拒绝建议",
                             "action": "preference.reject",
                             "value": {"id": key},
+                            "class": "btn-solid theme-secondary btn-sm",
                         },
                     ],
                 }
@@ -246,6 +253,7 @@ class PreferencePlugin(Plugin):
                                 "label": "删除偏好",
                                 "action": "preference.remove",
                                 "value": {"id": key},
+                                "class": "btn-solid theme-danger btn-sm",
                             }
                         ],
                     },

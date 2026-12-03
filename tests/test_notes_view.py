@@ -8,49 +8,33 @@ from plugins.notes.types import NotePhase
 from plugins.notes.view import NotesView
 
 
-def test_stop_policy_is_session_bound():
+@pytest.mark.parametrize("mode", ["direct", "skip"])
+def test_stop_policy_is_session_bound(mode):
     calls = []
     plugin = NotesView()
     plugin.pipeline = SimpleNamespace(finalize=calls.append)
-    plugin.settings = SimpleNamespace(get=lambda key, default: "direct")
-    old = SimpleNamespace(meta={})
-    plugin.ctx = SimpleNamespace(streams=SimpleNamespace(get_session=lambda sid: old))
-    plugin._stopped({"session_id": "old-course"})
-    assert calls == ["old-course"]
-
-
-def test_fill_keeps_class_identity():
-    calls = []
-    plugin = NotesView()
-    plugin.pipeline = SimpleNamespace(finalize=calls.append)
-    fill = SimpleNamespace(meta={"fill_for": "course"})
-    plugin.ctx = SimpleNamespace(streams=SimpleNamespace(get_session=lambda sid: fill))
-    plugin._stopped({"session_id": "course", "meta": fill.meta})
-    assert calls == ["course"]
+    plugin.settings = SimpleNamespace(get=lambda key, default: mode)
+    plugin.ctx = SimpleNamespace(
+        streams=SimpleNamespace(
+            current=SimpleNamespace(session_id="current-course"),
+            get_session=lambda sid: SimpleNamespace(meta={}),
+        )
+    )
+    plugin._stopped({"session_id": "ended-course"})
+    assert calls == (["ended-course"] if mode == "direct" else [])
 
 
 def test_stale_stop_does_not_finalize_replacement():
     calls = []
     plugin = NotesView()
     plugin.pipeline = SimpleNamespace(finalize=calls.append)
+    plugin.settings = SimpleNamespace(get=lambda key, default: "direct")
     plugin.ctx = SimpleNamespace(
         streams=SimpleNamespace(
             get_session=lambda sid: SimpleNamespace(started_at=2, meta={})
         )
     )
     plugin._stopped({"session_id": "course", "started_at": 1, "meta": {}})
-    assert calls == []
-
-
-def test_skip_preserves_preview():
-    calls = []
-    plugin = NotesView()
-    plugin.pipeline = SimpleNamespace(finalize=calls.append)
-    plugin.settings = SimpleNamespace(get=lambda key, default: "skip")
-    plugin.ctx = SimpleNamespace(
-        streams=SimpleNamespace(get_session=lambda sid: SimpleNamespace(meta={}))
-    )
-    plugin._stopped({"session_id": "course"})
     assert calls == []
 
 
@@ -68,6 +52,9 @@ def test_log_pages_keep_their_session(navigation):
         sid: {
             "session_id": sid,
             "generation_state": "finished",
+            "phase": NotePhase.PUBLISHED,
+            "has_publication": True,
+            "published_end": 12,
             "tasks": [{"agents": {"main": {"role": "main", "label": sid}}}],
             "error": "generation failed" if sid == "first" else "",
             "errors": [{"error": "source failed"}, {"error": "source failed"}]
@@ -156,55 +143,21 @@ def test_invalid_action_target_does_not_use_selection(target, navigation):
         assert not getattr(plugin, action)({"session_id": target})["ok"]
 
 
-def test_generation_uses_selected_or_explicit_class(navigation):
-    calls = []
-    plugin = NotesView()
-    navigation.class_id = "selected"
-    plugin.ctx = SimpleNamespace(
-        streams=SimpleNamespace(
-            current=SimpleNamespace(session_id="processing"),
-        )
-    )
-    plugin.pipeline = SimpleNamespace(start=lambda sid: calls.append(sid) or True)
-    assert plugin._generate({})["ok"]
-    navigation.class_id = ""
-    assert plugin._generate({"session_id": "task-page"})["ok"]
-    assert calls == ["selected", "task-page"]
-
-
-def test_sidebar_status_uses_selected_class(navigation):
-    from tests.support import FakeSettings
-
-    calls = []
-    plugin = NotesView()
-    navigation.class_id = "selected"
-    plugin.ctx = SimpleNamespace(
-        streams=SimpleNamespace(
-            current=SimpleNamespace(session_id="processing"),
-        )
-    )
-    plugin.settings = FakeSettings()
-    plugin.notices = {}
-    plugin.pipeline = SimpleNamespace(
-        status=lambda sid: calls.append(sid) or {"generation_state": "not_started"}
-    )
-    assert plugin._render()
-    assert calls == ["selected"]
-
-
 @pytest.mark.parametrize(
     "phase, label", [(NotePhase.FAILED, "失败"), (NotePhase.CANCELLED, "已取消")]
 )
-def test_sidebar_offers_supplement_after_failure(phase, label, navigation):
+def test_sidebar_offers_supplement_after_failure(phase, label, tmp_path, navigation):
     plugin = NotesView()
     navigation.class_id = "lecture"
+    plugin.ctx = SimpleNamespace(data_dir=tmp_path)
     plugin.settings = SimpleNamespace(get=lambda _key, default: default)
     plugin.pipeline = SimpleNamespace(
         status=lambda _sid: {
             "generation_state": "finished",
             "phase": phase,
             "failed_chunks": 0,
-        }
+        },
+        note_files=lambda _publication: {},
     )
     html = plugin._render()[0]["html"]
     assert f'role="status">{label}<' in html
@@ -221,7 +174,7 @@ def test_sidebar_offers_supplement_after_failure(phase, label, navigation):
     ],
 )
 def test_sidebar_offers_update_only_for_changed_published_source(
-    phase, can_update, navigation
+    phase, can_update, tmp_path, navigation
 ):
     from tests.support import FakeSettings
 
@@ -237,9 +190,11 @@ def test_sidebar_offers_update_only_for_changed_published_source(
             "can_update": can_update,
         },
         update=lambda sid: calls.append(sid) or can_update,
+        note_files=lambda _publication: {},
     )
     plugin.setup(
         SimpleNamespace(
+            data_dir=tmp_path,
             ui=ui,
             require=lambda _name: FakeSettings(),
             events=SimpleNamespace(on=lambda *args, **kwargs: None),

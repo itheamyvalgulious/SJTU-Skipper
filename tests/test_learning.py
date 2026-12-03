@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from config import load_config
+from core.navigation import Navigation, navigation_scope
 from core.runtime import build_runtime
 from plugins.agent import AgentPlugin
 from plugins.learning.embeddings import (
@@ -66,6 +67,14 @@ def search(sdk, session, query, **options):
     return json.loads(result["content"][0]["text"])
 
 
+def learning_settings(runtime):
+    page = "settings:main"
+    with navigation_scope(Navigation(page=page, pages=[page])):
+        (settings,) = runtime.ui.state()["page_content"][page]
+    (section,) = (tab for tab in settings["tabs"] if tab["title"] == "学情")
+    return section["blocks"]
+
+
 def test_suggestions_save_rewritten_evidence_after_confirmation(tmp_path):
     quote = "Me no know binary search."
     evidence = "The student does not know how binary search works."
@@ -104,13 +113,13 @@ def test_suggestions_save_rewritten_evidence_after_confirmation(tmp_path):
         assert accepted_id in {suggestion.id for suggestion in suggestions}
         shown = next(
             block
-            for block in plugin._render_settings()
+            for block in learning_settings(runtime)
             if block.get("id") == "learning.suggestions"
         )
         shown_text = shown["items"][0]["blocks"][0]["text"]
         assert evidence in shown_text
         assert quote not in shown_text
-        assert "不了解" in shown["items"][0]["blocks"][0]["text"]
+        assert "不了解" in shown_text
         payload = {"id": accepted_id}
         assert runtime.ui.dispatch_action("learning.accept", payload).ok
         assert not runtime.ui.dispatch_action("learning.accept", payload).ok
@@ -227,7 +236,7 @@ def test_search_ranks_confirmed_records_and_reuses_index(tmp_path, monkeypatch):
             ),
         )
         assert not pending.get("isError")
-        plugin._render_settings()
+        learning_settings(runtime)
         assert calls == []
         assert invoke(sdk, ask, "learning_search", query="semantic query", limit=0)[
             "isError"

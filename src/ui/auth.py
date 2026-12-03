@@ -260,11 +260,11 @@ _LOGIN_HTML = """<!doctype html>
     {error}
     <input type="hidden" name="next" value="{next}">
     <div class="form-field">
-      <label for="username">用户名</label>
+      <label class="ui-title mb-0" for="username">用户名</label>
       <input class="form-control" id="username" name="username" autocomplete="username" autofocus required>
     </div>
     <div class="form-field">
-      <label for="password">密码</label>
+      <label class="ui-title mb-0" for="password">密码</label>
       <input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required>
     </div>
     <div class="login-actions">

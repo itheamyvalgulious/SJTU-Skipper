@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import html
 import json
-import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -26,12 +25,10 @@ def test_password_hash_roundtrip() -> None:
     assert not verify_password("correct horse", "garbage")
 
 
-def test_store_ignores_plaintext_on_disk(tmp_path: Path) -> None:
-    path = _write_auth(tmp_path)
-    store = AuthStore(path)
-    assert store.verify("u", "p")
+def test_store_accepts_configured_plaintext_password(tmp_path: Path) -> None:
+    store = AuthStore(_write_auth(tmp_path))
     assert not store.verify("u", "wrong")
-    assert store.verify("u", "p")  # failure does not lock a <5 failure streak
+    assert store.verify("u", "p")
 
 
 def test_store_creates_an_account_when_missing(tmp_path: Path) -> None:
@@ -55,14 +52,19 @@ def test_session_token_roundtrip_and_tampering(tmp_path: Path) -> None:
     assert store.check(f"{body}.{'A' * len(signature)}") is None
 
 
-def test_session_expiry(tmp_path: Path) -> None:
+def test_session_expiry(tmp_path: Path, monkeypatch) -> None:
     path = _write_auth(tmp_path)
     raw = json.loads(path.read_text("utf-8"))
-    raw["session_ttl_hours"] = 0
+    raw["session_ttl_hours"] = 1
     path.write_text(json.dumps(raw), "utf-8")
+    now = 1_000_000
+    monkeypatch.setattr("ui.auth.time.time", lambda: now)
     store = AuthStore(path)
-    time.sleep(0.01)
-    assert store.check(store.issue("u")) is None
+    token = store.issue("u")
+    now += 3599
+    assert store.check(token) == "u"
+    now += 1
+    assert store.check(token) is None
 
 
 def test_login_flow(tmp_path: Path) -> None:

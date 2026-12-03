@@ -5,7 +5,7 @@ import json
 import pytest
 from bs4 import BeautifulSoup
 
-from core.ui import ActionResult, BlockType, FormInputType, Side, TaskState, UIManager
+from core.ui import ActionResult, BlockType, Side, TaskState, UIManager
 
 
 def test_tabs_items_pages_and_state() -> None:
@@ -131,35 +131,24 @@ def test_page_navigation_is_request_scoped(navigation) -> None:
     assert ui.state()["open_pages"] == ["first"]
 
 
-def test_status_provider() -> None:
+def test_task_queue_state_excludes_finished_tasks() -> None:
     ui = UIManager()
-    ui.set_status_provider(lambda: {"session": {"id": "x"}})
-    assert ui.state()["status"]["session"]["id"] == "x"
-
-
-def test_enum_wire_values() -> None:
-    assert json.dumps([Side.LEFT, Side.RIGHT]) == '["left", "right"]'
-    assert json.dumps(BlockType.TASK_QUEUE) == '"task_queue"'
-    assert json.dumps(FormInputType.SELECT) == '"select"'
-    assert json.dumps(TaskState.PENDING) == '"pending"'
-
-
-def test_active_task_states() -> None:
-    ui = UIManager()
-    tasks = [
-        {"id": "queued", "state": TaskState.PENDING},
-        {"id": "active", "state": TaskState.RUNNING},
+    ui.register_task_provider(
+        lambda: [
+            {"id": "queued", "state": TaskState.PENDING},
+            {"id": "active", "state": TaskState.RUNNING},
+            {"id": "implicit"},
+            {"id": "finished", "state": "completed"},
+        ]
+    )
+    ui.open_page("ui:tasks")
+    state = json.loads(json.dumps(ui.state()))
+    assert state["page_content"]["ui:tasks"] == [{"type": "task_queue"}]
+    assert state["tasks"] == [
+        {"id": "queued", "state": "pending"},
+        {"id": "active", "state": "running"},
         {"id": "implicit"},
     ]
-    ui.register_task_provider(lambda: tasks)
-    assert ui.get_tasks() == tasks
-    assert ui.state()["tasks"] == tasks
-
-
-def test_task_queue_block() -> None:
-    ui = UIManager()
-    ui.open_page("ui:tasks")
-    assert ui.state()["page_content"]["ui:tasks"] == [{"type": BlockType.TASK_QUEUE}]
 
 
 def test_nested_enum_blocks() -> None:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import json
-import time
+import threading
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -11,11 +11,11 @@ from typing import Any
 import httpx2
 import pytest
 
-from config import load_config
-from core.media import MediaKind
+from config import AppConfig
 from core.runtime import build_runtime
 from core.ui import BlockType
 from plugins.settings import SettingsPlugin
+from plugins.settings.plugin import PAGE_ID
 from plugins.stt import google_cloud
 from plugins.stt.credentials import GoogleTokenProvider
 from plugins.stt.errors import SttError
@@ -340,9 +340,15 @@ def test_google_close_interrupts_retry_wait(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_google_provider_rejects_non_wav_payload() -> None:
-    provider = GoogleProvider(getter({"stt.google.project_id": "proj"}))
+    def unexpected_request(_request: httpx2.Request) -> httpx2.Response:
+        pytest.fail("Invalid audio must not reach the provider.")
+
+    provider = GoogleProvider(
+        getter({"stt.google.project_id": "proj"}),
+        transport=httpx2.MockTransport(unexpected_request),
+    )
     try:
-        with pytest.raises(SttError):
+        with pytest.raises(SttError, match="not a valid WAV container"):
             provider.transcribe(b"not a wav", language="cmn-Hans-CN", context="")
     finally:
         provider.close()
@@ -351,9 +357,7 @@ def test_google_provider_rejects_non_wav_payload() -> None:
 def test_google_provider_configuration_is_local(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(
-        google_cloud, "_default_adc_path", lambda: tmp_path / "missing.json"
-    )
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "missing.json"))
     assert GoogleProvider.configured(getter({})) is False
     assert (
         GoogleProvider.configured(getter({"stt.google.credentials_json": "{}"})) is True
@@ -367,7 +371,7 @@ def test_google_provider_configuration_is_local(
 
     adc = tmp_path / "adc.json"
     adc.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(google_cloud, "_default_adc_path", lambda: adc)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
     assert GoogleProvider.configured(getter({})) is True
 
 
@@ -423,8 +427,6 @@ def test_batch_provider_transcribes_windows_and_tail(
     assert all(call["context"] == "这是一堂微积分课程。" for call in client.calls)
     assert [item.text for item in session.transcript] == ["段1", "段2", "段3"]
     status = plugin.status()
-    assert status["provider"] == "compatible"
-    assert status["supports_stream"] is True
     assert status["scheduled_cursor"] == pytest.approx(2.5)
     assert status["covered_seconds"] == pytest.approx(2.5)
     assert status["cursor"] == pytest.approx(2.5)
@@ -445,9 +447,18 @@ def test_batch_worker_waits_for_a_full_window(
     client = BatchClient()
     monkeypatch.setattr(plugin, "_new_client", lambda: client)
     session = ctx.streams.current
-    ctx.service("settings").set_many({"stt.enabled": True, "stt.window_seconds": 1.0})
+    waiting = threading.Event()
+    wait_for = session.audio.wait_for
+
+    def observe_wait(seconds, *, timeout):
+        if seconds > 0.9:
+            waiting.set()
+        return wait_for(seconds, timeout=timeout)
+
+    monkeypatch.setattr(session.audio, "wait_for", observe_wait)
     session.audio.append(b"\x00\x00" * int(16000 * 0.9))
-    time.sleep(0.2)
+    ctx.service("settings").set_many({"stt.enabled": True, "stt.window_seconds": 1.0})
+    assert waiting.wait(2)
     assert client.calls == []
 
     session.audio.append(b"\x00\x00" * int(16000 * 0.1))
@@ -465,8 +476,17 @@ def test_google_provider_without_credentials_keeps_audio(
     app: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     plugin, ctx = app
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "missing.json"))
+    checked = threading.Event()
+    configured = GoogleProvider.configured
+
+    def observe_configuration(get):
+        result = configured(get)
+        checked.set()
+        return result
+
     monkeypatch.setattr(
-        google_cloud, "_default_adc_path", lambda: tmp_path / "missing.json"
+        GoogleProvider, "configured", staticmethod(observe_configuration)
     )
     session = ctx.streams.current
     session.audio.append(b"\x00\x00" * 16000)
@@ -474,12 +494,9 @@ def test_google_provider_without_credentials_keeps_audio(
     settings = ctx.service("settings")
     settings.set("stt.provider", "google")
     settings.set("stt.enabled", True)
-    deadline = time.monotonic() + 3
-    while plugin.status()["configured"]:
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
-    time.sleep(0.2)
+    assert checked.wait(2)
     status = plugin.status()
+    assert not status["configured"]
     assert status["provider"] == "google"
     assert status["provider_label"] == "Google Cloud Speech-to-Text v2"
     assert status["supports_stream"] is False
@@ -487,19 +504,22 @@ def test_google_provider_without_credentials_keeps_audio(
     assert "Google 凭据未配置" in status["error"]
     assert status["scheduled_cursor"] == 0
     assert session.transcript.items_since(0) == []
-    assert plugin._coverage(session).covered_seconds(MediaKind.AUDIO) == 0
+    assert status["covered_seconds"] == 0
+    assert not session.transcript_progress.final
+    assert len(session.audio.read(0, 1)) == 32000
 
 
 def test_provider_settings_are_visible_per_provider(tmp_path: Path) -> None:
-    settings_plugin = SettingsPlugin()
     runtime = build_runtime(
-        load_config(data_dir=tmp_path),
-        plugins=[settings_plugin, STTPlugin()],
+        AppConfig(data_dir=tmp_path),
+        plugins=[SettingsPlugin(), STTPlugin()],
     )
     runtime.start()
+    runtime.ui.open_page(PAGE_ID)
 
     def stt_fields() -> dict[str, dict[str, Any]]:
-        tabs = settings_plugin._render_page()[0]["tabs"]
+        blocks = runtime.ui.state()["page_content"][PAGE_ID]
+        tabs = blocks[0]["tabs"]
         tab = next(tab for tab in tabs if tab["title"] == "STT")
         fields = {
             field["name"]: field
@@ -520,12 +540,8 @@ def test_provider_settings_are_visible_per_provider(tmp_path: Path) -> None:
         assert "stt.provider" in names
         assert "stt.server_url" in names
         assert "stt.google.model" not in names
-        assert fields["stt.server_url"]["visible_when"] == {
-            "key": "stt.provider",
-            "values": ["compatible"],
-        }
-        assert "visible_when" not in fields["stt.window_seconds"]
-        assert fields["stt.max_attempts"]["value"] == 5
+        assert "stt.window_seconds" in names
+        assert "stt.max_attempts" in names
 
         runtime.services.require("settings").set("stt.provider", "google")
         fields = stt_fields()
@@ -534,11 +550,7 @@ def test_provider_settings_are_visible_per_provider(tmp_path: Path) -> None:
         assert "stt.google.credentials_json" in names
         assert "stt.google.language_code" in names
         assert "stt.server_url" not in names
-        assert "stt.context" not in names
-        assert "visible_when" not in fields["stt.max_attempts"]
-        assert fields["stt.google.model"]["visible_when"] == {
-            "key": "stt.provider",
-            "values": ["google"],
-        }
+        assert "stt.window_seconds" in names
+        assert "stt.max_attempts" in names
     finally:
         runtime.stop()

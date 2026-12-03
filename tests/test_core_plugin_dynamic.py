@@ -178,15 +178,14 @@ def test_event_bus_drops_subscriptions_physically() -> None:
     bus = EventBus()
     subs = [bus.on("x", lambda event: None, plugin_id="p") for _ in range(3)]
     bus.on("*", lambda event: None, plugin_id="p")
-    bus.on("x", lambda event: None, plugin_id="q")
+    remaining = bus.on("x", lambda event: None, plugin_id="q")
     assert bus.handler_count("x") == 5
 
     bus.remove_plugin("p")
     assert bus.handler_count("x") == 1
     assert all(not sub.active for sub in subs)
 
-    for sub in list(bus._handlers.get("x", [])):
-        sub.cancel()
+    remaining.cancel()
     assert bus.handler_count() == 0
     assert not bus._handlers
 
@@ -323,34 +322,6 @@ def test_uses_actions_must_exist(tmp_path: Path) -> None:
     with pytest.raises(PluginError, match="absent.message"):
         runtime.start()
     assert runtime.started is False
-
-
-def test_uses_actions_resolves_owner(tmp_path: Path) -> None:
-    class Channel(Plugin):
-        id = "channel"
-        provides = ("channel",)
-
-        def setup(self, ctx: PluginContext) -> None:
-            ctx.register_service("channel", object())
-            ctx.ui.register_action("channel.send", lambda payload: {"ok": True})
-
-    class Consumer(Plugin):
-        id = "consumer"
-        requires = ("channel",)
-        uses_actions = ("channel.send",)
-
-        def setup(self, ctx: PluginContext) -> None:
-            ctx.require("channel")
-
-    runtime = build_runtime(
-        load_config(data_dir=tmp_path), plugins=[Channel(), Consumer()]
-    )
-    runtime.start()
-    try:
-        assert runtime.ui.action_owner("channel.send") == "channel"
-        assert runtime.plugins.loaded == ["channel", "consumer"]
-    finally:
-        runtime.stop()
 
 
 def test_ui_action_namespace_is_enforced(tmp_path: Path) -> None:
