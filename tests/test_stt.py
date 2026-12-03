@@ -232,34 +232,22 @@ def test_http_metadata_precedes_binary_audio() -> None:
 
 @pytest.mark.parametrize(
     "status,attempts",
-    [(400, 1), (403, 1), (500, 1), (429, 5), (502, 5), (503, 5), (504, 5)],
+    [(400, 1), (403, 1), (500, 1), (429, 3), (502, 3), (503, 3), (504, 3)],
 )
-def test_bounded_structured_retry(
-    status: int, attempts: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_bounded_structured_retry(status: int, attempts: int) -> None:
     calls = []
-    delays: list[float] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         calls.append(request.content)
         return httpx2.Response(status, json={"error": {"message": "Rejected."}})
 
     client = STTClient("http://test", transport=httpx2.MockTransport(handler))
-    monkeypatch.setattr(
-        client._cancel,
-        "wait",
-        lambda timeout=None: delays.append(float(timeout or 0)) or False,
-    )
     try:
         with pytest.raises(SttError) as error:
             client.transcribe(b"wav", language="Chinese", context="")
         assert error.value.status_code == status
         assert len(calls) == attempts
         assert all(b"wav" in body for body in calls)
-        if attempts > 1:
-            assert delays == [0.25, 0.5, 1.0, 2.0]
-        else:
-            assert delays == []
     finally:
         client.close()
 

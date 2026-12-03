@@ -13,10 +13,7 @@ BOARD_RECOGNITION_PROMPT = """逐块转录图像中可辨认的手写板书．�
 - 输出前，对照图像复核正负号、积分重数、大小写和上下标．特别区分字母 o 与数字 0、字母 i 与数字 1．
 - 对可辨认的行，只用 □ 替代看不清的字符．不得推导、改正或补全被遮挡的运算．整行不可辨时不输出．
 - 逐行输出转录，不作讲解．可辨认的手绘图单列，用 ![可见节点、连线或曲线]() 描述．图形描述不得代替文字或公式．
-每行输出一条 Markdown，公式用 $…$．没有任何可读手写内容时，只输出【黑板暂无板书】．不得输出标题、代码围栏或说明．
-
-【课程状态】
-用户消息可能附带课程状态（当前主题、记号、未完成的推导）．它只用于帮助你辨认符号——例如确认当前在讲 $\\tau(n)$，就不会把 $\\tau$ 认成 $r$．不要把它写进输出，也不要用它补全看不清的内容．"""
+每行输出一条 Markdown，公式用 $…$．没有任何可读手写内容时，只输出【黑板暂无板书】．不得输出标题、代码围栏或说明．"""
 
 
 BLANK_BOARD_MARKER = "【黑板暂无板书】"
@@ -26,18 +23,13 @@ def build_recognition_messages(
     *,
     timestamp: str,
     image_data_url: str,
-    board_state: str = "",
 ) -> list[dict[str, Any]]:
-    text = f"采样时间：{timestamp}"
-    state = str(board_state or "").strip()
-    if state:
-        text += "\n\n课程状态（只用于辨认符号，不要输出）：\n" + state
     return [
         {"role": "system", "content": BOARD_RECOGNITION_PROMPT},
         {
             "role": "user",
             "content": [
-                {"type": "text", "text": text},
+                {"type": "text", "text": f"采样时间：{timestamp}"},
                 {"type": "image_url", "image_url": {"url": image_data_url}},
             ],
         },

@@ -22,7 +22,7 @@ from enum import StrEnum
 from concurrent.futures import ThreadPoolExecutor
 from html import escape
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 import numpy as np
 
 from PIL import Image
@@ -60,9 +60,7 @@ class WindowOutcome(StrEnum):
 
 
 class VLMRecognitionError(RuntimeError):
-    def __init__(
-        self, message: str, *, code: GenerationErrorCode | str, attempts: int
-    ):
+    def __init__(self, message: str, *, code: GenerationErrorCode, attempts: int):
         super().__init__(message)
         self.code = code
         self.attempts = attempts
@@ -610,7 +608,6 @@ class VlmPlugin(Plugin):
         self,
         image_bytes: bytes,
         timestamp: str,
-        board_state: str = "",
     ) -> dict[str, Any]:
         """Generate one board transcription from an encoded JPEG."""
 
@@ -619,83 +616,53 @@ class VlmPlugin(Plugin):
         ctx = self._ctx
         data_url = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode()
         messages = build_recognition_messages(
-            timestamp=timestamp, image_data_url=data_url, board_state=board_state
+            timestamp=timestamp, image_data_url=data_url
         )
         session = self._processing_session or ctx.streams.current
         sid = session.session_id
+        request_id = f"vlm_{sid}_{time.monotonic_ns()}"
         max_attempts = int(self._setting("vlm.loop_max_attempts", 3))
         if max_attempts < 1:
             raise ValueError("vlm.loop_max_attempts 必须至少为 1")
-        max_request_retries = 4
-        base_delay = 0.25
-        for retry in range(max_request_retries + 1):
-            request_id = f"vlm_{sid}_{time.monotonic_ns()}"
-            with self._lock:
-                if sid in self._cancelled_sessions:
-                    raise RuntimeError("VLM session cancelled")
-                self._requests[request_id] = sid
-
-            def sent():
-                with self._lock:
-                    self._submitted_requests.add(request_id)
-                    cancelled = sid in self._cancelled_sessions
-                if cancelled:
-                    self._llm.cancel(request_id)
-
-            try:
-                response = self._llm.call(
-                    IpcMethod.GENERATE,
-                    role="board_recognition",
-                    messages=messages,
-                    temperature=0.1,
-                    loop_max_attempts=max_attempts,
-                    session_id=request_id,
-                    on_sent=sent,
-                )
-            except Exception as exc:
-                if sid in self._cancelled_sessions or self._stop_event.is_set():
-                    raise RuntimeError("VLM session cancelled") from exc
-                if retry >= max_request_retries:
-                    raise
-                logger.warning(
-                    "VLM request %s failed (%s); retrying (%d/%d)",
-                    timestamp,
-                    exc,
-                    retry + 1,
-                    max_request_retries,
-                )
-                if self._stop_event.wait(base_delay * (2**retry)):
-                    raise RuntimeError("VLM session cancelled") from exc
-                continue
-            finally:
-                with self._lock:
-                    self._requests.pop(request_id, None)
-                    self._submitted_requests.discard(request_id)
-            if sid in self._cancelled_sessions or self._stop_event.is_set():
+        with self._lock:
+            if sid in self._cancelled_sessions:
                 raise RuntimeError("VLM session cancelled")
-            if error := response.get("error"):
-                if error.get("code") == GenerationErrorCode.THINKING_LOOP:
-                    if error.get("attempts") == max_attempts:
-                        raise VLMRecognitionError(
-                            error["message"],
-                            code=GenerationErrorCode(error["code"]),
-                            attempts=error["attempts"],
-                        )
-                    raise RuntimeError(error.get("message", str(error)))
-                message = error.get("message", str(error))
-                if retry >= max_request_retries:
-                    raise RuntimeError(message)
-                logger.warning(
-                    "VLM request %s returned error (%s); retrying (%d/%d)",
-                    timestamp,
-                    message,
-                    retry + 1,
-                    max_request_retries,
+            self._requests[request_id] = sid
+
+        def sent():
+            with self._lock:
+                self._submitted_requests.add(request_id)
+                cancelled = sid in self._cancelled_sessions
+            if cancelled:
+                self._llm.cancel(request_id)
+
+        try:
+            response = self._llm.call(
+                IpcMethod.GENERATE,
+                role="board_recognition",
+                messages=messages,
+                temperature=0.1,
+                loop_max_attempts=max_attempts,
+                session_id=request_id,
+                on_sent=sent,
+            )
+        finally:
+            with self._lock:
+                self._requests.pop(request_id, None)
+                self._submitted_requests.discard(request_id)
+        if sid in self._cancelled_sessions or self._stop_event.is_set():
+            raise RuntimeError("VLM session cancelled")
+        if error := response.get("error"):
+            if (
+                error.get("code") == GenerationErrorCode.THINKING_LOOP
+                and error.get("attempts") == max_attempts
+            ):
+                raise VLMRecognitionError(
+                    error["message"],
+                    code=GenerationErrorCode(error["code"]),
+                    attempts=error["attempts"],
                 )
-                if self._stop_event.wait(base_delay * (2**retry)):
-                    raise RuntimeError("VLM session cancelled")
-                continue
-            break
+            raise RuntimeError(error.get("message", str(error)))
         if response.get("finish_reason") == FinishReason.LENGTH:
             # One over-full board should not kill the whole session: record a
             # gap and keep processing later windows, same as a thinking loop.
@@ -955,74 +922,13 @@ class VlmPlugin(Plugin):
 
     def _recognize_window(self, prepared: PreparedWindow) -> dict[str, Any]:
         timestamp = f"{_fmt_time(prepared.start)} - {_fmt_time(prepared.end)}"
-        response = self._ask_image(
-            prepared.image_bytes, timestamp, self._board_state(prepared.start)
-        )
-        self._record_cost(response)
+        response = self._ask_image(prepared.image_bytes, timestamp)
         return {
             "image_path": str(prepared.image_path),
             "text": response["content"],
             "model": response.get("model", ""),
             "usage": response.get("usage", {}),
         }
-
-    def _board_state(self, start: float) -> str:
-        """Short, non-blocking context that helps the VLM read the board.
-
-        It never waits for ASR: only what has already arrived is used.
-        """
-
-        session = self._processing_session or self._ctx.streams.current
-        if session is None:
-            return ""
-        parts: list[str] = []
-        state_path = (
-            self._ctx.data_dir
-            / "sessions"
-            / session.session_id
-            / "note_work"
-            / "lecture_state.md"
-        )
-        try:
-            state = state_path.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            state = ""
-        if state:
-            parts.append(state[:1200])
-        transcript = getattr(session, StreamKind.TRANSCRIPT, None)
-        if transcript is not None:
-            recent = [
-                item.text
-                for item in transcript.items_since(0)
-                if item.text.strip()
-                and item.start is not None
-                and item.end is not None
-                and float(item.end) <= start
-            ][-6:]
-            if recent:
-                parts.append("最近讲授：" + " ".join(recent)[-500:])
-        return "\n\n".join(parts)
-
-    def _record_cost(self, response: Mapping[str, Any]) -> None:
-        """Charge one board recognition to the class session's cost ledger."""
-
-        ctx = self._ctx
-        session = self._processing_session or ctx.streams.current
-        if ctx is None or session is None:
-            return
-        ledger = ctx.service("cost")
-        if ledger is None:
-            return
-        try:
-            ledger.record(
-                session.session_id,
-                "vlm",
-                role="board_recognition",
-                model=str(response.get("model") or ""),
-                usage=response.get("usage") or {},
-            )
-        except Exception:  # noqa: BLE001 - accounting must not break recognition
-            logger.warning("cost accounting failed", exc_info=True)
 
     def _run_window(
         self, start: float, end: float, frames: list[VideoFrame]
@@ -1256,25 +1162,24 @@ class VlmPlugin(Plugin):
                 if (
                     ctx.streams.get_session(session.session_id) is not session
                     or session.session_id in self._cancelled_sessions
-                    or self._stop_event.is_set()
                 ):
                     raise
-                logger.warning(
-                    "VLM window %s-%s failed (%s); skipping window and continuing",
-                    _fmt_time(start),
-                    _fmt_time(end),
-                    exc,
-                )
-                return self._skip_failed_window(
-                    session,
+                self._last_error = f"{type(exc).__name__}: {exc}"
+                ctx.streams.seal_text(
+                    session.session_id,
+                    StreamKind.VISUAL,
                     start,
-                    end,
-                    VLMRecognitionError(
-                        f"{type(exc).__name__}: {exc}",
-                        code="request_failed",
-                        attempts=1,
-                    ),
+                    error={"start": start, "end": end, "error": self._last_error},
                 )
+                ctx.events.emit(
+                    "vlm.error",
+                    session_id=session.session_id,
+                    start=start,
+                    end=end,
+                    error=self._last_error,
+                )
+                ctx.ui.refresh("vlm.error")
+                raise
             return self._commit_window(start, end, result)
         finally:
             if threading.current_thread() is not self._worker:
@@ -1418,9 +1323,7 @@ class VlmPlugin(Plugin):
                         committed = self._cursor
                     if available > committed + 1.0:
                         tail_start = max(0.0, min(center - half, available - window))
-                        if available - tail_start >= 2.0 and not self._should_skip(
-                            session, tail_start, available
-                        ):
+                        if available - tail_start >= 2.0:
                             frames = session.video.read_frames(tail_start, available)
                             if frames:
                                 self._process_window(tail_start, available, frames)

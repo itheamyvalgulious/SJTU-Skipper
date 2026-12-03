@@ -288,7 +288,7 @@ export class Runtime {
       const config = await this.configuration(
         Bun.YAML.stringify(models),
         Bun.YAML.stringify(roles),
-        { repairRoles: true, validateRoles: false },
+        true,
       );
       const savedRoles = this.persistence?.roles;
       const changedRoles =
@@ -337,9 +337,8 @@ export class Runtime {
   private async configuration(
     models: string,
     roles: string,
-    options: { repairRoles?: boolean; validateRoles?: boolean | string } = {},
+    repairRoles = false,
   ): Promise<Configuration> {
-    const { repairRoles = false, validateRoles = true } = options;
     const parsed = validate(modelsConfigurationSchema, Bun.YAML.parse(models), "models.yml");
     const supplied = validate(rolesConfigurationSchema, Bun.YAML.parse(roles), "roles.yml");
     const selectors: Record<string, string> = {};
@@ -373,11 +372,7 @@ export class Runtime {
         visitRole(target, next);
       }
     };
-    if (typeof validateRoles === "string") {
-      visitRole(validateRoles, new Set());
-    } else if (validateRoles) {
-      for (const role of this.roleDefinitions.keys()) visitRole(role, new Set());
-    }
+    for (const role of this.roleDefinitions.keys()) visitRole(role, new Set());
     const candidate = path.join(this.root, `models-${crypto.randomUUID()}.yml`);
     const registryInput = structuredClone(parsed);
     for (const provider of Object.values(registryInput.providers)) {
@@ -407,14 +402,12 @@ export class Runtime {
       allowed,
       selectors,
     };
-    if (!allowed.length) {
-      if (typeof validateRoles === "string") this.resolve(config, validateRoles);
-      return config;
-    }
+    if (!allowed.length) return config;
     // Provider edits can leave selectors pointing at models that no longer
     // exist (e.g. the last provider was removed). Repair rebinds them the way
     // provider removal does: unresolvable roles inherit @default, and a
-    // dangling default lands on the first available model.
+    // dangling default lands on the first available model. Roles that stay
+    // unresolvable (e.g. missing input support) report the validation error.
     let unresolved = this.unresolvableRoles(config);
     for (let pass = this.roleDefinitions.size + 1; repairRoles && unresolved.length && pass--; ) {
       const fallback = this.fallbackModel(allowed);
@@ -425,11 +418,7 @@ export class Runtime {
       unresolved = this.unresolvableRoles(config);
       if (unresolved.every((role, index) => role === before[index])) break;
     }
-    if (typeof validateRoles === "string") {
-      this.resolve(config, validateRoles);
-    } else if (validateRoles && unresolved.length) {
-      this.resolve(config, unresolved[0]);
-    }
+    if (unresolved.length) this.resolve(config, unresolved[0]);
     return config;
   }
 
@@ -523,27 +512,6 @@ export class Runtime {
     };
   }
 
-  private resolvedRoles(config: Configuration) {
-    if (!config.allowed.length) return {};
-    const entries: [string, { provider: string; model: string; thinkingLevel: unknown }][] = [];
-    for (const role of this.roleDefinitions.keys()) {
-      try {
-        const resolved = this.resolve(config, role);
-        entries.push([
-          role,
-          {
-            provider: resolved.model.provider,
-            model: resolved.model.id,
-            thinkingLevel: resolved.thinkingLevel,
-          },
-        ]);
-      } catch {
-        // Unresolved roles remain omitted until the user configures roles.
-      }
-    }
-    return Object.fromEntries(entries);
-  }
-
   /** Structured configuration view for the settings UI. */
   private async catalog() {
     const { config, models, roles } = await this.definitions();
@@ -564,7 +532,21 @@ export class Runtime {
       definitions: { models, roles },
       definition_schema: getModelsConfigSchema().in.toJsonSchema(),
       selectors: config.selectors,
-      roles: this.resolvedRoles(config),
+      roles: config.allowed.length
+        ? Object.fromEntries(
+            [...this.roleDefinitions.keys()].map((role) => {
+              const resolved = this.resolve(config, role);
+              return [
+                role,
+                {
+                  provider: resolved.model.provider,
+                  model: resolved.model.id,
+                  thinkingLevel: resolved.thinkingLevel,
+                },
+              ];
+            }),
+          )
+        : {},
       usage: this.usage,
     };
   }
@@ -573,12 +555,12 @@ export class Runtime {
   private async applyEdited(
     models: ModelsConfiguration,
     roles: Record<string, string>,
-    options: { repairRoles?: boolean; validateRoles?: boolean | string } = {},
+    repairRoles = false,
   ) {
     const config = await this.configuration(
       Bun.YAML.stringify(models, null, 2),
       Bun.YAML.stringify(roles, null, 2),
-      options,
+      repairRoles,
     );
     await this.storeConfiguration(config);
     return this.catalog();
@@ -676,7 +658,17 @@ export class Runtime {
       configured: p.auth === "none" || !!p.apiKey || this.auth!.credentials.list(id).length > 0,
       source: p.apiKey ? ProviderSource.CONFIG : ProviderSource.PROJECT,
     }));
-    const roles = this.resolvedRoles(config);
+    const roles = config.allowed.length
+      ? Object.fromEntries(
+          [...this.roleDefinitions.keys()].map((role) => {
+            const r = this.resolve(config, role);
+            return [
+              role,
+              { provider: r.model.provider, model: r.model.id, thinkingLevel: r.thinkingLevel },
+            ];
+          }),
+        )
+      : {};
     return {
       providers,
       role_definitions: [...this.roleDefinitions.values()],
@@ -765,7 +757,6 @@ export class Runtime {
           await this.configuration(
             config.models,
             Bun.YAML.stringify(params.selectors ?? config.selectors),
-            { validateRoles: false },
           ),
         );
       } catch (error) {
@@ -778,7 +769,6 @@ export class Runtime {
       const config = await this.configuration(
         typeof params.models === "string" ? params.models : Bun.YAML.stringify(params.models),
         typeof params.roles === "string" ? params.roles : Bun.YAML.stringify(params.roles),
-        { validateRoles: params.validate_roles !== false },
       );
       await this.storeConfiguration(config);
       return this.dispatch(IpcMethod.INFO, {}, emit);
@@ -793,7 +783,7 @@ export class Runtime {
       const next = params.models as typeof definition.models;
       if (!next.length) throw new Error("至少保留一个模型");
       definition.models = next;
-      return this.applyEdited(models, roles, { validateRoles: false });
+      return this.applyEdited(models, roles);
     }
     if (method === IpcMethod.PROVIDER_SET) {
       const id = String(params.id);
@@ -811,7 +801,7 @@ export class Runtime {
         patch.models = discovered.map((model) => ({ ...model }) as Record<string, unknown>);
       }
       models.providers = { ...models.providers, [id]: patch as never };
-      return this.applyEdited(models, roles, { repairRoles: true, validateRoles: false });
+      return this.applyEdited(models, roles, true);
     }
     if (method === IpcMethod.PROVIDER_REMOVE) {
       const provider = String(params.provider);
@@ -821,7 +811,7 @@ export class Runtime {
       delete providers[provider];
       if (!Object.keys(providers).length) {
         models.providers = providers;
-        return this.applyEdited(models, roles, { validateRoles: false });
+        return this.applyEdited(models, roles);
       }
       const next: Record<string, string> = {};
       for (const [role, selector] of Object.entries(roles)) {
@@ -829,17 +819,13 @@ export class Runtime {
       }
       if (next.default.startsWith("@")) throw new Error("请先把默认角色切换到其他模型");
       models.providers = providers;
-      return this.applyEdited(models, next, { repairRoles: true, validateRoles: false });
+      return this.applyEdited(models, next, true);
     }
     if (method === IpcMethod.ROLE_SET) {
       const role = validate(agentRoleSchema, params.role, "agent role");
       if (!this.roleDefinitions.has(role)) throw new Error(`Unknown role: ${role}`);
       const { models, roles } = await this.definitions();
-      return this.applyEdited(
-        models,
-        { ...roles, [role]: String(params.selector) },
-        { validateRoles: role },
-      );
+      return this.applyEdited(models, { ...roles, [role]: String(params.selector) });
     }
     if (method === IpcMethod.CREDENTIALS || method === IpcMethod.IMPORT_CREDENTIALS) {
       const credential =
@@ -1396,19 +1382,14 @@ export class Runtime {
         const usageTotals = messages.reduce(
           (acc, message) => {
             if (message.role !== "assistant") return acc;
-            const usage = (message.usage as unknown as Record<string, unknown>) || {};
+            const usage = (message.usage as unknown as Record<string, number>) || {};
             acc.input += Number(usage.input || 0);
             acc.output += Number(usage.output || 0);
             acc.cacheRead += Number(usage.cacheRead || 0);
             acc.total += Number(usage.totalTokens || 0);
-            const cost = usage.cost as Record<string, unknown> | number | undefined;
-            acc.cost +=
-              typeof cost === "number"
-                ? cost
-                : Number((cost as Record<string, unknown> | undefined)?.total || 0);
             return acc;
           },
-          { input: 0, output: 0, cacheRead: 0, total: 0, cost: 0 },
+          { input: 0, output: 0, cacheRead: 0, total: 0 },
         );
         const total_tokens = usageTotals.total;
         return {
@@ -1422,7 +1403,6 @@ export class Runtime {
           output_tokens: usageTotals.output,
           cache_read_tokens: usageTotals.cacheRead,
           cache_miss_tokens: Math.max(0, usageTotals.input - usageTotals.cacheRead),
-          cost: usageTotals.cost,
           review_passed: true,
         };
       } catch (error) {

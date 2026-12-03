@@ -17,7 +17,7 @@ from core.streams import StreamKind, TextSource
 from core.ui import BlockType, StatusLabel
 
 from . import providers
-from .client import MAX_RETRIES, SttEventType, retry_delay, retryable
+from .client import SttEventType, retryable
 from .errors import SttError
 from .google_cloud import DEFAULT_LOCATION, DEFAULT_MODEL, MODEL_OPTIONS
 
@@ -739,8 +739,8 @@ class STTPlugin(Plugin):
                     return
                 attempts += 1
                 state.scheduled = self._successful_end(session, start)
-                if attempts <= MAX_RETRIES and retryable(exc):
-                    if self._cancel.wait(retry_delay(attempts)):
+                if attempts < 3 and retryable(exc):
+                    if self._cancel.wait(0.25 * 2 ** (attempts - 1)):
                         return
                     continue
                 end = max(state.scheduled, state.sent, session.audio.duration)

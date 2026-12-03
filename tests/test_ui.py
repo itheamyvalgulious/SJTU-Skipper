@@ -308,20 +308,3 @@ class TestMathRendering:
 
         html = render_markdown("代码 `$x$` 不动")
         assert "<code>$x$</code>" in html
-
-
-def test_markdown_renders_completion_markers():
-    from core.ui import render_markdown
-
-    inline = render_markdown("步骤 {+补全的 $x$+} 成立。")
-    assert '<span class="md-fill">' in inline
-    assert "补全的" in inline
-
-    block = render_markdown("::: fill\n补完的推导\n\n$$a=b$$\n:::")
-    assert '<div class="md-fill">' in block
-    assert "补完的推导" in block
-    assert "a=b" in block
-
-    extra = render_markdown("::: extra\n课外结论\n:::")
-    assert '<div class="md-extra">' in extra
-    assert "课外结论" in extra

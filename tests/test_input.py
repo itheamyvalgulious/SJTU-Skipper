@@ -556,99 +556,6 @@ class TestSourceManager:
         assert hub.current.video_buffer_limiter.released == 0.0
         mgr.stop()
 
-    def test_media_offset_pads_resumed_session(self, monkeypatch):
-        import plugins.input.sources as sources_mod
-
-        class DummySource:
-            running = True
-            finished = True
-            _prepare_thread = None
-            _download_thread = None
-            _audio_thread = None
-            _video_thread = None
-
-            def __init__(self, spec, **kwargs):
-                self.spec = spec
-
-            def start(self):
-                pass
-
-            def stop(self):
-                pass
-
-        monkeypatch.setattr(sources_mod, "FFmpegSource", DummySource)
-
-        hub = StreamHub(emit=lambda *a, **kw: None)
-        mgr = SourceManager(hub=hub, emit=lambda *a, **kw: None)
-        started_at = time.time() - 7200.0
-        mgr.start(
-            SourceSpec(
-                kind=SourceKind.LIVE,
-                url="https://example.com/live.m3u8",
-                meta={
-                    "media_offset": 7200.0,
-                    "resume_started_at": started_at,
-                },
-                course={"class_id": "live-class"},
-                audio_buffer_limit=100.0,
-                video_buffer_limit=50.0,
-            )
-        )
-        session = hub.current
-        assert session.session_id == "live-class"
-        assert session.started_at == pytest.approx(started_at, abs=1.0)
-        assert session.audio.duration == pytest.approx(7200.0, abs=1.0)
-        assert session.video.duration == pytest.approx(7200.0, abs=1.0)
-        # The skipped span counts as released so the buffer limits do not
-        # deadlock behind the offset.
-        assert session.audio_buffer_limiter.released == pytest.approx(
-            7200.0, abs=1.0
-        )
-        assert session.video_buffer_limiter.released == pytest.approx(
-            7200.0, abs=1.0
-        )
-        assert "media_offset" not in session.meta
-        mgr.stop()
-
-    def test_media_offset_ignored_when_reusing_session(self, monkeypatch):
-        import plugins.input.sources as sources_mod
-
-        class DummySource:
-            running = True
-            finished = True
-            _prepare_thread = None
-            _download_thread = None
-            _audio_thread = None
-            _video_thread = None
-
-            def __init__(self, spec, **kwargs):
-                self.spec = spec
-
-            def start(self):
-                pass
-
-            def stop(self):
-                pass
-
-        monkeypatch.setattr(sources_mod, "FFmpegSource", DummySource)
-
-        hub = StreamHub(emit=lambda *a, **kw: None)
-        hub.start_session("live-class", meta={})
-        hub.current.audio.append(b"\x00" * 16000 * 2)
-        mgr = SourceManager(hub=hub, emit=lambda *a, **kw: None)
-        mgr.start(
-            SourceSpec(
-                kind=SourceKind.LIVE,
-                url="https://example.com/live.m3u8",
-                continue_session=True,
-                meta={"media_offset": 9999.0},
-                course={"class_id": "live-class"},
-            )
-        )
-        # Reused sessions keep their own timeline; the offset must not pad.
-        assert hub.current.audio.duration == pytest.approx(1.0, abs=0.1)
-        mgr.stop()
-
 
 class TestCatalogNoToken:
     def test_no_token_message(self):
@@ -1114,7 +1021,7 @@ class TestInputPluginUI:
             },
         )
         assert result.ok
-        assert result.open_page.startswith("input:session:manual_")
+        assert result.open_page == "input:session"
 
         result2 = ctx.ui.dispatch_action("input.play_url", {"title": "No URL"})
         assert not result2.ok
@@ -1529,7 +1436,7 @@ class TestClassPlayer:
 
         result = self._open_class(ctx, plugin)
         assert result.ok
-        assert result.open_page == "input:session:1-20261105-0800"
+        assert result.open_page == "input:session"
         assert plugin._processing is False
         assert plugin._sources.state == SourceState.IDLE, (
             "selecting a class must not start ffmpeg"
@@ -1660,8 +1567,11 @@ class TestClassPlayer:
         before = plugin._render_session_item()[0]["html"]
         assert 'data-action="input.delete"' in before
         assert "删除板书" in before
-        assert "补完这节课" in before
-        assert 'data-action="input.complete"' in before
+        if failed:
+            assert "继续处理" in before
+            assert 'data-action="input.start_processing"' in before
+        else:
+            assert "继续处理" not in before
         assert not ctx.ui.has_action("input.reprocess")
 
         result = ctx.ui.dispatch_action("input.delete", {})
@@ -1692,12 +1602,12 @@ class TestClassPlayer:
         assert _course(plugin).finished is False
         after = plugin._render_session_item()[0]["html"]
         assert (
-            'class="btn-solid theme-primary" data-action="input.complete"'
+            'class="btn-solid theme-primary" data-action="input.start_processing"'
             in after
         )
         assert 'data-action="input.delete"' not in after
 
-        result = ctx.ui.dispatch_action("input.complete", {})
+        result = ctx.ui.dispatch_action("input.start_processing", {})
 
         assert result.ok
         dispatch.assert_called_once_with()
@@ -1746,9 +1656,8 @@ class TestClassPlayer:
         }
         _course(plugin).streams_loading = False
 
-        page_id = "input:session:1-20261105-0800"
-        ctx.ui.open_page(page_id)
-        blocks = ctx.ui.state()["page_content"][page_id]
+        ctx.ui.open_page("input:session")
+        blocks = ctx.ui.state()["page_content"]["input:session"]
         player = next(block for block in blocks if block["type"] == BlockType.PLAYER)
         assert [src["key"] for src in player["sources"]] == [
             StreamView.MAIN,
@@ -1771,9 +1680,8 @@ class TestClassPlayer:
         session = ctx.streams.start_session(current_navigation().class_id)
         session.meta["total_media_seconds"] = 3600.0
 
-        page_id = "input:session:1-20261105-0800"
-        ctx.ui.open_page(page_id)
-        blocks = ctx.ui.state()["page_content"][page_id]
+        ctx.ui.open_page("input:session")
+        blocks = ctx.ui.state()["page_content"]["input:session"]
         assert not [b for b in blocks if b["type"] == BlockType.PLAYER], (
             "recordings are processed at full speed: no in-page player"
         )
@@ -1782,9 +1690,8 @@ class TestClassPlayer:
 
         session.meta["media_name"] = "clip.mp4"
         _course(plugin).finished = True
-        page_id = "input:session:1-20261105-0800"
-        ctx.ui.open_page(page_id)
-        blocks = ctx.ui.state()["page_content"][page_id]
+        ctx.ui.open_page("input:session")
+        blocks = ctx.ui.state()["page_content"]["input:session"]
         links = [
             b
             for b in blocks
@@ -2273,248 +2180,13 @@ class TestProcessingQueue:
             assert not course.finished
             assert plugin._find_finished_class(job.id) is None
             assert session.transcript[0].text == "保留识别结果"
-            assert "补完这节课" in plugin._render_session_item()[0]["html"]
+            assert "开始处理" in plugin._render_session_item()[0]["html"]
 
             assert ctx.ui.dispatch_action("input.start_processing", {}).ok
             assert plugin._active_job is not job
             assert len(started) == 2
         finally:
             plugin.teardown()
-
-    def _interrupt_record(self, ctx, class_id, *, cancelled=True, ended=0.0):
-        path = ctx.data_dir / "sessions" / class_id / "meta.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {
-                    "session_id": class_id,
-                    "started_at": time.time() - 1800.0,
-                    "ended_at": ended,
-                    "meta": {
-                        "class_id": class_id,
-                        "kind": SourceKind.LIVE,
-                        **({"processing_cancelled": True} if cancelled else {}),
-                    },
-                },
-                ensure_ascii=False,
-            )
-        )
-
-    def test_interrupted_class_shows_continue(self, monkeypatch):
-        ctx, plugin, _started = self._setup(monkeypatch)
-        try:
-            self._open(ctx, plugin, "class-int", "中断的课")
-            self._interrupt_record(ctx, "class-int")
-            html = plugin._render_session_item()[0]["html"]
-            assert "补完这节课" in html
-            assert "已取消" in html
-        finally:
-            plugin.teardown()
-
-    def test_interrupted_live_resume_carries_offset(self, monkeypatch):
-        ctx, plugin, started = self._setup(monkeypatch)
-        try:
-            self._open(ctx, plugin, "class-int", "中断的课")
-            self._interrupt_record(ctx, "class-int")
-            cls = dict(current_navigation().class_meta)
-            cls["kind"] = SourceKind.LIVE
-            cls["live_id"] = "L1"
-            current_navigation().class_meta = cls
-            _course(plugin).cls = cls
-            _course(plugin).streams = {
-                StreamView.MAIN: "https://example.com/live.m3u8"
-            }
-            _course(plugin).streams_loading = False
-            monkeypatch.setattr(plugin, "_probe_job_durations", lambda job: None)
-
-            assert ctx.ui.dispatch_action("input.start_processing", {}).ok
-            job = plugin._active_job
-            assert job is not None
-            deadline = time.monotonic() + 5
-            while not started and time.monotonic() < deadline:
-                time.sleep(0.01)
-            spec = started[-1]
-            assert spec.kind is SourceKind.LIVE
-            assert spec.meta["media_offset"] > 1700.0
-            assert spec.meta["resume_started_at"] > 0
-        finally:
-            plugin.teardown()
-
-    def test_recording_resume_replays_without_offset(self, monkeypatch):
-        ctx, plugin, started = self._setup(monkeypatch)
-        try:
-            self._open(ctx, plugin, "class-rec", "中断的录播")
-            self._interrupt_record(ctx, "class-rec")
-            _course(plugin).streams = {StreamView.MAIN: "https://example.com/r.mp4"}
-            _course(plugin).streams_loading = False
-            monkeypatch.setattr(plugin, "_probe_job_durations", lambda job: None)
-
-            assert ctx.ui.dispatch_action("input.start_processing", {}).ok
-            deadline = time.monotonic() + 5
-            while not started and time.monotonic() < deadline:
-                time.sleep(0.01)
-            spec = started[-1]
-            assert spec.kind is SourceKind.RECORDING
-            # Recordings replay from the beginning; persisted coverage skips
-            # the already-processed ranges, so no timeline padding is needed.
-            assert "media_offset" not in spec.meta
-        finally:
-            plugin.teardown()
-
-    def test_teardown_marks_busy_session_cancelled(self, monkeypatch):
-        ctx, plugin, _started = self._setup(monkeypatch)
-        self._open(ctx, plugin, "class-t", "进行中的课")
-        _course(plugin).streams = {StreamView.MAIN: "https://example.com/t.mp4"}
-        _course(plugin).streams_loading = False
-        monkeypatch.setattr(plugin, "_probe_job_durations", lambda job: None)
-        ctx.ui.dispatch_action("input.start_processing", {})
-        session = ctx.streams.start_session(
-            "class-t",
-            meta={"class_id": "class-t", "kind": SourceKind.RECORDING},
-        )
-        job = plugin._active_job
-        job.session_id = session.session_id
-        assert ctx.events.flush()
-
-        plugin.teardown()
-        assert ctx.events.flush()
-
-        data = json.loads(
-            (ctx.data_dir / "sessions" / "class-t" / "meta.json").read_text()
-        )
-        assert data["meta"].get("processing_cancelled") is True
-        assert data.get("ended_at") == 0
-        assert plugin._interrupted_record("class-t") is not None
-
-    def test_fill_media_parts_skips_covered_and_offsets(self, monkeypatch):
-        ctx, plugin, _started = self._setup(monkeypatch)
-        try:
-            sid = "class-fill"
-            session_dir = ctx.data_dir / "sessions" / sid
-            media_dir = session_dir / "media"
-            media_dir.mkdir(parents=True)
-            part2 = media_dir / "266525_085019.mp4"
-            part2.write_bytes(b"fake")
-            meta = {
-                "media_parts": [
-                    {
-                        "path": str(media_dir / "266141_075458.mp4"),
-                        "video_id": "266141",
-                        "offset": 0.0,
-                        "duration": 3307.0,
-                        "recording_begin": "2026-11-30 07:55:00",
-                        "recording_end": "2026-11-30 08:50:00",
-                    }
-                ]
-            }
-            # Part 1 fully covered; part 2 (no persisted media_part) uncovered.
-            (session_dir / "coverage.json").write_text(
-                json.dumps(
-                    {
-                        "audio": [[0.0, 3307.0]],
-                        "video": [[0.0, 3307.0]],
-                    }
-                )
-            )
-            recordings = [
-                {
-                    "video_id": "266141",
-                    "begin": "2026-11-30 07:55:00",
-                    "end": "2026-11-30 08:50:00",
-                },
-                {
-                    "video_id": "266525",
-                    "begin": "2026-11-30 08:50:00",
-                    "end": "2026-11-30 09:50:00",
-                },
-            ]
-            parts = plugin._fill_media_parts(sid, meta, recordings)
-            assert [part["video_id"] for part in parts] == ["266525"]
-            part = parts[0]
-            # The missing media_part gets the cumulative offset and finds the
-            # local download by video_id glob.
-            assert part["offset"] == pytest.approx(3307.0)
-            assert part["path"] == str(part2)
-            assert part["duration"] == pytest.approx(3600.0)
-        finally:
-            plugin.teardown()
-
-    def test_fill_media_parts_catalog_fallback(self, monkeypatch):
-        ctx, plugin, _started = self._setup(monkeypatch)
-        try:
-            sid = "class-fill2"
-            session_dir = ctx.data_dir / "sessions" / sid
-            media_dir = session_dir / "media"
-            media_dir.mkdir(parents=True)
-            local = media_dir / "266141_075458.mp4"
-            local.write_bytes(b"fake")
-            meta = {
-                "media_parts": [
-                    {
-                        "path": str(local),
-                        "video_id": "266141",
-                        "offset": 0.0,
-                        "duration": 3307.0,
-                    }
-                ]
-            }
-            (session_dir / "coverage.json").write_text(
-                json.dumps({"audio": [[0.0, 100.0]], "video": []})
-            )
-            parts = plugin._fill_media_parts(sid, meta, [])
-            assert [part["video_id"] for part in parts] == ["266141"]
-            assert parts[0]["path"] == str(local)
-        finally:
-            plugin.teardown()
-
-    def test_fill_media_parts_all_covered_returns_empty(self, monkeypatch):
-        ctx, plugin, _started = self._setup(monkeypatch)
-        try:
-            sid = "class-fill3"
-            session_dir = ctx.data_dir / "sessions" / sid
-            session_dir.mkdir(parents=True)
-            meta = {
-                "media_parts": [
-                    {
-                        "path": "/nonexistent.mp4",
-                        "video_id": "1",
-                        "offset": 0.0,
-                        "duration": 100.0,
-                    }
-                ]
-            }
-            (session_dir / "coverage.json").write_text(
-                json.dumps({"audio": [[0.0, 100.0]], "video": [[0.0, 100.0]]})
-            )
-            recordings = [
-                {
-                    "video_id": "1",
-                    "begin": "2026-11-30 07:55:00",
-                    "end": "2026-11-30 08:00:00",
-                }
-            ]
-            # `recordings` non-empty → "nothing to fill" must look like an
-            # empty plan, not a catalog fallback.
-            assert plugin._fill_media_parts(sid, meta, recordings) == []
-        finally:
-            plugin.teardown()
-
-    def test_teardown_leaves_finished_session_clean(self, monkeypatch):
-        ctx, plugin, _started = self._setup(monkeypatch)
-        session = ctx.streams.start_session(
-            "class-done",
-            meta={"class_id": "class-done", "kind": SourceKind.RECORDING},
-        )
-        ctx.streams.end_session("playback finished")
-        assert ctx.events.flush()
-
-        plugin.teardown()
-
-        data = json.loads(
-            (ctx.data_dir / "sessions" / "class-done" / "meta.json").read_text()
-        )
-        assert data["meta"].get("processing_cancelled") is not True
-        assert data.get("ended_at") > 0
 
     def test_failed_session_is_not_finished(self, tmp_path):
         ctx = _make_context(tmp_path)
@@ -3166,170 +2838,3 @@ def test_canceled_prefetch_does_not_restart_download(monkeypatch) -> None:
     source.start()
     assert not source.running
     source.prepare.assert_not_called()
-
-
-def test_paused_standalone_and_interrupted_show_complete_and_delete(tmp_path) -> None:
-    ctx = _make_context(tmp_path)
-    plugin = InputPlugin()
-    plugin.setup(ctx)
-    try:
-        sid = "1-20261130-0955"
-        cls = {
-            "id": sid,
-            "kind": SourceKind.RECORDING,
-            "course": "1",
-            "name": "数学分析",
-            "label": "11-30 09:55-11:50",
-            "videos": ["v1"],
-        }
-        current_navigation().class_id = sid
-        current_navigation().class_meta = dict(cls)
-        plugin._fill_target = sid
-        plugin._processing = False
-
-        standalone_html = plugin._render_session_item()[0]["html"]
-        assert "补完这节课" in standalone_html
-        assert "继续处理" not in standalone_html
-        assert 'data-action="input.delete"' in standalone_html
-
-        plugin._fill_target = ""
-        directory = tmp_path / "sessions" / sid
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "meta.json").write_text(
-            json.dumps(
-                {
-                    "session_id": sid,
-                    "started_at": 1.0,
-                    "ended_at": 0,
-                    "meta": {"class_id": sid, "processing_cancelled": True},
-                }
-            )
-        )
-        (directory / "transcript.jsonl").write_text('{"start":0,"end":10,"text":"hi"}\n')
-        interrupted_html = plugin._render_session_item()[0]["html"]
-        assert "补完这节课" in interrupted_html
-        assert 'data-action="input.delete"' in interrupted_html
-    finally:
-        plugin.teardown()
-
-
-def test_finished_session_persists_and_renders_media_duration(tmp_path) -> None:
-    from core.coverage import CoverageStore
-    from plugins.input.plugin import _Course
-
-    ctx = _make_context(tmp_path)
-    ctx.services.register("stt", SimpleNamespace(enabled=lambda: True, status=lambda: {}))
-    ctx.services.register("vlm", SimpleNamespace(enabled=lambda: True))
-    plugin = InputPlugin()
-    plugin.setup(ctx)
-    try:
-        sid = "1-20261130-0955"
-        cls = {
-            "id": sid,
-            "kind": SourceKind.RECORDING,
-            "name": "数学分析",
-            "label": "11-30 09:55-11:50",
-            "videos": ["v1"],
-        }
-        directory = tmp_path / "sessions" / sid
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "meta.json").write_text(
-            json.dumps(
-                {
-                    "session_id": sid,
-                    "started_at": 1.0,
-                    "ended_at": 2.0,
-                    "meta": {
-                        "class_id": sid,
-                        "kind": SourceKind.RECORDING,
-                        "media_parts": [{"offset": 0.0, "duration": 3600.0}],
-                    },
-                }
-            )
-        )
-        CoverageStore(tmp_path, sid).mark(MediaKind.AUDIO, 0.0, 3600.0)
-        CoverageStore(tmp_path, sid).mark(MediaKind.VIDEO, 0.0, 3600.0)
-        current_navigation().class_id = sid
-        current_navigation().class_meta = dict(cls)
-        plugin._courses[sid] = _Course(
-            cls=dict(cls),
-            session_id=sid,
-            session_meta=plugin._load_session_meta(sid),
-            finished=True,
-        )
-        blocks = plugin._render_session()
-        progress_blocks = [b for b in blocks if b["type"] == BlockType.PROGRESS]
-        stt_block = next(b for b in progress_blocks if b["label"].startswith("STT 进度"))
-        assert "待获取时长" not in stt_block["label"]
-        assert "1:00:00 / 1:00:00" in stt_block["label"]
-        assert stt_block["value"] == pytest.approx(1.0)
-        saved = json.loads((directory / "meta.json").read_text("utf-8"))
-        assert saved["meta"]["total_media_seconds"] == pytest.approx(3600.0)
-    finally:
-        plugin.teardown()
-
-
-def test_complete_detects_and_fills_unresolved_visual_errors(monkeypatch, tmp_path):
-    from core.coverage import CoverageStore
-
-    ctx = _make_context(tmp_path)
-    plugin = InputPlugin()
-    plugin.setup(ctx)
-    try:
-        sid = "complex-analysis"
-        session_dir = ctx.data_dir / "sessions" / sid
-        session_dir.mkdir(parents=True)
-        meta = {
-            "class_id": sid,
-            "kind": SourceKind.RECORDING,
-            "media_parts": [
-                {"video_id": "v1", "offset": 0.0, "duration": 3600.0},
-                {"video_id": "v2", "offset": 3600.0, "duration": 3600.0},
-            ],
-        }
-        (session_dir / "meta.json").write_text(
-            json.dumps({"session_id": sid, "started_at": 1.0, "ended_at": 2.0, "meta": meta}),
-            encoding="utf-8",
-        )
-        # Audio 100% covered, video sparse, with one unresolved VLM error in part 2.
-        CoverageStore(tmp_path, sid).mark(MediaKind.AUDIO, 0.0, 7200.0)
-        CoverageStore(tmp_path, sid).mark(MediaKind.VIDEO, 0.0, 20.0)
-        (session_dir / "visual.jsonl").write_text(
-            json.dumps(
-                {
-                    "start": 6578.5,
-                    "end": 6598.5,
-                    "error": {
-                        "code": "thinking_loop",
-                        "message": "VLM transcription repeated after 3 attempts",
-                        "attempts": 3,
-                    },
-                }
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        ctx.services.register(
-            "notes",
-            SimpleNamespace(
-                status=lambda s: {"phase": "published", "failed_chunks": 0},
-                start=lambda s: False,
-            ),
-        )
-        assert plugin._uncovered_seconds(sid, meta) == pytest.approx(20.0)
-        assert plugin._class_has_missing(sid) is True
-
-        recordings = [
-            {"video_id": "v1", "begin": "2026-12-01 08:00:00", "end": "2026-12-01 09:00:00"},
-            {"video_id": "v2", "begin": "2026-12-01 09:00:00", "end": "2026-12-01 10:00:00"},
-        ]
-        parts = plugin._fill_media_parts(sid, meta, recordings)
-        assert [p["video_id"] for p in parts] == ["v2"]
-
-        # Once the failed window is covered on retry, the gap disappears.
-        CoverageStore(tmp_path, sid).mark(MediaKind.VIDEO, 6578.5, 6598.5)
-        assert plugin._uncovered_seconds(sid, meta) == pytest.approx(0.0)
-        assert plugin._class_has_missing(sid) is False
-        assert plugin._fill_media_parts(sid, meta, recordings) == []
-    finally:
-        plugin.teardown()

@@ -28,14 +28,6 @@ class SttEventType(StrEnum):
 
 
 RETRY_STATUSES = frozenset((429, 502, 503, 504))
-MAX_RETRIES = 4
-RETRY_BASE_DELAY = 0.25
-
-
-def retry_delay(retry_number: int) -> float:
-    """Return exponential backoff delay in seconds for 1-based retry_number."""
-
-    return RETRY_BASE_DELAY * (2 ** (retry_number - 1))
 
 
 def retryable(error: BaseException) -> bool:
@@ -161,7 +153,7 @@ class STTClient:
         return {"language": self._language, "context": context}
 
     def transcribe(self, wav: bytes, *, language: str, context: str) -> dict[str, Any]:
-        for attempt in range(MAX_RETRIES + 1):
+        for attempt in range(3):
             if self._cancel.is_set():
                 raise SttError("The STT request was cancelled.")
             try:
@@ -196,15 +188,15 @@ class STTClient:
                     raise SttError(
                         "The STT service returned an invalid transcription."
                     ) from exc
-            except httpx2.TransportError as exc:
+            except (httpx2.ConnectError, httpx2.ConnectTimeout) as exc:
                 error = SttError(str(exc), connection_failed=True)
             except httpx2.HTTPError as exc:
                 raise SttError(str(exc)) from exc
             except SttError as exc:
                 error = exc
-            if attempt >= MAX_RETRIES or not retryable(error):
+            if attempt == 2 or not retryable(error):
                 raise error
-            if self._cancel.wait(retry_delay(attempt + 1)):
+            if self._cancel.wait(0.25 * (2**attempt)):
                 raise SttError("The STT request was cancelled.")
         raise AssertionError("Unreachable retry state.")
 

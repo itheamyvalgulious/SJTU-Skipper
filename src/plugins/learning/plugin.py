@@ -52,7 +52,7 @@ class LearningPlugin(Plugin):
     requires = ("settings", "agent")
     provides = ("learning",)
     action_namespace = "learning"
-    optional_requires = ("conversation",)
+    optional_requires = ("conversation", "teaching")
 
     def __init__(self) -> None:
         self.ctx: PluginContext | None = None

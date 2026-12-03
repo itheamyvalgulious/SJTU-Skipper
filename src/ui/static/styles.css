@@ -718,12 +718,6 @@ body.resizing {
   flex-shrink: 0;
   white-space: nowrap;
 }
-.tabs-body {
-  /* Tab panels are flex children of the .vstack wrapper: without this they
-     refuse to shrink below their content width, so a wide table would push
-     the whole page sideways instead of scrolling inside .table-responsive. */
-  min-width: 0;
-}
 .settings-pages > .tabs-body {
   min-width: 0;
   padding: 0;
@@ -849,33 +843,6 @@ body.resizing {
   max-width: 100%;
   height: auto;
   border-radius: 12px;
-}
-.md-fill {
-  border-bottom: 1px dashed var(--border-strong, var(--border-subtle));
-  background: var(--layer);
-  border-radius: 3px;
-}
-.markdown span.md-fill {
-  padding-inline: 0.12em;
-  border-inline-start: none;
-  margin-block: 0;
-}
-.markdown div.md-fill,
-.markdown div.md-extra {
-  border-inline-start: 3px solid var(--border-strong, var(--border-subtle));
-  padding-inline-start: 0.75em;
-  margin-block: 0.5em;
-}
-.markdown div.md-extra {
-  border-inline-start-style: dotted;
-  color: var(--fg-2, inherit);
-}
-.markdown div.md-extra::before {
-  content: "课外补充";
-  display: block;
-  font-size: 0.75em;
-  letter-spacing: 0.08em;
-  color: var(--fg-3, inherit);
 }
 .katex-display {
   max-width: 100%;
@@ -1229,22 +1196,16 @@ li:is(:hover, :focus-within) > .queue-actions {
   outline: none;
 }
 
-/* ---- Conversation / tutor pages ----
-   ``conversation-page`` is applied to #page-content itself, which is a flex
-   child of the centre column.  Setting a max-width with ``margin-inline:
-   auto`` here cancels the flex stretch and turns the whole scroll container
-   into a shrink-to-fit column (it then sized itself to ~1040px regardless of
-   the viewport).  Keep the container full width; only the blocks are laid
-   out, so the chat actually uses the space it is given. */
-#page-content.conversation-page {
-  max-width: none;
-  margin-inline: 0;
+/* ---- Conversation / tutor pages ---- */
+.conversation-page {
+  max-width: 960px;
+  margin-inline: auto;
   padding-block: 8px 16px;
 }
 .conversation-page > .block {
-  max-width: none;
+  max-width: 860px;
   width: 100%;
-  margin-inline: 0;
+  margin-inline: auto;
 }
 .conversation-page .block + .block {
   margin-block-start: 14px;
@@ -1264,22 +1225,15 @@ li:is(:hover, :focus-within) > .queue-actions {
   flex-direction: column;
   gap: 16px;
   padding-block: 4px;
-  /* The message list carries the ``prose`` class for markdown typography;
-     keep the reading-width rule from capping the chat column. */
-  max-width: none;
-  margin-inline: 0;
 }
 .conv-row {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-width: 100%;
+  max-width: 78%;
   min-width: 0;
 }
-/* Student's own lines stay inset from the right edge so long replies remain
-   distinguishable from the tutor's full-width answers. */
 .conv-user {
-  max-width: 88%;
   align-self: flex-end;
   align-items: flex-end;
 }

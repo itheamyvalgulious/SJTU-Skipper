@@ -33,7 +33,7 @@ from typing import Any
 
 import httpx2
 
-from .client import MAX_RETRIES, retry_delay, retryable
+from .client import retryable
 from .credentials import GoogleTokenProvider
 from .errors import SttError
 
@@ -334,9 +334,10 @@ class GoogleProvider:
                 break
             except SttError as exc:
                 attempts += 1
-                if attempts > MAX_RETRIES or not retryable(exc):
+                if attempts >= 3 or not retryable(exc):
                     raise
-                if self._cancel.wait(retry_delay(attempts)):
+                delay = 0.25 * 2 ** (attempts - 1)
+                if self._cancel.wait(delay):
                     raise SttError("The STT request was cancelled.") from exc
         used = client.used_config
         return {

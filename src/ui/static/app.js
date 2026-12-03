@@ -2950,18 +2950,12 @@
         row.dataset.signature = signature;
         row.title = item.subtitle || "";
         const content = el("div", { class: "flex-grow-1 min-w-0" }, [
-          el("div", { class: "d-flex align-items-center gap-2 flex-wrap" }, [
-            el("span", { class: "text-break", text: item.title }),
-            item.subtitle
-              ? el("span", {
-                  class: `badge theme-${item.theme || "secondary"} flex-shrink-0`,
-                  role: "status",
-                  text: item.subtitle,
-                })
-              : null,
-          ]),
+          el("div", { class: "text-break", text: item.title }),
           item.detail ? el("div", { class: "fg-2 text-break", text: item.detail }) : null,
           item.progress ? el("div", { class: "fg-2 mt-1", text: item.progress }) : null,
+          item.subtitle
+            ? el("span", { class: "visually-hidden", role: "status", text: item.subtitle })
+            : null,
         ]);
         row.replaceChildren(
           el("span", {
@@ -3010,32 +3004,14 @@
     $(".queue-summary", root).textContent =
       `${STATUS_LABEL.RUNNING} ${tasks.length - pending} 个，${STATUS_LABEL.QUEUED} ${pending} 个`;
     renderQueue(
-      tasks.map((task, index) => {
-        const actions = task.actions?.length
-          ? task.actions
-          : task.cancel
-            ? [
-                {
-                  action: task.cancel.action,
-                  label: "终止",
-                  icon: "x",
-                  theme: "danger",
-                  value: task.cancel.payload || {},
-                },
-              ]
-            : [];
-        return {
-          id: task.id ?? index,
-          title: task.title || task.label || "任务",
-          detail: task.detail,
-          progress: task.progress ?? (task.session_id ? `会话：${task.session_id}` : ""),
-          subtitle:
-            task.subtitle ||
-            (task.state === TASK_STATE.PENDING ? STATUS_LABEL.QUEUED : STATUS_LABEL.RUNNING),
-          theme: task.theme || (task.state === TASK_STATE.PENDING ? "secondary" : "primary"),
-          actions,
-        };
-      }),
+      tasks.map((task, index) => ({
+        id: task.id ?? index,
+        title: task.label || "任务",
+        detail: task.detail,
+        progress: task.session_id ? `会话：${task.session_id}` : "",
+        subtitle: task.state === TASK_STATE.PENDING ? STATUS_LABEL.QUEUED : STATUS_LABEL.RUNNING,
+        theme: task.state === TASK_STATE.PENDING ? "secondary" : "primary",
+      })),
       $(".queue-list", root),
     );
     return root;

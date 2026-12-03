@@ -6,8 +6,7 @@ import logging
 from collections import Counter
 from pathlib import Path
 
-from core.coverage import CoverageStore
-from core.streams import MediaKind, StreamKind
+from core.streams import StreamKind
 
 logger = logging.getLogger("lecture_agent.plugin.notes")
 
@@ -23,7 +22,7 @@ def read_log(path: Path) -> list[dict]:
     if not path.exists():
         return []
     try:
-        raw = path.read_bytes().decode("utf-8", errors="replace")
+        raw = path.read_text(encoding="utf-8")
     except OSError:
         return []
     records: list[dict] = []
@@ -48,7 +47,6 @@ def read_log(path: Path) -> list[dict]:
 def collect_material(ctx, session_id: str) -> list[dict]:
     result = []
     session = ctx.streams.get_session(session_id)
-    video_cov = CoverageStore(ctx.data_dir, session_id).coverage(MediaKind.VIDEO)
     for stream, filename in (
         (StreamKind.TRANSCRIPT, "transcript.jsonl"),
         (StreamKind.VISUAL, "visual.jsonl"),
@@ -77,14 +75,6 @@ def collect_material(ctx, session_id: str) -> list[dict]:
                     records.append(record)
         for record in records:
             if stream == StreamKind.VISUAL and record.get("error"):
-                start, end = record.get("start"), record.get("end")
-                if (
-                    start is not None
-                    and end is not None
-                    and float(end) > float(start)
-                    and video_cov.covers(float(start), float(end))
-                ):
-                    continue
                 error = record["error"]
                 record = {
                     **record,

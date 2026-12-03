@@ -2334,8 +2334,8 @@ test("discover reads the endpoint model list", async () => {
         id: "plain",
         contextWindow: 64_000,
         maxTokens: 4_000,
-        input: ["text", "image"],
-        reasoning: true,
+        input: ["text"],
+        reasoning: false,
       },
       {
         id: "proof",
@@ -2408,8 +2408,9 @@ test("provider_set remaps roles left dangling by the last provider removal", asy
       () => {},
     );
     expect(added.providers.map((provider) => provider.id)).toEqual(["third"]);
-    expect(added.selectors.default).toBe("third/plain");
-    expect(added.roles.default).toMatchObject({ provider: "third", model: "plain" });
+    // proof satisfies the image-capable board_recognition role, so it wins.
+    expect(added.selectors.default).toBe("third/proof");
+    expect(added.roles.default).toMatchObject({ provider: "third", model: "proof" });
     for (const [role, selector] of Object.entries(added.selectors)) {
       if (role === AgentRole.DEFAULT) continue;
       expect(selector).toBe("@default");
@@ -2698,84 +2699,6 @@ test("registered roles prune stale settings and preserve custom assignments", as
         fixture.emit,
       ),
     ).rejects.toThrow("Unknown role");
-  } finally {
-    await fixture.close();
-  }
-});
-
-test("saving provider and models skips role validation until roles are configured", async () => {
-  const fixture = await catalogFixture();
-  try {
-    await fixture.runtime.dispatch(IpcMethod.PROVIDER_REMOVE, { provider: "second" }, () => {});
-    await fixture.runtime.dispatch(IpcMethod.PROVIDER_REMOVE, { provider: "local" }, () => {});
-
-    // Adding a text-only provider with validate_roles=false succeeds even though
-    // board_recognition requires image input and default points to a removed model.
-    const info = await fixture.runtime.dispatch(
-      IpcMethod.CONFIGURE,
-      {
-        models: {
-          providers: {
-            textonly: {
-              baseUrl: `${fixture.base}/v1`,
-              api: "openai-completions",
-              auth: "none",
-              models: [{ id: "plain", input: ["text"] }],
-            },
-          },
-        },
-        roles: { default: "local/proof:off", board_recognition: "@default" },
-        validate_roles: false,
-      },
-      () => {},
-    );
-    expect(info).toMatchObject({
-      providers: [{ id: "textonly" }],
-      roles: {},
-    });
-
-    // Updating models on that provider also succeeds without role validation.
-    const updated = await fixture.runtime.dispatch(
-      IpcMethod.MODELS_SET,
-      {
-        provider: "textonly",
-        models: [
-          { id: "plain", input: ["text"] },
-          { id: "vision", input: ["text", "image"] },
-        ],
-      },
-      () => {},
-    );
-    expect(updated.providers[0].models.map((m) => m.id)).toEqual(["plain", "vision"]);
-
-    // Configuring default role validates that role, without blocking on board_recognition.
-    const configuredDefault = await fixture.runtime.dispatch(
-      IpcMethod.ROLE_SET,
-      { role: "default", selector: "textonly/plain" },
-      () => {},
-    );
-    expect(configuredDefault.roles.default).toMatchObject({ provider: "textonly", model: "plain" });
-    expect(configuredDefault.roles.board_recognition).toBeUndefined();
-
-    // Configuring board_recognition to a text-only model is rejected.
-    await expect(
-      fixture.runtime.dispatch(
-        IpcMethod.ROLE_SET,
-        { role: "board_recognition", selector: "textonly/plain" },
-        () => {},
-      ),
-    ).rejects.toThrow("requires image input");
-
-    // Configuring board_recognition to the vision model succeeds.
-    const configuredBoard = await fixture.runtime.dispatch(
-      IpcMethod.ROLE_SET,
-      { role: "board_recognition", selector: "textonly/vision" },
-      () => {},
-    );
-    expect(configuredBoard.roles.board_recognition).toMatchObject({
-      provider: "textonly",
-      model: "vision",
-    });
   } finally {
     await fixture.close();
   }

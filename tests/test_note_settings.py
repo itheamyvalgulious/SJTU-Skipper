@@ -3,15 +3,12 @@ from types import SimpleNamespace
 from core.ui import UIManager
 from plugins.notes.pipeline import NotesPipeline
 from plugins.settings.store import SettingsService, SettingsStore
-from tests.support import FakeLLM
 
 
 def test_pipeline_registers_generation_settings(tmp_path):
     settings = SettingsService(SettingsStore(tmp_path / "settings.json"))
     services = {"settings": settings, "agent": SimpleNamespace()}
     ctx = SimpleNamespace(
-        plugin_id="notes",
-        llm=FakeLLM(),
         data_dir=tmp_path,
         require=services.__getitem__,
         register_service=services.__setitem__,
@@ -46,7 +43,6 @@ def test_notes_settings_share_one_form(tmp_path):
     runtime = build_runtime(
         load_config(data_dir=tmp_path),
         plugins=[SettingsPlugin(), AgentPlugin(), ReaderPlugin(), NotesPlugin()],
-        llm=FakeLLM(),
     )
     runtime.start()
     try:

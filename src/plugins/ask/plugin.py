@@ -60,7 +60,7 @@ class AskService:
 class AskPlugin(Plugin):
     id = "ask"
     requires = ("settings", "agent", "reader")
-    optional_requires = ("notes", "llm")
+    optional_requires = ("notes",)
     provides = ("ask",)
     uses_actions = (MESSAGE_ACTION,)
 
@@ -282,7 +282,6 @@ class AskPlugin(Plugin):
                 finally:
                     with self._active_lock:
                         self._active.discard(session.id)
-        self._record_cost(path, intensity, result)
 
         self.ctx.logger.info(
             "ask %s finished in %.1fs: intensity=%s steps=%s tokens=%s error=%s",
@@ -296,40 +295,6 @@ class AskPlugin(Plugin):
         if result.error:
             raise RuntimeError(result.error)
         return result.final_message.strip() or "（模型没有返回内容）"
-
-    def _class_id(self, path: str) -> str:
-        try:
-            relative = (
-                Path(path).resolve().relative_to((self.ctx.data_dir / "sessions").resolve())
-            )
-            return relative.parts[0]
-        except (ValueError, IndexError):
-            return "shared"
-
-    def _record_cost(self, path: str, intensity: AskIntensity, result) -> None:
-        ledger = self.ctx.service("cost")
-        if ledger is None:
-            return
-        part = (
-            "ask_instant"
-            if intensity == AskIntensity.INSTANT
-            else "ask_research"
-        )
-        try:
-            ledger.record(
-                self._class_id(path),
-                part,
-                role=part,
-                usage={
-                    "input": result.input_tokens,
-                    "cache_read": result.cache_read_tokens,
-                    "cache_miss": result.cache_miss_tokens,
-                    "output": result.output_tokens,
-                },
-                cost=float(getattr(result, "cost", 0.0) or 0.0),
-            )
-        except Exception:  # noqa: BLE001
-            self.ctx.logger.warning("cost accounting failed", exc_info=True)
 
     def _profile(self, intensity: AskIntensity) -> AgentProfile:
         return AgentProfile(

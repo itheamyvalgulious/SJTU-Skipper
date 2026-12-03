@@ -458,7 +458,6 @@ class AgentService:
                         output_tokens=int(values.get("output_tokens") or 0),
                         cache_read_tokens=int(values.get("cache_read_tokens") or 0),
                         cache_miss_tokens=int(values.get("cache_miss_tokens") or 0),
-                        cost=float(values.get("cost") or 0.0),
                         tool_calls_made=calls,
                         finish_reason=FinishReason(
                             values.get("finish_reason") or FinishReason.STOP

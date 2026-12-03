@@ -952,23 +952,8 @@ class SourceManager:
                 and current.session_id == session_id
                 and current.ended_at is None
             )
-            # Restarted live processing resumes at the live edge: the seconds
-            # that elapsed while the app was down become a media gap, so the
-            # timeline still lines up with persisted transcripts and coverage.
-            media_offset = max(
-                0.0, float(meta.pop("media_offset", 0.0) or 0.0)
-            )
-            if reuse:
-                media_offset = 0.0
-            resume_started = (
-                float(meta.get("resume_started_at") or 0.0) if media_offset else 0.0
-            )
             if not reuse:
-                current = self._hub.start_session(
-                    session_id,
-                    meta=meta,
-                    started_at=resume_started or None,
-                )
+                current = self._hub.start_session(session_id, meta=meta)
             else:
                 current.meta.update(meta)
             current.input_done = False
@@ -979,20 +964,13 @@ class SourceManager:
                 max(spec.audio_buffer_limit, current.audio_buffer_limiter.limit)
                 if reuse
                 else spec.audio_buffer_limit,
-                released=(
-                    current.audio_buffer_limiter.released if reuse else media_offset
-                ),
+                released=current.audio_buffer_limiter.released if reuse else 0.0,
                 fail_closed=True,
             )
             current.video_buffer_limiter.configure(
                 spec.video_buffer_limit,
-                released=(
-                    current.video_buffer_limiter.released if reuse else media_offset
-                ),
+                released=current.video_buffer_limiter.released if reuse else 0.0,
             )
-            if media_offset:
-                current.audio.discard(media_offset)
-                current.video.discard(media_offset)
 
             media_dir = None
             if self._media_root is not None:

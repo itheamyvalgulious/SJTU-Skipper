@@ -120,13 +120,6 @@ class _ScopedUI(UIManager):
             plugin_id=plugin_id or self._scope_plugin_id,
         )
 
-    def register_page_factory(
-        self, prefix: str, factory: Any, *, plugin_id: str = ""
-    ) -> None:
-        super().register_page_factory(
-            prefix, factory, plugin_id=plugin_id or self._scope_plugin_id
-        )
-
     def register_action(
         self, action_id: str, handler: Any, *, plugin_id: str = ""
     ) -> None:

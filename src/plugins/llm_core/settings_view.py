@@ -10,7 +10,6 @@ from typing import Any, Mapping
 from core.ui import BlockType, FormInputType
 
 PAGE_ID = "llm:configuration"
-COST_PAGE = "cost:main"
 
 # Endpoint presets: protocol, auth mode and URL are decided here so the UI never
 # asks the user to remember spellings.
@@ -234,19 +233,6 @@ class SettingsView:
                 },
             )
 
-        blocks.append(
-            {
-                "type": BlockType.BUTTONS,
-                "buttons": [
-                    {
-                        "label": "查看计费",
-                        "action": "ui.open_page",
-                        "value": {"page_id": COST_PAGE},
-                        "class": "btn-outline theme-secondary",
-                    }
-                ],
-            }
-        )
         blocks.append({"type": BlockType.MARKDOWN, "text": "### 角色分配"})
         assignments = []
         for definition in self.catalog["role_definitions"]:
@@ -458,70 +444,14 @@ class SettingsView:
             {"scope": "provider", "provider": pid},
         )
 
-    _COMMON_MODEL_FIELDS = (
-        "id",
-        "contextWindow",
-        "maxTokens",
-        "input",
-        "reasoning",
-        "cost",
-        "thinking",
-    )
-    _DEFAULT_MODEL_CONFIG: dict[str, Any] = {
-        "id": "",
-        "contextWindow": 1_000_000,
-        "maxTokens": 384_000,
-        "input": ["text", "image"],
-        "reasoning": True,
-        "thinking": {
-            "mode": "effort",
-            "efforts": ["minimal", "low", "medium", "high"],
-        },
-        "cost": {
-            "input": 0,
-            "output": 0,
-            "cacheRead": 0,
-            "cacheWrite": 0,
-        },
-    }
-
     def _provider_schema(self) -> dict[str, Any]:
         schema = deepcopy(
             self.catalog["definition_schema"]["properties"]["providers"][
                 "additionalProperties"
             ]
         )
-        self._simplify_model_schema(schema)
         self._label_schema(schema)
         return schema
-
-    @classmethod
-    def _simplify_model_schema(cls, provider_schema: dict[str, Any]) -> None:
-        model_schema = (
-            provider_schema.get("properties", {})
-            .get("models", {})
-            .get("items")
-        )
-        if not isinstance(model_schema, dict):
-            return
-        props = model_schema.get("properties")
-        if isinstance(props, dict):
-            model_schema["properties"] = {
-                key: props[key]
-                for key in cls._COMMON_MODEL_FIELDS
-                if key in props
-            }
-            thinking = model_schema["properties"].get("thinking")
-            if isinstance(thinking, dict):
-                t_props = thinking.get("properties")
-                if isinstance(t_props, dict):
-                    thinking["properties"] = {
-                        key: t_props[key]
-                        for key in ("mode", "efforts")
-                        if key in t_props
-                    }
-                thinking["additionalProperties"] = True
-        model_schema["additionalProperties"] = True
 
     @classmethod
     def _label_schema(cls, schema: dict[str, Any]) -> None:
@@ -552,7 +482,7 @@ class SettingsView:
             "extraBody": "额外请求参数",
             "whenThinking": "思考模式兼容设置",
             "mode": "控制模式",
-            "efforts": "思考等级列表",
+            "efforts": "支持的思考级别",
             "defaultLevel": "默认思考级别",
             "effortMap": "思考级别映射",
             "authHeader": "发送鉴权头",
@@ -562,12 +492,6 @@ class SettingsView:
             "compactionModel": "压缩模型",
         }
         for key, child in schema.get("properties", {}).items():
-            if key == "cost" and isinstance(child, dict):
-                # Rates are edited through the dedicated four-field price
-                # form below each model; hide the schema copy (``x-hidden``
-                # keeps the current value in the submitted definition).
-                child["x-hidden"] = True
-                continue
             child["title"] = labels.get(key, key)
             cls._label_schema(child)
         for key in ("items", "additionalProperties"):
@@ -603,7 +527,7 @@ class SettingsView:
             "llm:new-provider",
             "手动配置提供方",
             schema,
-            {"_provider_id": "", "models": [deepcopy(self._DEFAULT_MODEL_CONFIG)]},
+            {"_provider_id": "", "models": [{"id": ""}]},
             {"scope": "provider", "provider": ""},
         )
 
@@ -712,7 +636,7 @@ class SettingsView:
                         f"llm:new-model:{pid}",
                         "手动配置模型",
                         model_schema,
-                        deepcopy(self._DEFAULT_MODEL_CONFIG),
+                        {"id": ""},
                         {"scope": "model", "provider": pid, "index": -1},
                     )
                 ],
@@ -856,7 +780,6 @@ class SettingsView:
         rows = []
         for index, model in enumerate(models):
             roles = roles_using(self.catalog, pid, model["id"])
-            cost = model.get("cost") or {}
             rows.append(
                 {
                     "id": model["id"],
@@ -864,9 +787,6 @@ class SettingsView:
                     "context": size(model.get("contextWindow")),
                     "output": size(model.get("maxTokens")),
                     "input": "/".join(model.get("input", [])) or "—",
-                    "price_in": self._rate(cost.get("input")),
-                    "price_out": self._rate(cost.get("output")),
-                    "price_cache": self._rate(cost.get("cacheRead")),
                     "reasoning": "是" if model.get("reasoning") else "否",
                     "roles": "、".join(roles) if roles else "—",
                     "details": self._model_editor(provider, model, index),
@@ -882,9 +802,6 @@ class SettingsView:
                     {"key": "context", "label": "上下文"},
                     {"key": "output", "label": "输出"},
                     {"key": "input", "label": "输入"},
-                    {"key": "price_in", "label": "输入单价"},
-                    {"key": "price_out", "label": "输出单价"},
-                    {"key": "price_cache", "label": "缓存读取"},
                     {"key": "reasoning", "label": "推理"},
                     {"key": "roles", "label": "使用角色"},
                 ],
@@ -903,19 +820,11 @@ class SettingsView:
         )
         return blocks
 
-    @staticmethod
-    def _rate(value: Any) -> str:
-        if value is None or value == "":
-            return "—"
-        return str(value)
-
     def _model_editor(
         self, provider: Mapping[str, Any], model: Mapping[str, Any], index: int
     ) -> list[dict[str, Any]]:
         pid = provider["id"]
         schema = self._provider_schema()["properties"]["models"]["items"]
-        cost = model.get("cost") or {}
-        number = FormInputType.NUMBER
         return [
             self._definition_form(
                 f"llm:model:{pid}:{model['id']}",
@@ -923,21 +832,7 @@ class SettingsView:
                 schema,
                 dict(model),
                 {"scope": "model", "provider": pid, "index": index},
-            ),
-            {
-                "type": BlockType.FORM,
-                "id": f"llm:cost:{pid}:{model['id']}",
-                "fields": [
-                    {"name": "provider", "key": "provider", "label": "", "type": FormInputType.STRING, "input": FormInputType.STRING, "value": pid, "hidden": True},
-                    {"name": "model", "key": "model", "label": "", "type": FormInputType.STRING, "input": FormInputType.STRING, "value": model["id"], "hidden": True},
-                    {"name": "input", "key": "input", "label": "输入单价（每百万 token）", "type": number, "input": number, "value": cost.get("input", "")},
-                    {"name": "output", "key": "output", "label": "输出单价（每百万 token）", "type": number, "input": number, "value": cost.get("output", "")},
-                    {"name": "cache_read", "key": "cache_read", "label": "缓存读取单价（每百万 token）", "type": number, "input": number, "value": cost.get("cacheRead", "")},
-                    {"name": "cache_write", "key": "cache_write", "label": "缓存写入单价（每百万 token）", "type": number, "input": number, "value": cost.get("cacheWrite", "")},
-                ],
-                "description": "留空按 0 计费；费用由运行时按这里的单价计算。",
-                "submit": {"label": "保存单价", "action": "llm.model.cost"},
-            },
+            )
         ]
 
     def _role_page(self) -> list[dict[str, Any]]:

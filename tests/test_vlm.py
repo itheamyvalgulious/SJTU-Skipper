@@ -310,12 +310,11 @@ def test_recording_eof_after_idle_finishes_tail(vlm_plugin, vlm_ctx):
     ],
 )
 def test_structured_error_classification(
-    vlm_plugin, vlm_ctx, code, attempts, max_attempts, recoverable, monkeypatch
+    vlm_plugin, vlm_ctx, code, attempts, max_attempts, recoverable
 ):
     from plugins.vlm.plugin import VLMRecognitionError
 
     vlm_ctx.service("settings").set("vlm.loop_max_attempts", max_attempts)
-    monkeypatch.setattr(vlm_plugin._stop_event, "wait", lambda _t=None: False)
 
     vlm_ctx.service("llm").script = [
         {
@@ -327,7 +326,7 @@ def test_structured_error_classification(
                 "message": "Recognition failed",
             },
         }
-    ] * 5
+    ]
     with pytest.raises(RuntimeError, match="Recognition failed") as caught:
         vlm_plugin._ask_image(b"jpeg", "00:00")
     assert isinstance(caught.value, VLMRecognitionError) is recoverable
@@ -728,70 +727,6 @@ class TestVlmPlugin:
         row = json.loads(vlm_plugin.visual_path().read_text().splitlines()[0])
         assert row["error"]["code"] == GenerationErrorCode.TOKEN_LIMIT
 
-    def test_transport_error_becomes_a_gap(self, vlm_plugin, vlm_ctx, monkeypatch):
-        settings = vlm_ctx.service("settings")
-        settings.set("vlm.fusion", False)
-        fake_llm = vlm_ctx.service("llm")
-        calls = 0
-        delays: list[float] = []
-
-        def boom(*_args, **_kwargs):
-            nonlocal calls
-            calls += 1
-            raise RuntimeError("ECONNRESET: The socket connection was closed unexpectedly.")
-
-        monkeypatch.setattr(fake_llm, "call", boom)
-        monkeypatch.setattr(
-            vlm_plugin._stop_event,
-            "wait",
-            lambda timeout=None: delays.append(float(timeout or 0)) or False,
-        )
-        session = vlm_ctx.streams.current
-        frames = _make_frames(3)
-        result = vlm_plugin.process_window(0.0, 3.0, frames)
-        assert calls == 5
-        assert delays == [0.25, 0.5, 1.0, 2.0]
-        assert result["ok"] is False
-        assert result["skipped"] is True
-        assert result["code"] == "request_failed"
-        assert "ECONNRESET" in result["error"]
-        assert not session.visual.items_since(0)
-        assert not vlm_plugin._coverage(session).covers(MediaKind.VIDEO, 0.0, 3.0)
-        row = json.loads(vlm_plugin.visual_path().read_text().splitlines()[0])
-        assert row["error"]["code"] == "request_failed"
-
-    def test_ask_image_recovers_after_transient_retries(
-        self, vlm_plugin, vlm_ctx, monkeypatch
-    ):
-        settings = vlm_ctx.service("settings")
-        settings.set("vlm.fusion", False)
-        fake_llm = vlm_ctx.service("llm")
-        attempts = 0
-        delays: list[float] = []
-
-        def flaky(*_args, **_kwargs):
-            nonlocal attempts
-            attempts += 1
-            if attempts < 4:
-                raise RuntimeError(
-                    "ECONNRESET: The socket connection was closed unexpectedly."
-                )
-            return {"content": "恢复后的板书公式 $a^2 + b^2 = c^2$", "model": "m", "usage": {}}
-
-        monkeypatch.setattr(fake_llm, "call", flaky)
-        monkeypatch.setattr(
-            vlm_plugin._stop_event,
-            "wait",
-            lambda timeout=None: delays.append(float(timeout or 0)) or False,
-        )
-        session = vlm_ctx.streams.current
-        frames = _make_frames(3)
-        result = vlm_plugin.process_window(0.0, 3.0, frames)
-        assert attempts == 4
-        assert delays == [0.25, 0.5, 1.0]
-        assert result["ok"] is True
-        assert [item.text for item in session.visual] == ["恢复后的板书公式 $a^2 + b^2 = c^2$"]
-
     @pytest.mark.parametrize("cancel_before_sent", [False, True])
     def test_cancel_during_submission(
         self, vlm_plugin, vlm_ctx, monkeypatch, cancel_before_sent
@@ -842,45 +777,18 @@ class TestVlmPlugin:
         assert evidence == {"type": "text", "text": "采样时间：00:05 - 00:06"}
         assert "定理 A" not in instruction["content"]
 
-    def test_recognition_receives_lecture_state(
+    def test_llm_error_emits_vlm_error(
         self, vlm_plugin: VlmPlugin, vlm_ctx: PluginContext
     ):
         settings = vlm_ctx.service("settings")
         settings.set("vlm.fusion", False)
-        session = vlm_ctx.streams.current
-        path = (
-            vlm_ctx.data_dir
-            / "sessions"
-            / session.session_id
-            / "note_work"
-            / "lecture_state.md"
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# 课程状态\n\n当前主题：除数函数 $\\tau(n)$\n", encoding="utf-8")
-
-        fake_llm = vlm_ctx.service("llm")
-        fake_llm.script = ["$\\tau(n)$"]
-        arr = _synthetic_frame()
-        jpeg = _to_jpeg(arr)
-        vlm_plugin.process_window(0.0, 1.0, [_make_video_frame(jpeg, 0.0, 1.0)])
-
-        text = fake_llm.calls[0][1]["messages"][1]["content"][0]["text"]
-        assert "除数函数" in text
-        assert "课程状态" in text
-
-    def test_llm_error_emits_vlm_error(
-        self, vlm_plugin: VlmPlugin, vlm_ctx: PluginContext, monkeypatch
-    ):
-        settings = vlm_ctx.service("settings")
-        settings.set("vlm.fusion", False)
-        monkeypatch.setattr(vlm_plugin._stop_event, "wait", lambda _t=None: False)
 
         fake_llm = vlm_ctx.service("llm")
 
         def _fail(_kw):
             raise RuntimeError("simulated LLM failure")
 
-        fake_llm.script = [_fail] * 5
+        fake_llm.script = [_fail]
 
         errors: list[dict] = []
 
@@ -892,13 +800,11 @@ class TestVlmPlugin:
         arr = _synthetic_frame()
         jpeg = _to_jpeg(arr)
         frames = [_make_video_frame(jpeg, 0.0, 1.0)]
-        result = vlm_plugin.process_window(0.0, 1.0, frames)
+        with pytest.raises(RuntimeError, match="simulated LLM failure"):
+            vlm_plugin.process_window(0.0, 1.0, frames)
         vlm_ctx.events.flush(timeout=1.0)
 
-        assert result["ok"] is False
-        assert result["skipped"] is True
         assert len(errors) >= 1
-        assert errors[0].get("recoverable") is True
         assert "simulated LLM failure" in errors[0].get("error", "")
 
     def test_selection_failure_has_no_session(self, vlm_plugin, vlm_ctx):

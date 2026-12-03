@@ -120,7 +120,7 @@ Python 与 Bun 使用带请求 ID 的 JSON Lines 通信．stdout 传 IPC 消息�
 - 设置页缓存端点发现结果，列出本地尚无的模型，供用户逐个或全部添加．已有模型的能力值保持不变．端点错误显示在该提供方下方．
 - `llm.models` 使用 OMP `providers` 结构．仅显式配置的模型可被调用．对象编辑提交完整定义，保留未修改字段．
 - 核心注册 `default` 和 `compaction`，业务插件通过 `register_role` 注册角色、显示名称和模型输入要求．`llm.roles` 按注册表保存选择器：缺失条目补为 `@default`，未注册条目静默删除．继承使用 `@default` 或其他已注册角色引用．
-- `vlm` 注册 `board_recognition`；`notes` 注册 `note_chunk`、`note_writer` 和 `note_review`；`ask` 注册 `ask_instant` 和 `ask_research`；`teaching` 注册 `teaching_plan`、`teaching_tutor`、`teaching_review` 和 `teaching_assess`．插件卸载时清理其角色．
+- `vlm` 注册 `board_recognition`；`notes` 注册 `note_chunk`、`note_writer` 和 `note_review`；`ask` 注册 `ask_instant` 和 `ask_research`．插件卸载时清理其角色．
 - 删除提供方时，指向该提供方的角色改为 `@default`；默认角色仍依赖该提供方时拒绝删除．
 
 提供方凭据保存在 `auth.json` 的 `llm` 字段，运行时载入临时 `AuthStorage`．设置页支持 API Key 和 OpenCode 设备登录．OAuth 刷新与登出即时保存．
@@ -142,22 +142,6 @@ Python 与 Bun 使用带请求 ID 的 JSON Lines 通信．stdout 传 IPC 消息�
 发布锁保护文稿与来源快照．发布时保留用户问答块及顺序．任务状态与底稿保存在 `note_work/`．
 
 `summarize` 管理笔记页面和课后策略：`direct` 请求生成，`fill` 请求录播补录，`skip` 不自动生成．手动生成等待来源终止．`instant-summarize` 管理片段预览与开关，关闭预览不停止来源日志保存．
-
-### 互动式教学
-
-`teaching` 先生成结构化教案 `plan.json`：模型通读材料后自行划分单元，每单元含引导步骤、判对标准、常见误解、分级提示、答案、复述检查与前置方法的诊断简答．另一个只读会话通读材料，只报告没有被任何单元覆盖的知识块，遗漏交回教案模型补一轮．`plan.md` 由 `plan.json` 渲染，供人查看．
-
-教学不再把学生的话直接交给教师会话．每一轮由三部分组成：判卷角色（`teaching_assess`）输出结构化判断（答对、部分、误解、卡住、偏题、要求直接讲）；控制器按固定决策表决定下一步动作；教学角色（`teaching_tutor`）只执行该动作．教学角色的上下文只有当前步骤、当前层级提示和最近几轮对话，不含本步答案和后续步骤．
-
-提示按钮直接触发 `teaching.hint` 和 `teaching.reveal`．学生说“直接讲”只讲当前这一步．单元结束后要求复述，学生的作答与提示层级用于更新学情．
-
-前置方法的诊断题由代码从 `plan.json` 收集，一次最多 3 题合并询问，简答由 `teaching_assess` 判分并写入学情．没有记录的方法按未掌握处理。
-
-### 计费
-
-`llm` 插件注册 `cost` 服务，按课次累计每次模型调用的输入、缓存命中、输出 token 和费用．费用不在 Python 侧估算：运行时按模型定义里的 `cost` 单价（输入、输出、缓存读取、缓存写入，每百万 token）计算 `usage.cost`，`cost` 服务只累加这个结果．模型未填写单价时按 0 记录．
-
-模型单价在「LLM → 模型」的编辑表单里填写，字段与运行时 schema 一致．「计费」页按课次列出总用量，并按部分（板书识别、分段笔记、完整笔记、笔记审阅、教案、教学对话、判卷、问答等）列出分项．
 
 ## UI 与文稿阅读
 
@@ -208,9 +192,5 @@ HTTP 和 WebSocket 共用 `auth.json` 登录保护．登录页允许未登录访
 | `sessions/<sid>/lecture_source.md`                               | 发布使用的完整来源                                |
 | `sessions/<sid>/notes/note_{knowledge,gossip,notice}.md`         | 知识、闲话与通知笔记                              |
 | `sessions/<sid>/notes/instant_note_{knowledge,gossip,notice}.md` | 片段预览                                          |
-| `sessions/<sid>/teaching/plan.json`、`plan.md`                   | 结构化教案与渲染稿                                |
-| `sessions/<sid>/teaching/state.json`、`conversation.jsonl`       | 教学进度与对话                                    |
-| `sessions/<sid>/note_work/lecture_state.md`                      | 分段留下的主题线、未完成推导与记号表              |
-| `cost/<sid>.json`                                                | 课次模型用量与费用                                |
 
 媒体流保存在内存，文本日志与覆盖记录供补录和笔记生成使用．退出时先停止输入，再取消分析和笔记任务，关闭 SDK 会话与 Bun 子进程，最后停止时钟和事件总线．

@@ -14,9 +14,7 @@ from typing import Any, Callable, Iterable, Mapping
 from html import escape as html_escape, unescape as html_unescape
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_inline import StateInline
 from mdit_py_plugins.anchors import anchors_plugin
-from mdit_py_plugins.container import container_plugin
 from mdit_py_plugins.footnote import footnote_plugin
 
 from .navigation import current_navigation
@@ -96,34 +94,6 @@ Renderer = Callable[[], Any]
 ActionHandler = Callable[[dict[str, Any]], Any]
 
 
-def _fill_container(name: str):
-    """Render ``::: fill`` / ``::: extra`` blocks with a stable class name."""
-
-    def render(self, tokens, idx, _options, _env):
-        if tokens[idx].nesting == 1:
-            return f'<div class="md-{name}">\n'
-        return "</div>\n"
-
-    return render
-
-
-def _fill_inline(state: StateInline, silent: bool) -> bool:
-    """Parse ``{+补充的内容+}`` into an inline fill span."""
-
-    src = state.src
-    pos = state.pos
-    if not src.startswith("{+", pos):
-        return False
-    end = src.find("+}", pos + 2)
-    if end < 0:
-        return False
-    if not silent:
-        token = state.push("html_inline", "", 0)
-        token.content = '<span class="md-fill">' + src[pos + 2 : end] + "</span>"
-    state.pos = end + 2
-    return True
-
-
 def _markdown_renderer() -> MarkdownIt:
     # Raw HTML is allowed because plugins use small inline buttons in notes /
     # tables.  LLM-generated markdown is passed through ``_sanitize_html``.
@@ -137,9 +107,6 @@ def _markdown_renderer() -> MarkdownIt:
             pass
     md.use(footnote_plugin)
     md.use(anchors_plugin, max_level=3)
-    for name in ("fill", "extra"):
-        md.use(container_plugin, name=name, render=_fill_container(name))
-    md.inline.ruler.before("emphasis", "md_fill", _fill_inline)
     return md
 
 
@@ -417,7 +384,6 @@ class UIManager:
         self._tabs: dict[str, _Tab] = {}
         self._items: dict[str, _Item] = {}
         self._pages: dict[str, _Page] = {}
-        self._page_factories: list[tuple[str, Callable[[str], bool], str]] = []
         self._actions: dict[str, _Action] = {}
         self._commands: dict[str, _Command] = {}
         self._version = 0
@@ -592,34 +558,7 @@ class UIManager:
                 raise KeyError(f"unknown UI page {id!r}")
             page.render = render
 
-    def register_page_factory(
-        self, prefix: str, factory: Callable[[str], bool], *, plugin_id: str = ""
-    ) -> None:
-        if not prefix or not callable(factory):
-            raise ValueError("page factory requires a prefix and callable")
-        with self._lock:
-            self._page_factories.append((prefix, factory, plugin_id))
-
-    def ensure_page(self, id: str) -> bool:
-        with self._lock:
-            if id in self._pages:
-                return True
-            factories = [
-                factory for prefix, factory, _owner in self._page_factories if id.startswith(prefix)
-            ]
-        for factory in factories:
-            try:
-                if factory(id):
-                    with self._lock:
-                        if id in self._pages:
-                            return True
-            except Exception:  # noqa: BLE001
-                logger.exception("UI page factory failed for %s", id)
-        with self._lock:
-            return id in self._pages
-
     def open_page(self, id: str) -> None:
-        self.ensure_page(id)
         with self._lock:
             if id not in self._pages:
                 raise KeyError(f"unknown UI page {id!r}")
@@ -976,11 +915,6 @@ class UIManager:
         return [block]
 
     def state(self) -> dict[str, Any]:
-        navigation = current_navigation()
-        for page_id in list(navigation.pages):
-            self.ensure_page(page_id)
-        if navigation.page:
-            self.ensure_page(navigation.page)
         with self._lock:
             tabs = sorted(self._tabs.values(), key=lambda t: (t.order, t.id))
             items = sorted(self._items.values(), key=lambda i: (i.order, i.id))

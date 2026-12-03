@@ -32,10 +32,10 @@ test("discovery falls back for bare OpenAI-compatible rows", () => {
   expect(models).toEqual([
     {
       id: "plain",
-      contextWindow: 1_000_000,
-      maxTokens: 384_000,
-      input: ["text", "image"],
-      reasoning: true,
+      contextWindow: 128_000,
+      maxTokens: 8_192,
+      input: ["text"],
+      reasoning: false,
     },
   ]);
 });
