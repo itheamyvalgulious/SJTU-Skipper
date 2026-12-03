@@ -140,6 +140,7 @@ class NotesView:
             ("fill_again", self._fill_again),
             ("delete", self._delete),
             ("generate", self._generate),
+            ("update", self._update),
             ("stop", self._stop),
             ("chunk_toggle", self._chunk_toggle),
             ("chunk_read", self._chunk_read),
@@ -171,10 +172,13 @@ class NotesView:
                 phase != NotePhase.PUBLISHED and status["failed_chunks"]
             ):
                 state_label = StatusLabel.FAILED
-            if state_label in (StatusLabel.CANCELLED, StatusLabel.FAILED):
-                actions.insert(0, ("generate", "补充笔记", "primary"))
-            elif phase != NotePhase.PUBLISHED:
-                actions.insert(0, ("generate", "生成笔记", "primary"))
+            if status.get("can_update"):
+                actions.insert(0, ("update", "更新完整笔记", "primary"))
+            elif not status.get("has_publication"):
+                if state_label in (StatusLabel.CANCELLED, StatusLabel.FAILED):
+                    actions.insert(0, ("generate", "补充笔记", "primary"))
+                elif phase != NotePhase.PUBLISHED:
+                    actions.insert(0, ("generate", "生成笔记", "primary"))
         state_theme = {
             StatusLabel.NOT_STARTED: "secondary",
             StatusLabel.RUNNING: "primary",
@@ -261,6 +265,18 @@ class NotesView:
                 "message": "笔记未开始生成，请检查状态和来源",
             }
         return {"ok": True, "refresh": True, "message": "正在生成笔记"}
+
+    def _update(self, payload):
+        sid = self._action_sid(payload)
+        if not sid:
+            return {"ok": False, "message": "请先选择课次"}
+        if not self.pipeline.update(sid):
+            return {
+                "ok": False,
+                "refresh": True,
+                "message": "完整笔记未开始更新．请检查课次状态和来源．",
+            }
+        return {"ok": True, "refresh": True, "message": "正在更新完整笔记．"}
 
     def _stop(self, payload):
         sid = self._action_sid(payload)
@@ -473,6 +489,7 @@ class NotesView:
             "fill_again",
             "delete",
             "generate",
+            "update",
             "stop",
             "chunk_toggle",
             "chunk_read",

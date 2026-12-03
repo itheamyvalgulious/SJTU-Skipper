@@ -324,6 +324,8 @@ def _live_group_child(
                 "course": course_id,
                 "name": course_name,
                 "label": label,
+                "class_begin": begin.strftime("%Y-%m-%d %H:%M:%S"),
+                "class_end": group["end"].strftime("%Y-%m-%d %H:%M:%S"),
                 "live_id": live_id,
                 "parts": len(parts),
             },

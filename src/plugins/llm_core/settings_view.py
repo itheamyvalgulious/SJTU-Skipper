@@ -11,6 +11,14 @@ from core.ui import BlockType, FormInputType
 
 PAGE_ID = "llm:configuration"
 
+_PRICE_UNIT = "美元/百万词元"
+_PRICE_FIELDS = {
+    "input": "输入价格",
+    "output": "输出价格",
+    "cacheRead": "缓存读取价格",
+    "cacheWrite": "缓存写入价格",
+}
+
 # Endpoint presets: protocol, auth mode and URL are decided here so the UI never
 # asks the user to remember spellings.
 PROVIDER_PRESETS: tuple[tuple[str, str], ...] = (
@@ -478,6 +486,12 @@ class SettingsView:
         for key, child in schema.get("properties", {}).items():
             child["title"] = labels.get(key, key)
             cls._label_schema(child)
+            if key == "cost":
+                for price_key, price_field in child.get("properties", {}).items():
+                    if price_key in _PRICE_FIELDS:
+                        price_field["title"] = (
+                            f"{_PRICE_FIELDS[price_key]}（{_PRICE_UNIT}）"
+                        )
         for key in ("items", "additionalProperties"):
             if isinstance(schema.get(key), dict):
                 cls._label_schema(schema[key])
@@ -764,6 +778,7 @@ class SettingsView:
         rows = []
         for index, model in enumerate(models):
             roles = roles_using(self.catalog, pid, model["id"])
+            cost = model.get("cost") or {}
             rows.append(
                 {
                     "id": model["id"],
@@ -772,6 +787,7 @@ class SettingsView:
                     "output": size(model.get("maxTokens")),
                     "input": "/".join(model.get("input", [])) or "—",
                     "reasoning": "是" if model.get("reasoning") else "否",
+                    **{f"cost.{key}": cost.get(key, "未知") for key in _PRICE_FIELDS},
                     "roles": "、".join(roles) if roles else "—",
                     "details": self._model_editor(provider, model, index),
                 }
@@ -787,6 +803,10 @@ class SettingsView:
                     {"key": "output", "label": "输出"},
                     {"key": "input", "label": "输入"},
                     {"key": "reasoning", "label": "推理"},
+                    *(
+                        {"key": f"cost.{key}", "label": f"{label}（{_PRICE_UNIT}）"}
+                        for key, label in _PRICE_FIELDS.items()
+                    ),
                     {"key": "roles", "label": "使用角色"},
                 ],
                 "rows": rows,

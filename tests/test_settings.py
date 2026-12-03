@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_runtime.usage import UsageStore
 from config import load_config
 from core.agent_types import IpcMethod
 from core.ui import FormInputType
@@ -484,6 +485,8 @@ class ConfigurationRuntime:
         self.calls: list[tuple[IpcMethod, dict]] = []
         self.fail_configure = False
         self.closed = False
+        self.usage = UsageStore(directory)
+        self.usage_write_failed = False
         self.role_definitions = deepcopy(REGISTERED_ROLES)
         self.providers = {
             "lecture": {
@@ -620,7 +623,21 @@ class ConfigurationRuntime:
                                     "type": "array",
                                     "items": {
                                         "type": "object",
-                                        "properties": {"id": {"type": "string"}},
+                                        "properties": {
+                                            "id": {"type": "string"},
+                                            "cost": {
+                                                "type": "object",
+                                                "properties": {
+                                                    key: {"type": "number"}
+                                                    for key in (
+                                                        "input",
+                                                        "output",
+                                                        "cacheRead",
+                                                        "cacheWrite",
+                                                    )
+                                                },
+                                            },
+                                        },
                                     },
                                 },
                                 "modelOverrides": {
@@ -633,6 +650,9 @@ class ConfigurationRuntime:
                 },
             },
         }
+
+    def list_roles(self):
+        return self.role_definitions
 
     def call(self, method: IpcMethod, **params):
         self.calls.append((method, params))
@@ -752,6 +772,114 @@ def _form(blocks, action: str) -> dict:
         for block in blocks
         if block["type"] == "form" and block.get("submit", {}).get("action") == action
     )
+
+
+def test_model_prices_show_native_units_and_distinguish_zero_from_unknown(
+    tmp_path, monkeypatch
+):
+    runtime, _plugin, backend = make_llm_settings_runtime(tmp_path, monkeypatch)
+    try:
+        model = backend.providers["lecture"]["models"][0]
+        prices = {"input": 1.25, "output": 8, "cacheRead": 0, "cacheWrite": 2.5}
+        model["cost"] = prices
+        backend.providers["lecture"]["models"].append(
+            {
+                key: ("unpriced" if key == "id" else value)
+                for key, value in model.items()
+                if key != "cost"
+            }
+        )
+        table = _table(model_blocks(runtime), "llm.model.remove")
+        priced, unpriced = table["rows"]
+        columns = {column["key"]: column["label"] for column in table["columns"]}
+        [editor] = priced["details"]
+        schema = editor["schema"]["properties"]["cost"]["properties"]
+        assert editor["value"]["cost"] == prices
+        for key, price in prices.items():
+            column = f"cost.{key}"
+            assert columns[column].endswith("（美元/百万词元）")
+            assert schema[key]["title"] == columns[column]
+            assert priced[column] == price
+            assert unpriced[column] == "未知"
+    finally:
+        runtime.stop()
+
+
+def test_usage_report_shows_class_metadata_and_marks_incomplete_counts(
+    tmp_path, monkeypatch
+):
+    runtime, _plugin, backend = make_llm_settings_runtime(tmp_path, monkeypatch)
+    try:
+        meta_path = tmp_path / "sessions" / "stored" / "meta.json"
+        meta_path.parent.mkdir(parents=True)
+        meta_path.write_text(
+            json.dumps(
+                {
+                    "meta": {
+                        "course_name": "线性代数",
+                        "class_label": "11-10 08:00-09:40",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        runtime.hub.start_session(
+            "active", meta={"course_name": "概率论", "class_label": "11-11 10:00-11:40"}
+        )
+        backend.usage.path.mkdir()
+        (backend.usage.path / "class-stored.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "role": "ask_instant",
+                        "provider": "lecture",
+                        "model": "example",
+                        "input_tokens": 100,
+                    },
+                    {
+                        "role": "note_writer",
+                        "provider": "lecture",
+                        "model": "example",
+                        "input_tokens": 200,
+                    },
+                ]
+            ),
+            encoding="utf-8",
+        )
+        for class_id in ("stored", "active", "missing", None):
+            backend.usage.record(
+                {
+                    "class_id": class_id,
+                    "role": "ask_instant",
+                    "provider": "lecture",
+                    "model": "example",
+                    "input_tokens": 50,
+                    "output_tokens": 10,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "cost_usd": None,
+                }
+            )
+        runtime.ui.open_page("llm:usage")
+        table = _table(runtime.ui.state()["page_content"]["llm:usage"])
+        counts = {
+            (row["class_id"], row["role"]): row["counted_calls"]
+            for row in table["rows"]
+        }
+        stored = "线性代数 11-10 08:00-09:40"
+        assert counts == {
+            (stored, "合计"): "1（早期记录未计数）",
+            (stored, "快速问答"): "1（早期记录未计数）",
+            (stored, "笔记写作"): "未计数",
+            ("概率论 11-11 10:00-11:40", "合计"): 1,
+            ("概率论 11-11 10:00-11:40", "快速问答"): 1,
+            ("missing", "合计"): 1,
+            ("missing", "快速问答"): 1,
+            ("未归属课次", "合计"): 1,
+            ("未归属课次", "快速问答"): 1,
+        }
+    finally:
+        runtime.stop()
 
 
 def test_raw_json_saves_objects(tmp_path, monkeypatch):

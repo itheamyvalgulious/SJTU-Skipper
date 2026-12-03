@@ -21,6 +21,8 @@ class UsageTotal:
     cache_write_tokens: int = 0
     cost_usd: float | None = None
     has_unknown_price: bool = False
+    counted_calls: int = 0
+    has_uncounted_calls: bool = False
 
     def add(self, other: UsageTotal) -> UsageTotal:
         cost = self.cost_usd
@@ -34,6 +36,8 @@ class UsageTotal:
             cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
             cost_usd=cost,
             has_unknown_price=self.has_unknown_price or other.has_unknown_price,
+            counted_calls=self.counted_calls + other.counted_calls,
+            has_uncounted_calls=self.has_uncounted_calls or other.has_uncounted_calls,
         )
 
 
@@ -47,6 +51,9 @@ class UsageStore:
             records = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return []
+        for record in records:
+            if "counted_calls" not in record:
+                record["has_uncounted_calls"] = True
         return [UsageTotal(**record) for record in records]
 
     def record(self, frame: Mapping[str, Any]) -> None:
@@ -67,6 +74,7 @@ class UsageStore:
             cache_write_tokens=frame["cache_write_tokens"],
             cost_usd=frame["cost_usd"],
             has_unknown_price=frame["cost_usd"] is None,
+            counted_calls=1,
         )
         with path_lock(path):
             totals = self._read(path)

@@ -126,7 +126,15 @@ def test_empty_selection_hides_notes(selected, navigation):
         )
     )
     assert plugin._render() == []
-    for action in ("_generate", "_stop", "_delete", "_read", "_logs", "_fill_again"):
+    for action in (
+        "_generate",
+        "_update",
+        "_stop",
+        "_delete",
+        "_read",
+        "_logs",
+        "_fill_again",
+    ):
         assert not getattr(plugin, action)({})["ok"]
 
 
@@ -135,7 +143,15 @@ def test_invalid_action_target_does_not_use_selection(target, navigation):
     plugin = NotesView()
     navigation.class_id = "selected"
     plugin.ctx = SimpleNamespace()
-    for action in ("_generate", "_stop", "_delete", "_read", "_logs", "_fill_again"):
+    for action in (
+        "_generate",
+        "_update",
+        "_stop",
+        "_delete",
+        "_read",
+        "_logs",
+        "_fill_again",
+    ):
         assert not getattr(plugin, action)({"session_id": target})["ok"]
 
 
@@ -193,6 +209,56 @@ def test_sidebar_offers_supplement_after_failure(phase, label, navigation):
     assert f'role="status">{label}<' in html
     assert 'data-action="notes.generate">补充笔记</button>' in html
     assert "input.complete" not in html
+
+
+@pytest.mark.parametrize(
+    "phase, can_update",
+    [
+        (NotePhase.PUBLISHED, False),
+        (NotePhase.PUBLISHED, True),
+        (NotePhase.FAILED, True),
+    ],
+)
+def test_sidebar_offers_update_only_for_changed_published_source(
+    phase, can_update, navigation
+):
+    from tests.support import FakeSettings
+
+    ui = UIManager()
+    calls = []
+    plugin = NotesView()
+    pipeline = SimpleNamespace(
+        status=lambda _sid: {
+            "generation_state": "finished",
+            "phase": phase,
+            "failed_chunks": 0,
+            "has_publication": True,
+            "can_update": can_update,
+        },
+        update=lambda sid: calls.append(sid) or can_update,
+    )
+    plugin.setup(
+        SimpleNamespace(
+            ui=ui,
+            require=lambda _name: FakeSettings(),
+            events=SimpleNamespace(on=lambda *args, **kwargs: None),
+        ),
+        pipeline,
+    )
+    try:
+        navigation.class_id = "selected"
+        html = plugin._render()[0]["html"]
+        assert (
+            'data-action="notes.update">更新完整笔记</button>' in html
+        ) == can_update
+        assert 'data-action="notes.generate"' not in html
+        assert (
+            ui.dispatch_action("notes.update", {"session_id": "target"}).ok
+            == can_update
+        )
+        assert calls == ["target"]
+    finally:
+        plugin.teardown()
 
 
 def test_fill_distinguishes_outcomes_and_clears_message(navigation):

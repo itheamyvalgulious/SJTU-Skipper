@@ -9,8 +9,11 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from core.agent_types import (
     AgentEventType,
@@ -24,6 +27,7 @@ from core.class_material import collect_material, read_log, render
 from core.coverage import CoverageStore
 from core.file_access import publication_lock
 from core.events import Event
+from core.lecture import lecture_id
 from core.media import MediaKind
 from core.navigation import current_navigation
 from core.streams import StreamKind
@@ -244,7 +248,7 @@ class NotesPipeline:
                 if path.exists()
                 else {
                     "session_id": sid,
-                    "source_digest": "",
+                    "published_digest": "",
                     "chunks": [],
                     "published_end": 0.0,
                     "finalize_requested": False,
@@ -255,6 +259,12 @@ class NotesPipeline:
             restored = path.exists()
             state["phase"] = NotePhase(state["phase"])
             state.setdefault("review_passed", False)
+            if "published_digest" not in state:
+                state["published_digest"] = (
+                    self._published_source_digest(sid)
+                    if state["phase"] == NotePhase.PUBLISHED
+                    else ""
+                )
             for chunk in state["chunks"]:
                 chunk["state"] = ChunkState(chunk["state"])
                 if (
@@ -273,20 +283,7 @@ class NotesPipeline:
                 for chunk in state["chunks"]
                 if chunk["state"] == ChunkState.FAILED
             ]
-            for record in read_log(
-                self.ctx.data_dir / "sessions" / sid / "visual.jsonl"
-            ):
-                if detail := record.get("error"):
-                    state["errors"].append(
-                        {
-                            "source": StreamKind.VISUAL,
-                            "start": record["start"],
-                            "end": record["end"],
-                            "error": detail["message"],
-                            "code": detail["code"],
-                            "attempts": detail["attempts"],
-                        }
-                    )
+            state["errors"].extend(self._board_errors(sid))
             if restored:
                 state["finalize_requested"] = False
                 if state["phase"] not in (
@@ -340,7 +337,7 @@ class NotesPipeline:
         directory.mkdir(parents=True, exist_ok=True)
         fields = (
             "session_id",
-            "source_digest",
+            "published_digest",
             "chunks",
             "published_end",
             "finalize_requested",
@@ -358,29 +355,49 @@ class NotesPipeline:
         )
         os.replace(temporary, path)
 
+    def _board_errors(self, sid):
+        for record in read_log(self._directory(sid).parent / "visual.jsonl"):
+            if detail := record.get("error"):
+                yield {
+                    "source": StreamKind.VISUAL,
+                    "start": record["start"],
+                    "end": record["end"],
+                    "error": detail["message"],
+                    "code": detail["code"],
+                    "attempts": detail["attempts"],
+                }
+
     def _event(self, event):
         sid = str(event.get("session_id", ""))
         if not sid or sid == "boot":
             return
-        session = self.ctx.streams.get_session(sid)
-        if getattr(event, "type", "") == "session.started":
+        event_type = getattr(event, "type", "")
+        started = event_type == "session.started"
+        if started:
+            session = self.ctx.streams.get_session(sid)
             if session is None or event.get("started_at") != session.started_at:
                 return
-            with self.condition:
-                state = self._state(sid)
+        with self.condition:
+            state = self._state(sid)
+            if started:
                 state.pop("restart_cancelled", None)
-                if state["phase"] == NotePhase.CANCELLED:
-                    # The class is being processed again: restore the chunks
-                    # that the previous shutdown cancelled so the coordinator
-                    # can regenerate them.
+                if event.get("meta", {}).get("fill_for"):
+                    state["errors"] = [
+                        row
+                        for row in state["errors"]
+                        if row.get("source") != StreamKind.VISUAL
+                    ]
+                    state["errors"].extend(self._board_errors(sid))
+                if (
+                    state["phase"] == NotePhase.CANCELLED
+                    and not state["published_digest"]
+                ):
                     state["phase"] = NotePhase.COLLECTING
                     state["error"] = ""
                     for chunk in state["chunks"]:
                         if chunk["state"] == ChunkState.CANCELLED:
                             chunk["state"] = ChunkState.PENDING
                     self._save(state)
-        with self.condition:
-            state = self._state(sid)
             if event.get("error"):
                 failure = {"source": event.get("stream"), **event.get("error")}
                 key = lambda row: tuple(
@@ -391,9 +408,15 @@ class NotesPipeline:
                 ):
                     state["errors"].append(failure)
             self.condition.notify_all()
+            refresh = state["published_digest"] and (
+                started
+                or event_type == "session.stopped"
+                or (event_type == "stream.sealed" and event.get("final"))
+            )
+        if refresh:
+            self.ctx.ui.refresh("notes.source")
 
     def start(self, session_id=None) -> bool:
-
         sid = self._sid(session_id)
         if not sid or sid == "boot":
             return False
@@ -410,7 +433,7 @@ class NotesPipeline:
             generation = self._generation_state(sid)
             if self.closed or generation == GenerationState.GENERATING:
                 return False
-            if state["phase"] == NotePhase.PUBLISHED:
+            if state["published_digest"] or state["phase"] == NotePhase.PUBLISHED:
                 return False
             incomplete = (ChunkState.CANCELLED, ChunkState.FAILED)
             state.pop("restart_cancelled", None)
@@ -426,6 +449,41 @@ class NotesPipeline:
             self.condition.notify_all()
         return True
 
+    def _updated_source(self, sid, state, generation):
+        if (
+            not state["published_digest"]
+            or generation != GenerationState.FINISHED
+            or not self._readiness(sid, [])[1]
+        ):
+            return False
+        session = self.ctx.streams.get_session(sid)
+        if session is not None and (
+            session.meta.get("input_failed") or session.meta.get("processing_cancelled")
+        ):
+            return False
+        records = collect_material(self.ctx, sid)
+        return (
+            bool(records) and self._source_digest(records) != state["published_digest"]
+        )
+
+    def update(self, session_id=None):
+        sid = self._sid(session_id)
+        if not sid:
+            return False
+        with self.condition:
+            state = self._state(sid)
+            if self.closed or not self._updated_source(
+                sid, state, self._generation_state(sid)
+            ):
+                return False
+            state.pop("restart_cancelled", None)
+            state.update(phase=NotePhase.WRITING, error="", finalize_requested=False)
+            state["errors"] = [row for row in state["errors"] if row.get("chunk") != -1]
+            self.queue.append((sid, NoteTaskKind.FINAL, -1))
+            self._save(state)
+            self.condition.notify_all()
+        return True
+
     def finalize(self, session_id=None):
         sid = self._sid(session_id)
         if not sid:
@@ -434,6 +492,7 @@ class NotesPipeline:
             state = self._state(sid)
             if (
                 state.get("restart_cancelled")
+                or state["published_digest"]
                 or state["phase"]
                 in (NotePhase.PUBLISHED, NotePhase.FAILED, NotePhase.CANCELLED)
                 or state.get("deleted")
@@ -606,7 +665,7 @@ class NotesPipeline:
                 (notes.parent / SOURCE_FILENAME).unlink(missing_ok=True)
             state.update(
                 chunks=[],
-                source_digest="",
+                published_digest="",
                 published_end=0.0,
                 phase=NotePhase.DELETED,
                 error="",
@@ -642,6 +701,8 @@ class NotesPipeline:
                 "tasks": [],
                 "error": "",
                 "errors": [],
+                "has_publication": False,
+                "can_update": False,
             }
         with self.condition:
             state = self._state(sid)
@@ -661,7 +722,7 @@ class NotesPipeline:
             writer = state.get("writer")
             if (
                 writer
-                and state["phase"] == NotePhase.PUBLISHED
+                and (state["published_digest"] or state["phase"] == NotePhase.PUBLISHED)
                 and not any(
                     agent.get("session_id") == writer["session_id"]
                     for task in (*history, *self.agent_tasks.values())
@@ -683,21 +744,14 @@ class NotesPipeline:
                         "agents": {"main": main},
                     }
                 )
-            errors = []
-            video_coverage = None
-            for error in state["errors"]:
-                if error.get("source") == StreamKind.VISUAL:
-                    if video_coverage is None:
-                        video_coverage = CoverageStore(self.ctx.data_dir, sid)
-                    if video_coverage.covers(
-                        MediaKind.VIDEO, error["start"], error["end"]
-                    ):
-                        continue
-                errors.append(error)
+            generation = self._generation_state(sid)
             return {
                 "session_id": sid,
-                "generation_state": self._generation_state(sid),
+                "generation_state": generation,
                 "phase": state["phase"],
+                "has_publication": bool(state["published_digest"])
+                or state["phase"] == NotePhase.PUBLISHED,
+                "can_update": self._updated_source(sid, state, generation),
                 "pending_chunks": sum(
                     c["state"] == ChunkState.PENDING for c in state["chunks"]
                 ),
@@ -729,7 +783,7 @@ class NotesPipeline:
                     key=lambda task: task["started"],
                 ),
                 "error": state["error"],
-                "errors": errors,
+                "errors": self._unresolved_errors(sid, state["errors"]),
             }
 
     def note_files(self, kind: NotePublication = NotePublication.FINAL):
@@ -839,6 +893,7 @@ class NotesPipeline:
         if (
             state.get("deleted")
             or state.get("restart_cancelled")
+            or state["published_digest"]
             or state["phase"]
             in (NotePhase.PUBLISHED, NotePhase.FAILED, NotePhase.CANCELLED)
         ):
@@ -925,7 +980,6 @@ class NotesPipeline:
                 task = (sid, NoteTaskKind.CHUNK, index)
                 if existing["state"] == ChunkState.PENDING and task not in self.queue:
                     self.queue.append(task)
-        state["source_digest"] = digest(records)
         if (
             final
             and state["finalize_requested"]
@@ -1023,6 +1077,7 @@ class NotesPipeline:
                     self.writer_messages.pop(sid, None)
                     self.continuations.pop(sid, None)
                 self.condition.notify_all()
+            self.ctx.ui.refresh("notes.finished")
 
     @staticmethod
     def _execution_agent(key, role: ExecutionRole, label, model="", *, session_id=""):
@@ -1174,23 +1229,82 @@ class NotesPipeline:
                 self.agent_running -= 1
                 self.condition.notify_all()
 
-    def _lecture_context(self, sid):
+    def _class_meta(self, sid):
         session = self.ctx.streams.get_session(sid)
         if session is not None:
-            meta = dict(session.meta)
-        else:
-            path = self.ctx.data_dir / "sessions" / sid / "meta.json"
-            saved = (
-                json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-            )
-            meta = saved.get("meta", saved)
+            return session.meta
+        path = self.ctx.data_dir / "sessions" / sid / "meta.json"
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(saved, dict):
+            return {}
+        meta = saved.get("meta", saved)
+        return meta if isinstance(meta, dict) else {}
+
+    def _lecture_context(self, sid):
         return (
-            "## 目标课次\n会话："
+            "## 目标课次\n课次 ID："
             + sid
             + "\n课次元信息："
-            + json.dumps(meta, ensure_ascii=False)
+            + json.dumps(self._class_meta(sid), ensure_ascii=False)
             + "\n"
         )
+
+    def _course_slot(self, sid):
+        meta = self._class_meta(sid)
+        course = str(meta.get("course_id") or "")
+        if not course or course == "other":
+            return None
+        if scheduled := meta.get("class_begin"):
+            try:
+                begin = datetime.fromisoformat(scheduled)
+            except (ValueError, TypeError):
+                pass
+            else:
+                if begin.tzinfo is not None:
+                    begin = begin.astimezone(ZoneInfo("Asia/Shanghai")).replace(
+                        tzinfo=None
+                    )
+                return course, begin
+        try:
+            begin = datetime.strptime(sid.removeprefix(f"{course}-"), "%Y%m%d-%H%M")
+        except ValueError:
+            return None
+        return (course, begin) if lecture_id(course, begin) == sid else None
+
+    def _previous_notes(self, sid):
+        slot = self._course_slot(sid)
+        if slot is None:
+            return ""
+        course, before = slot
+        with self.condition:
+            published = [
+                other
+                for other, state in self.sessions.items()
+                if other != sid
+                and (state["published_digest"] or state["phase"] == NotePhase.PUBLISHED)
+            ]
+        earlier = []
+        for other in published:
+            previous = self._course_slot(other)
+            if previous is not None and previous[0] == course and previous[1] < before:
+                earlier.append((previous[1], other))
+        sections = []
+        for begin, other in sorted(earlier):
+            notes = self._directory(other).parent / "notes"
+            with publication_lock(notes):
+                texts = [
+                    strip_blocks(path.read_text(encoding="utf-8"))
+                    .strip()
+                    .removesuffix("\n\n## 问答")
+                    for name in NOTE_HEADERS
+                    if (path := notes / name).is_file()
+                ]
+            if any(texts):
+                sections.append(f"# {begin:%Y-%m-%d %H:%M}\n\n" + "\n\n".join(texts))
+        return "\n\n".join(sections)
 
     def _agent_run(
         self, sid, session_id, instruction, *, follow_ups=(), contextualize=True
@@ -1369,6 +1483,9 @@ class NotesPipeline:
             ),
             encoding="utf-8",
         )
+        with self.condition:
+            self._check_running(sid)
+            earlier = self._earlier_chunks(sid, index)
         files = {
             name: root / name
             for name in (
@@ -1378,13 +1495,15 @@ class NotesPipeline:
                 SOURCE_FILENAME,
             )
         }
+        if earlier:
+            name = "earlier_chunks.md"
+            files[name] = root / name
+            files[name].write_text(earlier, encoding="utf-8")
+        readonly = tuple(files)
         for name, header in NOTE_HEADERS.items():
             files[name] = root / name
             files[name].write_text(header, encoding="utf-8")
-        workspace = FileWorkspace(
-            files,
-            readonly=("source.md", "context.md", "visual_history.md", SOURCE_FILENAME),
-        )
+        workspace = FileWorkspace(files, readonly=readonly)
         self._run_agent(sid, f"{sid} 分段笔记 第 {index + 1} 段", workspace, CHUNK)
         self._validate_outputs(root)
         with self.condition:
@@ -1392,6 +1511,20 @@ class NotesPipeline:
             self._state(sid)["chunks"][index]["state"] = ChunkState.DONE
             self._publish_preview(sid)
             self._save(self._state(sid))
+
+    def _earlier_chunks(self, sid, index):
+        sections = []
+        for chunk in self._state(sid)["chunks"]:
+            previous = chunk["index"]
+            if previous >= index or chunk["state"] != ChunkState.DONE:
+                continue
+            directory = self._directory(sid) / "chunks" / str(previous)
+            parts = [
+                strip_blocks((directory / name).read_text(encoding="utf-8")).strip()
+                for name in NOTE_HEADERS
+            ]
+            sections.append(f"# 第 {previous + 1} 段\n\n" + "\n\n".join(parts))
+        return "\n\n".join(sections)
 
     def _validate_outputs(self, directory):
         bodies = []
@@ -1457,13 +1590,14 @@ class NotesPipeline:
                 )
                 os.replace(temporary, path)
         state["published_end"] = chunks[-1]["end"] if chunks else 0
-        self.ctx.ui.refresh("notes.preview")
 
     def _publish_lecture(self, sid, workspace, *, draft=False):
         notes = self.ctx.data_dir / "sessions" / sid / "notes"
         notes.mkdir(parents=True, exist_ok=True)
         with self.condition, publication_lock(notes):
             self._check_running(sid)
+            if draft and self._state(sid)["published_digest"]:
+                return
             for name in NOTE_HEADERS:
                 destination = notes / name
                 latest = (
@@ -1490,14 +1624,42 @@ class NotesPipeline:
             temporary.write_bytes(workspace.path(SOURCE_FILENAME).read_bytes())
             os.replace(temporary, source)
 
+    def _unresolved_errors(self, sid, errors):
+        unresolved = []
+        coverage = None
+        for error in errors:
+            if error.get("source") == StreamKind.VISUAL:
+                if coverage is None:
+                    coverage = CoverageStore(self.ctx.data_dir, sid)
+                if coverage.covers(MediaKind.VIDEO, error["start"], error["end"]):
+                    continue
+            unresolved.append(error)
+        return unresolved
+
+    @staticmethod
+    def _source_digest(records):
+        return sha256(render(records).encode("utf-8")).hexdigest()
+
+    def _published_source_digest(self, sid):
+        path = self._directory(sid).parent / SOURCE_FILENAME
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""
+        if text.startswith("# 来源缺口\n\n"):
+            text = text.split("\n\n", 2)[-1]
+        return sha256(text.encode("utf-8")).hexdigest()
+
     def _prepare_writer(self, sid, records):
         with self.condition:
             self._check_running(sid)
+            state = self._state(sid)
+            updating = bool(state["published_digest"])
+            errors = self._unresolved_errors(sid, state["errors"])
         generation = digest(records)
         directory = self._directory(sid) / "final" / generation
         directory.mkdir(parents=True, exist_ok=True)
         source = directory / SOURCE_FILENAME
-        errors = self._state(sid)["errors"]
         gap_notice = (
             "# 来源缺口\n\n" + json.dumps(errors, ensure_ascii=False) + "\n\n"
             if errors
@@ -1529,10 +1691,14 @@ class NotesPipeline:
         index_path = directory / "index.md"
         index_path.write_text("\n".join(index_lines), encoding="utf-8")
         files["index.md"] = index_path
+        if previous := self._previous_notes(sid):
+            name = "previous_notes.md"
+            files[name] = directory / name
+            files[name].write_text(previous, encoding="utf-8")
         readonly = list(files)
         for name, header in NOTE_HEADERS.items():
             files[name] = directory / name
-            if not files[name].exists():
+            if updating or not files[name].exists():
                 files[name].write_text(header, encoding="utf-8")
         workspace = FileWorkspace(files, readonly=readonly)
         scope = note_scope(str(self.setting("notes.generation_mode", NoteMode.DEFAULT)))
@@ -1569,35 +1735,36 @@ class NotesPipeline:
             ],
             meta={"review": review} if review_enabled else {},
         )
+        saved = {
+            "session_id": writer.id,
+            "directory": str(directory.relative_to(self._directory(sid))),
+            "name": writer.name,
+            "system_prompt": writer_prompt,
+            "role": "note_writer",
+            "tools": [
+                AgentToolName.READ,
+                AgentToolName.GREP,
+                AgentToolName.GLOB,
+                AgentToolName.EDIT,
+                AgentToolName.WRITE,
+            ],
+            "files": {
+                name: str(path.relative_to(self._directory(sid)))
+                for name, path in files.items()
+            },
+            "readonly": readonly,
+            "review": review,
+        }
         with self.condition:
-            state = self._state(sid)
-            state["writer"] = {
-                "session_id": writer.id,
-                "directory": str(directory.relative_to(self._directory(sid))),
-                "name": writer.name,
-                "system_prompt": writer_prompt,
-                "role": "note_writer",
-                "tools": [
-                    AgentToolName.READ,
-                    AgentToolName.GREP,
-                    AgentToolName.GLOB,
-                    AgentToolName.EDIT,
-                    AgentToolName.WRITE,
-                ],
-                "files": {
-                    name: str(path.relative_to(self._directory(sid)))
-                    for name, path in files.items()
-                },
-                "readonly": readonly,
-                "review": review,
-            }
+            if not updating:
+                state["writer"] = saved
+                self._save(state)
             self.continuations[sid] = ContinuationStage.STARTING
-            self._save(state)
-        return writer, workspace, directory, review_enabled
+        return writer, workspace, directory, review_enabled, saved
 
     def _final(self, sid, records, messages=None):
         if messages is None:
-            writer, workspace, directory, review_enabled = self._prepare_writer(
+            writer, workspace, directory, review_enabled, saved = self._prepare_writer(
                 sid, records
             )
             instruction = WRITER
@@ -1640,6 +1807,7 @@ class NotesPipeline:
                 with self.condition:
                     self._state(sid)["writer"]["session_id"] = writer.id
                     self._save(self._state(sid))
+                saved["session_id"] = writer.id
             directory = self._directory(sid) / saved["directory"]
             review_enabled = review is not None
             instruction = messages[0]
@@ -1658,17 +1826,19 @@ class NotesPipeline:
             if review_enabled and not result.review_passed:
                 raise RuntimeError("The saved notes do not have a passing review")
             self._validate_outputs(directory)
-            self._publish_lecture(sid, workspace)
             with self.condition:
                 self._check_running(sid)
+                self._publish_lecture(sid, workspace)
                 state = self._state(sid)
                 state.update(
                     phase=NotePhase.PUBLISHED,
+                    writer=saved,
                     review_passed=True,
                     finalize_requested=False,
                 )
+                if messages is None:
+                    state["published_digest"] = self._source_digest(records)
                 self._save(state)
-                self.ctx.ui.refresh("notes.published")
         finally:
             self.agent.close(writer.id)
 

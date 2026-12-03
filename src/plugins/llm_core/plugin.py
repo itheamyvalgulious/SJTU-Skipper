@@ -14,6 +14,7 @@ import webbrowser
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import reduce
+from pathlib import Path
 from typing import Any, Mapping
 
 from agent_runtime.client import RuntimeClient
@@ -46,6 +47,7 @@ _USAGE_COLUMNS = (
     ("role", "角色"),
     ("provider", "提供方"),
     ("model", "模型"),
+    ("counted_calls", "调用次数"),
     ("input_tokens", "输入词元"),
     ("output_tokens", "输出词元"),
     ("cache_read_tokens", "缓存读取词元"),
@@ -221,16 +223,18 @@ class LLMPlugin(Plugin):
         titles = {role["id"]: role["title"] for role in self._runtime.list_roles()}
         rows = []
         for class_id, totals in groups:
+            class_label = self._usage_class_label(class_id)
             subtotal = reduce(UsageTotal.add, totals, UsageTotal())
             for total in (subtotal, *totals):
                 rows.append(
                     {
-                        "class_id": class_id if class_id is not None else "未归属课次",
+                        "class_id": class_label,
                         "role": titles.get(total.role, total.role)
                         if total.role
                         else "合计",
                         "provider": total.provider,
                         "model": total.model,
+                        "counted_calls": self._usage_calls(total),
                         "input_tokens": total.input_tokens,
                         "output_tokens": total.output_tokens,
                         "cache_read_tokens": total.cache_read_tokens,
@@ -242,7 +246,7 @@ class LLMPlugin(Plugin):
             [
                 {
                     "type": BlockType.TEXT,
-                    "text": "输入词元包含缓存读取与写入．费用为 OMP 估算．",
+                    "text": "仅统计返回用量的调用．输入词元包含缓存读取与写入．费用为 OMP 估算．",
                 },
                 {
                     "type": BlockType.TABLE,
@@ -255,6 +259,37 @@ class LLMPlugin(Plugin):
             ]
         )
         return blocks
+
+    def _usage_class_label(self, class_id: str | None) -> str:
+        if class_id is None:
+            return "未归属课次"
+        if self._ctx is None or Path(class_id).name != class_id or class_id == "..":
+            return class_id
+
+        session = self._ctx.streams.get_session(class_id)
+        meta = session.meta if session is not None else {}
+        name = str(meta.get("course_name") or "").strip()
+        label = str(meta.get("class_label") or "").strip()
+        if not name or not label:
+            path = self._ctx.data_dir / "sessions" / class_id / "meta.json"
+            try:
+                stored = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                stored = None
+            if isinstance(stored, dict) and isinstance(
+                meta := stored.get("meta"), dict
+            ):
+                name = name or str(meta.get("course_name") or "").strip()
+                label = label or str(meta.get("class_label") or "").strip()
+        return " ".join(part for part in (name, label) if part) or class_id
+
+    @staticmethod
+    def _usage_calls(total: UsageTotal) -> int | str:
+        if total.has_uncounted_calls:
+            if total.counted_calls:
+                return f"{total.counted_calls}（早期记录未计数）"
+            return "未计数"
+        return total.counted_calls
 
     @staticmethod
     def _usage_cost(total: UsageTotal) -> str:

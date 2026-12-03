@@ -171,7 +171,7 @@ def test_locked_login_preserves_next(tmp_path: Path, monkeypatch) -> None:
     _write_auth(tmp_path)
     app = FastAPI()
     install(app, tmp_path)
-    target = "/?page=input:session&class=course"
+    target = "/?page=input:session:course&class=course"
     with TestClient(app) as client:
         client.post("/login", data={"username": "u", "password": "bad"})
         blocked = client.post(

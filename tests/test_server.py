@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from config import load_config
+from core.navigation import current_navigation
 from core.plugin import Plugin, PluginContext
 from core.runtime import build_runtime
 from core.ui import BlockType, Side
+from plugins.input.plugin import InputPlugin
 from plugins.llm_core.plugin import LLMPlugin
 from plugins.settings.plugin import SettingsPlugin
 from ui.server import WebSocketMessageType, create_app
@@ -38,13 +41,13 @@ class DemoUI(Plugin):
         )
 
 
-@pytest.fixture()
-def client(tmp_path: Path):
+@contextmanager
+def authenticated_client(tmp_path: Path, plugins: list[Plugin]):
     (tmp_path / "auth.json").write_text(
         json.dumps({"users": {"test": {"password": "test"}}}), "utf-8"
     )
     cfg = load_config(data_dir=tmp_path)
-    runtime = build_runtime(cfg, plugins=[DemoUI()], llm=FakeLLM())
+    runtime = build_runtime(cfg, plugins=plugins, llm=FakeLLM())
     app = create_app(runtime)
     with TestClient(app) as test_client:
         login = test_client.post(
@@ -54,6 +57,12 @@ def client(tmp_path: Path):
         )
         assert login.status_code == 303
         yield test_client, cfg
+
+
+@pytest.fixture()
+def client(tmp_path: Path):
+    with authenticated_client(tmp_path, [DemoUI()]) as result:
+        yield result
 
 
 def test_state_and_action(client) -> None:
@@ -115,27 +124,35 @@ def navigation_client(client):
         "notes",
         SimpleNamespace(open_notes=notes, open_logs=logs, open_chunk_notes=chunk_notes),
     )
+
+    def ensure_class_page(class_id):
+        page = f"input:session:{class_id}"
+        if not runtime.ui.has_page(page):
+            runtime.ui.add_page(page, "Class")
+        return {"course_name": class_id}
+
     runtime.services.register(
-        "input", SimpleNamespace(resolve_class=lambda key: {"course_name": key})
+        "input",
+        SimpleNamespace(
+            resolve_class=lambda key: {"course_name": key},
+            ensure_class_page=ensure_class_page,
+        ),
     )
 
     def reader_navigation(page):
-        from core.navigation import current_navigation
-
         navigation = current_navigation()
         if navigation.doc not in {"knowledge", "notice", "gossip"}:
             navigation.doc = "knowledge"
         return navigation.doc
 
     runtime.services.register("reader", SimpleNamespace(navigation=reader_navigation))
-    runtime.ui.add_page("input:session", "Class")
     return test_client, sid, opened
 
 
 def test_navigation_restores_dynamic_pages(navigation_client):
     test_client, sid, _opened = navigation_client
     for page, doc in [
-        ("input:session", ""),
+        (f"input:session:{sid}", ""),
         (f"reader:notes:{sid}:notes", "knowledge"),
         (f"reader:notes:{sid}:chunk-notes", "notice"),
         (f"notes:logs:{sid}", ""),
@@ -196,11 +213,12 @@ def test_conversation_navigation_uses_its_class(navigation_client):
     )
     page = "conversation:lesson"
     runtime.ui.add_page(page, "Teaching")
+    class_page = f"input:session:{sid}"
     route = {
         "page": page,
         "class": "other-class",
         "doc": "",
-        "pages": ["input:session", page],
+        "pages": [class_page, page],
     }
     state = state_for(test_client, route)
     assert state.status_code == 200
@@ -211,25 +229,27 @@ def test_conversation_navigation_uses_its_class(navigation_client):
     assert state.status_code == 200
     assert state.json()["navigation"] == {
         **route,
-        "page": "input:session",
-        "pages": ["input:session"],
+        "class": sid,
+        "page": class_page,
+        "pages": [class_page],
     }
 
 
 def test_navigation_does_not_retain_request_state(navigation_client):
     test_client, sid, _opened = navigation_client
+    page = f"input:session:{sid}"
     route = {
-        "page": "input:session",
+        "page": page,
         "class": sid,
         "doc": "",
-        "pages": ["input:session"],
+        "pages": [page],
     }
     assert test_client.post("/api/ui/navigate", json=route).status_code == 200
     home = {"page": "", "class": "", "doc": "", "pages": []}
     assert test_client.post("/api/ui/navigate", json=home).json()["navigation"] == home
-    assert state_for(test_client, route).json()["active_page"] == "input:session"
+    assert state_for(test_client, route).json()["active_page"] == page
     assert state_for(test_client, home).json()["open_pages"] == []
-    assert state_for(test_client, route).json()["active_page"] == "input:session"
+    assert state_for(test_client, route).json()["active_page"] == page
 
 
 def test_navigation_registers_notes_only_once(navigation_client):
@@ -250,17 +270,98 @@ def test_unpublished_note_tab_does_not_block_class(navigation_client):
     sid = "empty-notes"
     (test_client.app.state.runtime.data_dir / "sessions" / sid).mkdir()
     notes = f"reader:notes:{sid}:notes"
+    class_page = f"input:session:{sid}"
     route = {
-        "page": "input:session",
+        "page": class_page,
         "class": sid,
         "doc": "",
-        "pages": ["input:session", notes],
+        "pages": [class_page, notes],
     }
     response = state_for(test_client, route)
     assert response.status_code == 200
-    assert response.json()["open_pages"] == ["input:session"]
+    assert response.json()["open_pages"] == [class_page]
     route["page"] = notes
     assert state_for(test_client, route).status_code == 404
+
+
+def test_class_pages_restore_and_scope_actions(tmp_path: Path, monkeypatch) -> None:
+    for class_id, course, label in (
+        ("class-a", "Calculus", "Monday"),
+        ("class-b", "Physics", "Tuesday"),
+    ):
+        directory = tmp_path / "sessions" / class_id
+        directory.mkdir(parents=True)
+        (directory / "meta.json").write_text(
+            json.dumps(
+                {
+                    "session_id": class_id,
+                    "ended_at": 1,
+                    "meta": {"course_name": course, "class_label": label},
+                }
+            ),
+            "utf-8",
+        )
+    monkeypatch.setattr(InputPlugin, "_load_tree", lambda self: None)
+    a, b = "input:session:class-a", "input:session:class-b"
+    with authenticated_client(tmp_path, [SettingsPlugin(), InputPlugin()]) as (
+        client,
+        _,
+    ):
+        runtime = client.app.state.runtime
+        home = {"page": "", "class": "", "doc": "", "pages": []}
+        route = home
+        for class_id in ("class-a", "class-b", "class-b"):
+            response = client.post(
+                "/api/ui/action",
+                json={
+                    "action": "input.open_class",
+                    "values": {"id": class_id},
+                    "navigation": route,
+                },
+            )
+            payload = response.json()
+            assert payload["open_page"] == f"input:session:{class_id}"
+            route = payload["navigation"]
+        assert route == {"page": b, "class": "class-b", "doc": "", "pages": [a, b]}
+        assert runtime.session_id == "boot"
+
+    with authenticated_client(tmp_path, [SettingsPlugin(), InputPlugin()]) as (
+        client,
+        _,
+    ):
+        client.app.state.runtime.ui.register_action(
+            "test.selected_class",
+            lambda _: {"message": current_navigation().class_meta["name"]},
+        )
+        stale = {**route, "page": a, "pages": [a, "input:session:missing", b, b]}
+        response = state_for(client, stale)
+        assert response.status_code == 200
+        state = response.json()
+        assert state["navigation"] == {**route, "page": a, "class": "class-a"}
+        assert {p["id"]: p["title"] for p in state["pages"] if p["id"] in {a, b}} == {
+            a: "Calculus · Monday",
+            b: "Physics · Tuesday",
+        }
+        assert "Calculus Monday" in state["page_content"][a][0]["html"]
+        response = client.post(
+            "/api/ui/action",
+            json={"action": "test.selected_class", "navigation": route, "page_id": a},
+        )
+        assert response.json()["message"] == "Calculus"
+        response = client.post(
+            f"/api/ui/pages/{a}/close", json={"navigation": state["navigation"]}
+        )
+        assert response.json()["navigation"] == {**route, "pages": [b]}
+        assert (
+            state_for(client, {**home, "page": "input:session:missing"}).status_code
+            == 404
+        )
+        assert (
+            state_for(client, {**home, "page": "input:session:../bad"}).status_code
+            == 400
+        )
+        response = client.post(f"/api/ui/pages/{a}/open", json={"navigation": route})
+        assert response.json()["navigation"] == state["navigation"]
 
 
 def test_open_close_page(client) -> None:

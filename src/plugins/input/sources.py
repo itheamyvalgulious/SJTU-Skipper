@@ -49,7 +49,7 @@ class SourceSpec:
     course: dict[str, Any] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)
     headers: dict[str, str] = field(default_factory=dict)
-    start_at: float = 0.0
+    timeline_start: float | None = None
     # Keep appending to the current stream session (used for the next period
     # of a merged class so one class yields one transcript / one note set).
     continue_session: bool = False
@@ -352,8 +352,6 @@ class FFmpegSource:
         with self._lock:
             self._session_id = self._hub.current.session_id
         session = self._hub.get_session(self._session_id) or self._hub.current
-        self._audio_offset = session.audio.duration
-        self._video_offset = session.video.duration
         if self._prepare_done is not None:
             self._prepare_done.wait()
         try:
@@ -368,6 +366,15 @@ class FFmpegSource:
             )
             self.stop()
             return
+        seek = 0.0
+        if self.spec.timeline_start is not None:
+            start = self.spec.timeline_start
+            cursor = max(start, session.audio.duration, session.video.duration)
+            seek = cursor - start
+            session.audio.discard(cursor - session.audio.duration)
+            session.video.discard(cursor - session.video.duration)
+        self._audio_offset = session.audio.duration
+        self._video_offset = session.video.duration
         if self._download_handle is not None:
             self._download_handle.set_prefetch(False)
             self._download_thread = threading.Thread(
@@ -422,6 +429,10 @@ class FFmpegSource:
             headers=headers,
             live=is_live,
         )
+        if seek:
+            for cmd in (audio_cmd, video_cmd):
+                at = cmd.index("-i")
+                cmd[at:at] = ["-ss", str(seek)]
         if not is_live and self._realtime:
             video_cmd.insert(1, "-re")
         if self._reconnect and is_http:
@@ -629,6 +640,18 @@ class FFmpegSource:
             ),
         )
 
+    def _recording_eof(self, kind: MediaKind, status: int) -> None:
+        if not status:
+            self._mark_reader_done(kind)
+        elif not self._cancelled:
+            self._emit(
+                "input.error",
+                session_id=self._session_id,
+                message=f"录播解码失败：{kind.value}，FFmpeg 退出码 {status}．",
+                source=self.spec.title,
+            )
+            self.stop()
+
     def _read_audio(self) -> None:
         """Read PCM from stdout → append to audio stream.  Reconnect on EOF."""
         retries = 0
@@ -685,7 +708,7 @@ class FFmpegSource:
                 if rc is not None:
                     _log.info("Audio ffmpeg exited with code %s", rc)
                     if self.spec.kind in (SourceKind.RECORDING, SourceKind.FILE):
-                        self._mark_reader_done(MediaKind.AUDIO)
+                        self._recording_eof(MediaKind.AUDIO, rc)
                         break
                     if not self._reconnect or self._audio_stop.is_set():
                         break
@@ -803,7 +826,7 @@ class FFmpegSource:
                 if rc is not None:
                     _log.info("Video ffmpeg exited with code %s", rc)
                     if self.spec.kind in (SourceKind.RECORDING, SourceKind.FILE):
-                        self._mark_reader_done(MediaKind.VIDEO)
+                        self._recording_eof(MediaKind.VIDEO, rc)
                         break
                     if not self._reconnect or self._video_stop.is_set():
                         break

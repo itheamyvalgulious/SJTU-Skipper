@@ -16,12 +16,12 @@ def read_log(path: Path) -> list[dict]:
     """Read an append-only JSONL log. Ignore an incomplete last line."""
 
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except OSError:
         return []
     records: list[dict] = []
     lines = raw.splitlines()
-    complete = raw.endswith("\n")
+    complete = raw.endswith(b"\n")
     for index, line in enumerate(lines):
         if not line.strip():
             continue

@@ -168,6 +168,28 @@ class _TimeIndexedStream:
                 chars=chars,
             )
 
+    def discard(self, duration: float) -> None:
+        """Advance the timeline without retaining media."""
+        if duration <= 0:
+            return
+        with self._cv:
+            old_total = self._total
+            self._total += duration
+            new_total = self._total
+            count = len(self._chunks)
+            self._cv.notify_all()
+        if self._notify is not None:
+            self._notify(
+                stream=self.stream_name,
+                session_id=self.session_id,
+                old_len=old_total,
+                new_len=new_total,
+                old_count=count,
+                new_count=count,
+                first_index=count,
+                chars=0,
+            )
+
     def trim(self, before: float) -> int:
         """Drop chunks that end at or before *before* (already consumed).
 
@@ -268,29 +290,6 @@ class AudioStream(_TimeIndexedStream):
             start=total,
             end=total + dur,
         )
-
-    def discard(self, duration: float) -> None:
-        """Advance the timeline without retaining PCM or inserting silence."""
-        duration = float(duration)
-        if duration <= 0:
-            return
-        with self._cv:
-            old_total = self._total
-            self._total += duration
-            new_total = self._total
-            count = len(self._chunks)
-            self._cv.notify_all()
-        if self._notify is not None:
-            self._notify(
-                stream=self.stream_name,
-                session_id=self.session_id,
-                old_len=old_total,
-                new_len=new_total,
-                old_count=count,
-                new_count=count,
-                first_index=count,
-                chars=0,
-            )
 
     @property
     def earliest_time(self) -> float:

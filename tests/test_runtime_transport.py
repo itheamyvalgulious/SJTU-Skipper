@@ -1,3 +1,4 @@
+import json
 import queue
 import subprocess
 import sys
@@ -99,6 +100,7 @@ def test_usage_frame_does_not_enter_request_stream(client, caplog, store_unavail
         assert total.input_tokens == 50
         assert total.cache_read_tokens == 20
         assert total.cost_usd is None
+        assert total.counted_calls == 1 and not total.has_uncounted_calls
         client.call(IpcMethod.INFO, usage={**usage, "cost_usd": 0.03})
         client.call(IpcMethod.INFO, usage={**usage, "class_id": None, "cost_usd": 0.01})
         client.call(
@@ -110,7 +112,48 @@ def test_usage_frame_does_not_enter_request_stream(client, caplog, store_unavail
         assert (ask.cache_read_tokens, ask.cache_write_tokens) == (40, 10)
         assert ask.cost_usd == 0.03 and ask.has_unknown_price
         assert reviewer.cost_usd == 0.04 and not reviewer.has_unknown_price
+        assert ask.counted_calls == 2 and not ask.has_uncounted_calls
+        assert reviewer.counted_calls == 1 and not reviewer.has_uncounted_calls
         assert groups[None][0].input_tokens == 50
+
+
+def test_legacy_usage_retains_known_call_count_across_writes(client):
+    store = client.usage
+    store.path.mkdir()
+    (store.path / "class-class-1.json").write_text(
+        json.dumps(
+            [
+                {
+                    "role": "ask",
+                    "provider": "provider",
+                    "model": "model",
+                    "input_tokens": 900,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    [(_, [legacy])] = store.totals()
+    assert legacy.counted_calls == 0 and legacy.has_uncounted_calls
+
+    usage = {
+        "type": "usage",
+        "class_id": "class-1",
+        "role": "ask",
+        "provider": "provider",
+        "model": "model",
+        "input_tokens": 50,
+        "output_tokens": 10,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_usd": None,
+    }
+    for _ in range(2):
+        client.call(IpcMethod.INFO, usage=usage)
+
+    [(_, [mixed])] = UsageStore(client.data_dir).totals()
+    assert mixed.input_tokens == 1000
+    assert mixed.counted_calls == 2 and mixed.has_uncounted_calls
 
 
 def call_callback(client):
