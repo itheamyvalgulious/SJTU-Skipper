@@ -7,6 +7,7 @@ from core.file_access import publication_lock
 from core.navigation import current_navigation
 from core.ui import BlockType, Side, StatusLabel
 from core.settings_spec import SettingsSpec, SettingType
+from integrations.sjtu_canvas import InputError
 from .prompts import MODE_LABELS
 from .types import GenerationState, NoteKind, NoteMode, NotePhase, NotePublication
 
@@ -71,35 +72,6 @@ class NotesView:
         self.ctx = ctx
         self.settings = ctx.require("settings")
         self.pipeline = pipeline
-        for key, default, label, description, order in (
-            (
-                "fill_wait_minutes",
-                20,
-                "补录重试间隔（分钟）",
-                "未取得录播时等待的时长，至少为 1 分钟．",
-                110,
-            ),
-            (
-                "fill_max_attempts",
-                6,
-                "补录尝试上限（次）",
-                "至少尝试 1 次．达到上限仍未取得录播时，使用已有来源生成笔记．",
-                120,
-            ),
-        ):
-            self.settings.register(
-                SettingsSpec(
-                    key=f"notes.{key}",
-                    default=default,
-                    type=SettingType.INT,
-                    label=label,
-                    group="笔记",
-                    section="课次结束策略",
-                    description=description,
-                    order=order,
-                ),
-                plugin_id=self.id,
-            )
         self.settings.register(
             SettingsSpec(
                 key="notes.on_stop",
@@ -109,7 +81,7 @@ class NotesView:
                 options=list(self.ON_STOP_LABELS),
                 group="笔记",
                 section="课次结束策略",
-                description="选择先补录再生成时，应用等待可用录播．",
+                description="未能开始补录时，使用已有来源生成笔记．",
                 order=100,
             ),
             plugin_id=self.id,
@@ -445,35 +417,24 @@ class NotesView:
             self.ctx.ui.refresh("notes.fill")
 
     def _query_recording(self, sid):
+        if self.stop_event.is_set():
+            return
         gap_filler = self.gap_filler
-        attempts = max(1, int(self.settings.get("notes.fill_max_attempts", 6)))
-        minutes = max(1, int(self.settings.get("notes.fill_wait_minutes", 20)))
-        reason = "未取得录播"
-        for attempt in range(1, attempts + 1) if gap_filler else ():
-            if self.stop_event.is_set():
+        try:
+            if gap_filler and gap_filler(sid):
+                self.notices.pop(sid, None)
                 return
-            try:
-                if gap_filler(sid):
-                    self.notices.pop(sid, None)
-                    return
-            except Exception:
-                self.ctx.logger.exception("Recording query failed for %s", sid)
-                reason = "录播查询失败"
-            else:
-                reason = "未取得录播"
-            if attempt < attempts:
-                self.notices[sid] = (
-                    f"{reason}（第 {attempt}/{attempts} 次），{minutes} 分钟后重试．"
-                )
-                self.ctx.ui.refresh("notes.fill")
-                if self.stop_event.wait(minutes * 60):
-                    return
+        except InputError as exc:
+            reason = str(exc)
+        except Exception:
+            self.ctx.logger.exception("Recording query failed for %s", sid)
+            reason = "录播查询失败．"
+        else:
+            reason = "未取得录播．" if gap_filler else "补录不可用．"
         if not self.stop_event.is_set():
-            self.notices[sid] = (
-                f"{reason}．笔记将使用已有来源．"
-                if self.pipeline.finalize(sid)
-                else f"{reason}．"
-            )
+            if self.pipeline.finalize(sid):
+                reason += "笔记将使用已有来源．"
+            self.notices[sid] = reason
 
     def teardown(self):
         with self.fill_lock:

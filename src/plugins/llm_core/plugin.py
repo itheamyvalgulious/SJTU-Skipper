@@ -213,14 +213,6 @@ class LLMPlugin(Plugin):
                     "text": "无法读取模型用量．请查看服务日志后重新打开页面．",
                 },
             ]
-        if not groups:
-            return [
-                *blocks,
-                {
-                    "type": BlockType.TEXT,
-                    "text": "还没有模型用量记录．处理课次或向模型提问后，报告会显示模型返回的用量．",
-                },
-            ]
         titles = {role["id"]: role["title"] for role in self._runtime.list_roles()}
         rows = []
         for class_id, totals in groups:
@@ -243,21 +235,15 @@ class LLMPlugin(Plugin):
                         "cost": self._usage_cost(total),
                     }
                 )
-        blocks.extend(
-            [
-                {
-                    "type": BlockType.TEXT,
-                    "text": "仅统计返回用量的调用．输入词元包含缓存读取与写入．费用为 OMP 估算．",
-                },
-                {
-                    "type": BlockType.TABLE,
-                    "id": _USAGE_PAGE,
-                    "columns": [
-                        {"key": key, "label": label} for key, label in _USAGE_COLUMNS
-                    ],
-                    "rows": rows,
-                },
-            ]
+        blocks.append(
+            {
+                "type": BlockType.TABLE,
+                "id": _USAGE_PAGE,
+                "columns": [
+                    {"key": key, "label": label} for key, label in _USAGE_COLUMNS
+                ],
+                "rows": rows,
+            }
         )
         return blocks
 

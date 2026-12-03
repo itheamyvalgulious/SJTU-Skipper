@@ -3,6 +3,7 @@ import logging
 import threading
 import pytest
 from core.ui import UIManager
+from integrations.sjtu_canvas import InputError
 from plugins.notes.types import NotePhase
 from plugins.notes.view import NotesView
 
@@ -261,39 +262,39 @@ def test_sidebar_offers_update_only_for_changed_published_source(
         plugin.teardown()
 
 
-def test_fill_distinguishes_outcomes_and_clears_message(navigation):
+@pytest.mark.parametrize(
+    ("outcome", "notice"),
+    [
+        (False, "未取得录播．"),
+        (InputError("输入源正在使用，未开始补录．"), "输入源正在使用，未开始补录．"),
+        (OSError("Unavailable"), "录播查询失败．"),
+        (True, ""),
+    ],
+)
+def test_fill_checks_once(outcome, notice, navigation):
     plugin = NotesView()
     navigation.class_id = "lecture"
-    plugin.settings = SimpleNamespace(
-        get=lambda key, default: 3 if key == "notes.fill_max_attempts" else default
-    )
+    checked = []
+    finalized = []
     plugin.pipeline = SimpleNamespace(
-        status=lambda _sid: {"generation_state": "not_started"},
-        finalize=lambda _sid: pytest.fail("A recording was found"),
+        finalize=lambda sid: finalized.append(sid) or True,
     )
-    refreshes = []
-    outcomes = iter((OSError("Unavailable"), False, True))
+    plugin.ctx = SimpleNamespace(logger=logging.getLogger(__name__))
 
-    def look_up(_sid):
-        outcome = next(outcomes)
-        if isinstance(outcome, OSError):
+    def look_up(sid):
+        checked.append(sid)
+        if isinstance(outcome, Exception):
             raise outcome
         return outcome
 
     plugin.gap_filler = look_up
-    plugin.ctx = SimpleNamespace(
-        ui=SimpleNamespace(
-            refresh=lambda _event: refreshes.append(plugin._render()[0]["html"])
-        ),
-        logger=logging.getLogger(__name__),
-    )
-    plugin.stop_event = SimpleNamespace(
-        is_set=lambda: False, wait=lambda _seconds: False
-    )
+    plugin.notices[navigation.class_id] = "正在查询录播．"
     plugin._query_recording(navigation.class_id)
-    assert refreshes[0].count("录播查询失败（第 1/3 次）") == 1
-    assert refreshes[1].count("未取得录播（第 2/3 次）") == 1
-    assert "重试" not in plugin._render()[0]["html"]
+    assert checked == ["lecture"]
+    assert finalized == (["lecture"] if notice else [])
+    assert plugin.notices.get("lecture", "") == (
+        f"{notice}笔记将使用已有来源．" if notice else ""
+    )
 
 
 def test_fill_does_not_start_twice(navigation):
@@ -301,7 +302,6 @@ def test_fill_does_not_start_twice(navigation):
     navigation.class_id = "lecture"
     arrived, release = threading.Event(), threading.Event()
     plugin.ctx = SimpleNamespace(ui=UIManager())
-    plugin.settings = SimpleNamespace(get=lambda _key, default: default)
 
     def look_up(sid):
         assert sid == "lecture"

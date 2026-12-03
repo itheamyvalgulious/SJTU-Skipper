@@ -2415,7 +2415,6 @@ def test_fill_reuses_class_timeline(tmp_path, monkeypatch):
             *NotesPlugin.optional_requires,
         },
     )
-    view.settings = FakeSettings({"notes.fill_max_attempts": 1})
     view.pipeline = SimpleNamespace(finalize=mock.Mock())
     ctx.services.register("notes", NotesService(view.pipeline, view), plugin_id="notes")
     plugin = InputPlugin()
@@ -2445,21 +2444,29 @@ def test_fill_reuses_class_timeline(tmp_path, monkeypatch):
     monkeypatch.setattr(
         plugin._catalog, "list_recordings", lambda *args, **kwargs: [part]
     )
+    views = iter(({}, {"1": "https://example.com/recording.mp4"}))
     monkeypatch.setattr(
         plugin._catalog,
         "get_recording_streams",
-        lambda *args: {"1": "https://example.com/recording.mp4"},
+        lambda *args: next(views),
     )
     monkeypatch.setattr(plugin, "_start_fill_part", lambda *args, **kwargs: True)
-    try:
+
+    def fill_once():
         assert view._fill_again({"session_id": sid})["ok"]
         with view.fill_lock:
             threads = tuple(view.fill_threads.values())
         for thread in threads:
             thread.join(timeout=5)
             assert not thread.is_alive()
+
+    try:
+        fill_once()
+        assert view.notices[sid].startswith("已找到录播，但未取得播放地址．")
+        view.pipeline.finalize.assert_called_once_with(sid)
+        fill_once()
         assert sid not in view.notices
-        view.pipeline.finalize.assert_not_called()
+        view.pipeline.finalize.assert_called_once_with(sid)
         record = json.loads((directory / "transcript.jsonl").read_text())
         assert (record["start"], record["end"]) == (60, 80)
         assert CoverageStore(tmp_path, sid).covers(MediaKind.AUDIO, 60, 80)

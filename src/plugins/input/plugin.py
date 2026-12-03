@@ -835,17 +835,17 @@ class InputPlugin(Plugin):
         record = self._session_record(sid)
         session = ctx.streams.get_session(sid)
         if session is not None and session.ended_at is None:
-            return False
+            raise InputError("课次尚未结束，未开始补录．")
         meta = dict(session.meta if session is not None else record.get("meta") or {})
         kind = meta.get("kind")
         course_id = str(meta.get("course_id") or "")
         if not course_id or kind not in (SourceKind.LIVE, SourceKind.RECORDING):
-            return False
+            raise InputError("该课次没有可补录的来源．")
         with self._class_lock:
             if self._active_job or self._playback_class_id or self._fill_target:
-                return False
+                raise InputError("输入源正在使用，未开始补录．")
         if ctx.streams.consumers_busy():
-            return False
+            raise InputError("语音转写或板书识别仍在运行，未开始补录．")
 
         if kind == SourceKind.LIVE:
             started = float(
@@ -860,7 +860,7 @@ class InputPlugin(Plugin):
                 or started
             )
             if not started:
-                return False
+                raise InputError("缺少直播开始时间，无法匹配录播．")
             parts = self._pick_recordings(
                 self._catalog.list_recordings(course_id),
                 _epoch_seconds(meta.get("class_begin")) or started,
@@ -905,11 +905,11 @@ class InputPlugin(Plugin):
                 views = self._catalog.get_recording_streams(course_id, video_id)
                 part["url"] = _map_view_streams(views).get(StreamView.MAIN, "")
             if not part["url"]:
-                return False
+                raise InputError("已找到录播，但未取得播放地址．")
 
         with self._class_lock:
             if self._active_job or self._playback_class_id or self._fill_target:
-                return False
+                raise InputError("输入源正在使用，未开始补录．")
             if shift:
                 self._shift_live_results(sid, shift)
                 if session is not None:
@@ -932,7 +932,7 @@ class InputPlugin(Plugin):
         if self._start_fill_part(parts[0], continue_session=False):
             return True
         self._end_fill_or_playback(failed_fill=sid)
-        return False
+        raise InputError("录播未能开始处理．")
 
     def _recordings_for_fill(self, sid, course_id, meta):
         with self._class_lock:
