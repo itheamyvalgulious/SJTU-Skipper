@@ -90,7 +90,9 @@ agent / llm -> JSON Lines IPC -> Bun / OMP SDK
 
 `vlm` 按采样窗口读取视频帧，通过 `picture_parser` 融合图像，再由 `board_recognition` 角色识别．请求按窗口顺序执行，`vlm.prepare_ahead` 控制图像预处理是否提前执行．等待下一窗口期间也释放不再需要的帧，使读取能在媒体缓冲限制内继续，保留末尾一个窗口供结束时处理．
 
-模型每个采样窗口读取采样时间和融合图，逐板面转录为 Markdown．提示词见 `src/plugins/vlm/prompts.py`．模型对照图像复核符号，不读取旧转录．程序用 `vlm.history_windows` 指定的历史窗口精确去重，再把新行写入 `visual`．融合图、板书文本和采样覆盖区间分别保存．
+板书识别接收采样时间和融合图．如果已有前文转写，板书识别最多取采样前 60 秒内的 500 个字符辅助辨认符号，不等待转写．程序用 `vlm.history_windows` 指定的历史窗口去重，再保存板书文本和采样覆盖区间．
+
+板书识别服务临时故障时，应用记录未识别区间并继续处理．已覆盖的录播尾段不再识别．补录成功后，完整笔记不再将该区间视为缺口．
 
 ## OMP SDK 运行时
 
@@ -114,14 +116,14 @@ Python 与 Bun 使用带请求 ID 的 JSON Lines 通信．stdout 传 IPC 消息�
 
 设置页按概览、提供方、模型、角色和原始配置组织任务．提供方、模型与角色共用表格下方编辑器和选中行高亮逻辑．模型页按提供方使用标签切换，单个提供方隐藏标签栏．导航和未提交表单由客户端保留．
 
-提供方与模型表单使用 SDK 的字段约束，并保留缺省、显式值和协议扩展字段．图形化表单与原始 JSON 编辑器共用运行时校验．通过后原子保存配置，失败时保留上一次可用配置．会话保留创建时的配置．
+提供方与模型表单使用 SDK 的字段约束，保留缺省、显式值和协议扩展字段．可先保存提供方或模型，再为需要其他输入格式的角色分配模型．未配置的角色在设置中显示原因，不能发起请求．原始 JSON 编辑器仍要求完整配置通过校验．已创建的 Agent 会话保留创建时的配置．
 
 - `discover` 读取提供方已存凭据（`AuthStorage.keys`），请求 `${baseUrl}/models` 并归一化结果：OpenCode 的 `limit`、`modalities`、`capabilities` 与 OpenAI 兼容端的 `context_length`、`architecture` 都映射到 `contextWindow`、`maxTokens`、`input`、`reasoning`；缺失字段用默认值补齐．新提供方没有模型时由同一条路径取回，避免保存无模型的提供方．
 - 设置页缓存端点发现结果，列出本地尚无的模型，供用户逐个或全部添加．已有模型的能力值保持不变．端点错误显示在该提供方下方．
 - `llm.models` 使用 OMP `providers` 结构．仅显式配置的模型可被调用．对象编辑提交完整定义，保留未修改字段．
 - 核心注册 `default` 和 `compaction`，业务插件通过 `register_role` 注册角色、显示名称和模型输入要求．`llm.roles` 按注册表保存选择器：缺失条目补为 `@default`，未注册条目静默删除．继承使用 `@default` 或其他已注册角色引用．
 - `vlm` 注册 `board_recognition`；`notes` 注册 `note_chunk`、`note_writer` 和 `note_review`；`ask` 注册 `ask_instant` 和 `ask_research`．插件卸载时清理其角色．
-- 删除提供方时，指向该提供方的角色改为 `@default`；默认角色仍依赖该提供方时拒绝删除．
+- 提供方和模型变更不自动改绑角色．角色引用不得指向未知角色，也不得形成循环．
 
 提供方凭据保存在 `auth.json` 的 `llm` 字段，运行时载入临时 `AuthStorage`．设置页支持 API Key 和 OpenCode 设备登录．OAuth 刷新与登出即时保存．
 

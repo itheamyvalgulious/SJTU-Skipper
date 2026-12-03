@@ -125,29 +125,12 @@ def resolved(catalog: Mapping[str, Any], role: str) -> dict[str, Any]:
 
 
 def roles_using(catalog: Mapping[str, Any], provider: str, model: str) -> list[str]:
-    prefix = f"{provider}/{model}"
     roles = [
         role
-        for role, selector in catalog.get("selectors", {}).items()
-        if selector == prefix or selector.startswith(f"{prefix}:")
+        for role, target in catalog.get("roles", {}).items()
+        if target["provider"] == provider and target["model"] == model
     ]
-    # ``default`` governs the roles that inherit from it, so lead with it.
     return sorted(roles, key=lambda role: (role != "default", role))
-
-
-def missing_inputs(catalog: Mapping[str, Any], role: Mapping[str, Any]) -> list[str]:
-    info = resolved(catalog, role["id"])
-    for provider in providers(catalog):
-        if provider["id"] != info.get("provider"):
-            continue
-        for model in provider.get("models", []):
-            if model["id"] == info.get("model"):
-                return [
-                    value
-                    for value in role["input"]
-                    if value not in model.get("input", [])
-                ]
-    return list(role["input"])
 
 
 def issues(catalog: Mapping[str, Any]) -> list[str]:
@@ -167,10 +150,11 @@ def issues(catalog: Mapping[str, Any]) -> list[str]:
         )
         found.append(f"提供方 `{provider['id']}` 未配置凭据：{action}．")
     for role in catalog["role_definitions"]:
-        missing = missing_inputs(catalog, role)
-        if missing:
+        problem = catalog.get("role_errors", {}).get(role["id"])
+        if problem:
             found.append(
-                f"{role['title']}角色使用的模型不支持 `{'、'.join(missing)}` 输入．"
+                f"角色「{role['title']}」（{role['id']}）无法使用选择器"
+                f"「{problem['selector']}」：{problem['error']} 请在「角色」页编辑．"
             )
     return found
 
@@ -843,8 +827,8 @@ class SettingsView:
         rows = []
         for definition in self.catalog["role_definitions"]:
             name = definition["id"]
-            missing = missing_inputs(self.catalog, definition)
-            status = f"缺少 {'、'.join(missing)} 输入" if missing else "输入可用"
+            problem = self.catalog.get("role_errors", {}).get(name)
+            status = problem["error"] if problem else "输入可用"
             rows.append(
                 {
                     "id": name,
@@ -877,19 +861,15 @@ class SettingsView:
         selectors = dict(self.catalog.get("selectors", {}))
         selector = selectors[role]
         target, level = selector_parts(selector)
-        note = "保存后对新会话生效．"
         definition = next(
             item for item in self.catalog["role_definitions"] if item["id"] == role
         )
-        missing = missing_inputs(self.catalog, definition)
-        if missing:
-            note += f"{definition['title']}需要支持 {'、'.join(missing)} 输入的模型．"
         return [
             {
                 "type": BlockType.FORM,
                 "id": f"llm:role:{role}",
                 "title": f"编辑角色 {definition['title']}",
-                "description": note,
+                "description": "保存后对新会话生效．",
                 "fields": [
                     field("role", "角色", role, readonly=True, hidden=True),
                     field(
@@ -964,7 +944,6 @@ __all__ = [
     "THINKING_LEVELS",
     "SettingsView",
     "field",
-    "missing_inputs",
     "issues",
     "number",
     "providers",

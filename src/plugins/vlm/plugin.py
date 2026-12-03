@@ -50,6 +50,8 @@ logger = logging.getLogger("lecture_agent.plugin.vlm")
 # The VLM plugin writes board items here. The notes plugin reads this log
 # to reconstruct lecture material after a stop or a notes rerun.
 VISUAL_LOG = "visual.jsonl"
+TRANSCRIPT_HINT_SECONDS = 60.0
+TRANSCRIPT_HINT_CHARS = 500
 
 
 class WindowOutcome(StrEnum):
@@ -499,28 +501,14 @@ class VlmPlugin(Plugin):
             return None
         return ctx.data_dir / "sessions" / sid / VISUAL_LOG
 
-    def _persist_item(self, session_id: str, item: Any) -> None:
-        """Append one written board item to ``sessions/<id>/visual.jsonl``."""
-
-        ctx = self._ctx
-        if ctx is None or not session_id:
-            return
-        path = ctx.data_dir / "sessions" / session_id / VISUAL_LOG
-        record = {
-            "start": None if item.start is None else round(float(item.start), 3),
-            "end": None if item.end is None else round(float(item.end), 3),
-            "text": item.text,
-        }
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with self._persist_lock:
-                with path.open("a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-        except OSError:
-            # Losing the on-disk copy must never break board recognition.
-            logger.warning(
-                "failed to persist visual log for %s", session_id, exc_info=True
-            )
+    def _persist_item(
+        self, session_id: str, start: float, end: float, text: str
+    ) -> None:
+        path = self._ctx.data_dir / "sessions" / session_id / VISUAL_LOG
+        record = {"start": round(start, 3), "end": round(end, 3), "text": text}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._persist_lock, path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     # ----------------------------------------------------------------
     # UI
@@ -608,6 +596,7 @@ class VlmPlugin(Plugin):
         self,
         image_bytes: bytes,
         timestamp: str,
+        start: float,
     ) -> dict[str, Any]:
         """Generate one board transcription from an encoded JPEG."""
 
@@ -615,10 +604,14 @@ class VlmPlugin(Plugin):
             return {"content": ""}
         ctx = self._ctx
         data_url = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode()
-        messages = build_recognition_messages(
-            timestamp=timestamp, image_data_url=data_url
-        )
         session = self._processing_session or ctx.streams.current
+        messages = build_recognition_messages(
+            timestamp=timestamp,
+            image_data_url=data_url,
+            prior_transcript=session.transcript.recent_text_before(
+                start, seconds=TRANSCRIPT_HINT_SECONDS, chars=TRANSCRIPT_HINT_CHARS
+            ),
+        )
         sid = session.session_id
         request_id = f"vlm_{sid}_{time.monotonic_ns()}"
         max_attempts = int(self._setting("vlm.loop_max_attempts", 3))
@@ -654,9 +647,10 @@ class VlmPlugin(Plugin):
         if sid in self._cancelled_sessions or self._stop_event.is_set():
             raise RuntimeError("VLM session cancelled")
         if error := response.get("error"):
-            if (
-                error.get("code") == GenerationErrorCode.THINKING_LOOP
-                and error.get("attempts") == max_attempts
+            code = error.get("code")
+            if code == GenerationErrorCode.TRANSIENT_PROVIDER or (
+                code == GenerationErrorCode.THINKING_LOOP
+                and error["attempts"] == max_attempts
             ):
                 raise VLMRecognitionError(
                     error["message"],
@@ -747,6 +741,8 @@ class VlmPlugin(Plugin):
                 else:
                     self._process_next_window()
             except Exception as exc:
+                if self._stop_event.is_set():
+                    break
                 if session is not None and (
                     session.session_id in self._cancelled_sessions
                     or self._ctx.streams.get_session(session.session_id) is not session
@@ -923,7 +919,7 @@ class VlmPlugin(Plugin):
 
     def _recognize_window(self, prepared: PreparedWindow) -> dict[str, Any]:
         timestamp = f"{_fmt_time(prepared.start)} - {_fmt_time(prepared.end)}"
-        response = self._ask_image(prepared.image_bytes, timestamp)
+        response = self._ask_image(prepared.image_bytes, timestamp, prepared.start)
         return {
             "image_path": str(prepared.image_path),
             "text": response["content"],
@@ -1018,6 +1014,8 @@ class VlmPlugin(Plugin):
             text = deduplicate_transcription(text, self._snapshot_history())
             note = WindowOutcome.WRITTEN if text else WindowOutcome.DUPLICATE
 
+        if note == WindowOutcome.WRITTEN:
+            self._persist_item(session.session_id, start, end, text)
         # The window was processed; record it even when the board was empty.
         self._coverage(session).mark(MediaKind.VIDEO, start, end)
 
@@ -1048,7 +1046,7 @@ class VlmPlugin(Plugin):
 
         if note == WindowOutcome.WRITTEN:
             visual = session.visual
-            item = visual.append(
+            visual.append(
                 text,
                 start=start,
                 end=end,
@@ -1059,8 +1057,6 @@ class VlmPlugin(Plugin):
                     "usage": result.get("usage", {}),
                 },
             )
-            if item is not None:
-                self._persist_item(session.session_id, item)
             with self._lock:
                 self._history.append(text)
 
@@ -1163,6 +1159,7 @@ class VlmPlugin(Plugin):
                 if (
                     ctx.streams.get_session(session.session_id) is not session
                     or session.session_id in self._cancelled_sessions
+                    or self._stop_event.is_set()
                 ):
                     raise
                 self._last_error = f"{type(exc).__name__}: {exc}"
@@ -1325,12 +1322,16 @@ class VlmPlugin(Plugin):
                     if available > committed + 1.0:
                         tail_start = max(0.0, min(center - half, available - window))
                         if available - tail_start >= 2.0:
-                            frames = session.video.read_frames(tail_start, available)
-                            if frames:
-                                self._process_window(tail_start, available, frames)
+                            if self._should_skip(session, tail_start, available):
                                 with self._lock:
                                     self._cursor = available
-                                    self._recording_cursor[sid] = available
+                                session.video_buffer_limiter.release(available)
+                            elif frames := session.video.read_frames(
+                                tail_start, available
+                            ):
+                                self._process_window(tail_start, available, frames)
+                            with self._lock:
+                                self._recording_cursor[sid] = self._cursor
                     ctx.streams.seal_text(sid, StreamKind.VISUAL, available, final=True)
                     break
                 return

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import errno
 import json
+import socket
 import threading
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
 from websockets.sync.client import connect
 
 from .errors import SttError
@@ -28,12 +31,86 @@ class SttEventType(StrEnum):
 
 
 RETRY_STATUSES = frozenset((429, 502, 503, 504))
+MAX_ATTEMPTS_SETTING = "stt.max_attempts"
+DEFAULT_MAX_ATTEMPTS = 5
+CANCELLED = "The STT request was cancelled."
+_TEMPORARY_ERRNOS = frozenset(
+    (
+        errno.ECONNABORTED,
+        errno.ECONNREFUSED,
+        errno.ECONNRESET,
+        errno.EHOSTUNREACH,
+        errno.ENETDOWN,
+        errno.ENETRESET,
+        errno.ENETUNREACH,
+        errno.EPIPE,
+        errno.ETIMEDOUT,
+    )
+)
+_RETRY_CLOSE_CODES = frozenset((1000, 1001, 1005, 1011, 1012, 1013, 1014))
+
+
+def attempt_limit(get: Any) -> int:
+    return max(1, int(get(MAX_ATTEMPTS_SETTING, DEFAULT_MAX_ATTEMPTS)))
+
+
+def retry_delay(failed_attempt: int) -> float:
+    return 0.25 * 2 ** min(failed_attempt - 1, 5)
 
 
 def retryable(error: BaseException) -> bool:
     return isinstance(error, SttError) and (
         error.status_code in RETRY_STATUSES or error.connection_failed
     )
+
+
+def _temporary_socket_failure(error: OSError) -> bool:
+    if isinstance(error, socket.gaierror):
+        return error.errno == socket.EAI_AGAIN
+    return (
+        isinstance(error, (ConnectionError, TimeoutError))
+        or error.errno in _TEMPORARY_ERRNOS
+    )
+
+
+def temporary_http_failure(error: httpx2.HTTPError) -> bool:
+    if isinstance(
+        error,
+        (
+            httpx2.ConnectTimeout,
+            httpx2.ReadTimeout,
+            httpx2.WriteTimeout,
+            httpx2.ReadError,
+            httpx2.WriteError,
+        ),
+    ):
+        return True
+    if isinstance(error, httpx2.ConnectError):
+        cause = error.__cause__
+        while cause is not None:
+            if isinstance(cause, OSError):
+                return _temporary_socket_failure(cause)
+            cause = cause.__cause__
+        return True
+    if isinstance(error, httpx2.RemoteProtocolError):
+        # HTTPX uses this type for both clean EOF and invalid HTTP.
+        message = str(error)
+        return message in (
+            "Server disconnected",
+            "Server disconnected without sending a response.",
+        ) or message.startswith(
+            "peer closed connection without sending complete message body "
+        )
+    return False
+
+
+def _temporary_stream_failure(error: ConnectionClosed | OSError) -> bool:
+    if isinstance(error, ConnectionClosed):
+        return all(
+            frame is None or frame.code in _RETRY_CLOSE_CODES
+            for frame in (error.rcvd, error.sent)
+        )
+    return _temporary_socket_failure(error)
 
 
 class STTStream:
@@ -49,7 +126,9 @@ class STTStream:
         try:
             self._socket.send(pcm)
         except (ConnectionClosed, OSError) as exc:
-            raise SttError(str(exc), connection_failed=True) from exc
+            raise SttError(
+                str(exc), connection_failed=_temporary_stream_failure(exc)
+            ) from exc
 
     def receive(self, timeout: float | None = None) -> dict[str, Any]:
         try:
@@ -57,7 +136,9 @@ class STTStream:
         except TimeoutError:
             raise
         except (ConnectionClosed, OSError) as exc:
-            raise SttError(str(exc), connection_failed=True) from exc
+            raise SttError(
+                str(exc), connection_failed=_temporary_stream_failure(exc)
+            ) from exc
         try:
             event = json.loads(raw)
         except (ValueError, TypeError) as exc:
@@ -89,7 +170,9 @@ class STTStream:
         try:
             self._socket.send(json.dumps(event))
         except (ConnectionClosed, OSError) as exc:
-            raise SttError(str(exc), connection_failed=True) from exc
+            raise SttError(
+                str(exc), connection_failed=_temporary_stream_failure(exc)
+            ) from exc
 
     def close(self) -> None:
         self._socket.close()
@@ -113,12 +196,14 @@ class STTClient:
         timeout: float = 60.0,
         language: str = "Chinese",
         context: str = "",
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         transport: httpx2.BaseTransport | None = None,
     ) -> None:
         self.server_url = server_url.rstrip("/")
         self.timeout = timeout
         self._language = language
         self._context = context
+        self._max_attempts = max_attempts
         self._http = httpx2.Client(timeout=timeout, transport=transport)
         self._cancel = threading.Event()
         self._lock = threading.Lock()
@@ -146,6 +231,7 @@ class STTClient:
             or "http://127.0.0.1:8766",
             timeout=timeout,
             language=str(get("stt.language", "Chinese") or "Chinese"),
+            max_attempts=attempt_limit(get),
             transport=transport,
         )
 
@@ -153,56 +239,62 @@ class STTClient:
         return {"language": self._language, "context": context}
 
     def transcribe(self, wav: bytes, *, language: str, context: str) -> dict[str, Any]:
-        for attempt in range(3):
+        files = [
+            (
+                "metadata",
+                (
+                    None,
+                    json.dumps({"language": language, "context": context}),
+                    "application/json",
+                ),
+            ),
+            ("audio", ("audio.wav", wav, "audio/wav")),
+        ]
+        attempt = 1
+        while True:
             if self._cancel.is_set():
-                raise SttError("The STT request was cancelled.")
+                raise SttError(CANCELLED)
             try:
-                response = self._http.post(
-                    self.server_url + "/v1/transcriptions",
-                    files=[
-                        (
-                            "metadata",
-                            (
-                                None,
-                                json.dumps({"language": language, "context": context}),
-                                "application/json",
-                            ),
-                        ),
-                        ("audio", ("audio.wav", wav, "audio/wav")),
-                    ],
-                )
-                if not response.is_success:
-                    try:
-                        message = response.json()["error"]["message"]
-                    except (ValueError, KeyError, TypeError):
-                        message = response.text
-                    raise SttError(str(message), status_code=response.status_code)
-                try:
-                    result = response.json()
-                    if not isinstance(result, dict) or not isinstance(
-                        result["segments"], list
-                    ):
-                        raise ValueError
-                    return result
-                except (ValueError, KeyError, TypeError) as exc:
-                    raise SttError(
-                        "The STT service returned an invalid transcription."
-                    ) from exc
-            except (httpx2.ConnectError, httpx2.ConnectTimeout) as exc:
-                error = SttError(str(exc), connection_failed=True)
-            except httpx2.HTTPError as exc:
-                raise SttError(str(exc)) from exc
+                return self._post(files)
             except SttError as exc:
-                error = exc
-            if attempt == 2 or not retryable(error):
-                raise error
-            if self._cancel.wait(0.25 * (2**attempt)):
-                raise SttError("The STT request was cancelled.")
-        raise AssertionError("Unreachable retry state.")
+                if attempt >= self._max_attempts or not retryable(exc):
+                    raise
+                if self._cancel.wait(retry_delay(attempt)):
+                    raise SttError(CANCELLED) from exc
+                attempt += 1
+
+    def _post(
+        self, files: Sequence[tuple[str, tuple[str | None, str | bytes, str]]]
+    ) -> dict[str, Any]:
+        try:
+            response = self._http.post(
+                self.server_url + "/v1/transcriptions", files=files
+            )
+        except httpx2.HTTPError as exc:
+            raise SttError(
+                str(exc), connection_failed=temporary_http_failure(exc)
+            ) from exc
+        if not response.is_success:
+            try:
+                message = response.json()["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                message = response.text
+            raise SttError(str(message), status_code=response.status_code)
+        try:
+            result = response.json()
+            if not isinstance(result, dict) or not isinstance(result["segments"], list):
+                raise ValueError
+            return result
+        except (ValueError, KeyError, TypeError) as exc:
+            raise SttError(
+                "The STT service returned an invalid transcription."
+            ) from exc
 
     def stream(
         self, *, language: str, context: str, concurrency: int, offline: bool
     ) -> STTStream:
+        if self._cancel.is_set():
+            raise SttError(CANCELLED)
         parts = urlsplit(self.server_url)
         url = urlunsplit(
             (
@@ -223,13 +315,19 @@ class STTClient:
             )
         except InvalidStatus as exc:
             raise SttError(str(exc), status_code=exc.response.status_code) from exc
-        except OSError as exc:
-            raise SttError(str(exc), connection_failed=True) from exc
+        except InvalidMessage as exc:
+            raise SttError(
+                str(exc), connection_failed=isinstance(exc.__cause__, EOFError)
+            ) from exc
+        except (ConnectionClosed, OSError) as exc:
+            raise SttError(
+                str(exc), connection_failed=_temporary_stream_failure(exc)
+            ) from exc
         stream = STTStream(socket)
         with self._lock:
             if self._cancel.is_set():
                 stream.close()
-                raise SttError("The STT request was cancelled.")
+                raise SttError(CANCELLED)
             self._streams.add(stream)
         try:
             stream._control(
@@ -241,7 +339,13 @@ class STTClient:
                     "concurrency": concurrency,
                 }
             )
-            stream.metadata = stream.receive(self.timeout)
+            try:
+                stream.metadata = stream.receive(self.timeout)
+            except TimeoutError as exc:
+                raise SttError(
+                    "The STT service did not send the ready event.",
+                    connection_failed=True,
+                ) from exc
             if stream.metadata.get("type") != SttEventType.READY:
                 raise SttError("The STT service did not accept the stream.")
         except BaseException:
@@ -254,8 +358,11 @@ class STTClient:
             self._streams.discard(stream)
         stream.close()
 
-    def close(self) -> None:
+    def cancel(self) -> None:
         self._cancel.set()
+
+    def close(self) -> None:
+        self.cancel()
         with self._lock:
             streams = list(self._streams)
             self._streams.clear()

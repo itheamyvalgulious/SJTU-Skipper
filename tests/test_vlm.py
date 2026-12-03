@@ -282,7 +282,8 @@ def test_loop_gap_continues_recording(vlm_plugin, vlm_ctx):
     assert list(vlm_plugin._history) == ["后续板书 $x=2$"]
 
 
-def test_recording_eof_after_idle_finishes_tail(vlm_plugin, vlm_ctx):
+@pytest.mark.parametrize("coverage", [None, "saved", "fill"])
+def test_recording_eof_after_idle_finishes_tail(vlm_plugin, vlm_ctx, coverage):
     settings = vlm_ctx.service("settings")
     settings.set("vlm.window_seconds", 5.0)
     settings.set("vlm.cadence_recording_seconds", 5.0)
@@ -293,11 +294,16 @@ def test_recording_eof_after_idle_finishes_tail(vlm_plugin, vlm_ctx):
     vlm_plugin._run_window = lambda start, end, frames: {"text": f"Board {start}"}
     vlm_plugin._run_recording_session()
     assert not session.visual_progress.final
+    if coverage == "saved":
+        vlm_plugin._coverage(session).mark(MediaKind.VIDEO, 3.0, 8.0)
+    elif coverage == "fill":
+        session.meta["skip_ranges"] = {"video": [[3.0, 8.0]]}
     session.input_done = True
     vlm_plugin._run_recording_session()
     assert session.visual_progress.final
     assert session.visual_progress.before == 8.0
-    assert [item.end for item in session.visual] == [5.0, 8.0]
+    assert [item.end for item in session.visual] == ([5.0] if coverage else [5.0, 8.0])
+    assert session.video_buffer_limiter.released == 8.0
 
 
 @pytest.mark.parametrize(
@@ -306,6 +312,7 @@ def test_recording_eof_after_idle_finishes_tail(vlm_plugin, vlm_ctx):
         (GenerationErrorCode.THINKING_LOOP, 3, 3, True),
         (GenerationErrorCode.THINKING_LOOP, 2, 3, False),
         (GenerationErrorCode.THINKING_LOOP, 2, 2, True),
+        (GenerationErrorCode.TRANSIENT_PROVIDER, 1, 3, True),
         ("provider_error", 3, 3, False),
     ],
 )
@@ -328,7 +335,7 @@ def test_structured_error_classification(
         }
     ]
     with pytest.raises(RuntimeError, match="Recognition failed") as caught:
-        vlm_plugin._ask_image(b"jpeg", "00:00")
+        vlm_plugin._ask_image(b"jpeg", "00:00", 0.0)
     assert isinstance(caught.value, VLMRecognitionError) is recoverable
     if recoverable:
         assert caught.value.code is code
@@ -347,7 +354,7 @@ def test_token_limit_is_recoverable(vlm_plugin, vlm_ctx):
         }
     ]
     with pytest.raises(VLMRecognitionError, match="token limit") as caught:
-        vlm_plugin._ask_image(b"jpeg", "00:00")
+        vlm_plugin._ask_image(b"jpeg", "00:00", 0.0)
     assert caught.value.code is GenerationErrorCode.TOKEN_LIMIT
     assert not vlm_ctx.streams.current.visual.items_since(0)
 
@@ -400,7 +407,16 @@ def test_gap_persistence_failure_propagates(vlm_plugin, vlm_ctx, monkeypatch):
     assert not vlm_plugin._coverage(session).covers(MediaKind.VIDEO, 0.0, 3.0)
 
 
-def test_live_gap_continues_to_success(vlm_plugin, vlm_ctx):
+@pytest.mark.parametrize(
+    "code, message, attempts",
+    [
+        (GenerationErrorCode.THINKING_LOOP, "Repeated board", 3),
+        (GenerationErrorCode.TRANSIENT_PROVIDER, "Service unavailable", 1),
+    ],
+)
+def test_live_gap_continues_to_success(vlm_plugin, vlm_ctx, code, message, attempts):
+    from core.class_material import collect_material
+
     settings = vlm_ctx.service("settings")
     settings.set("vlm.window_seconds", 5.0)
     settings.set("vlm.cadence_live_seconds", 5.0)
@@ -414,9 +430,9 @@ def test_live_gap_continues_to_success(vlm_plugin, vlm_ctx):
             "content": "Failed partial board",
             "finish_reason": FinishReason.ERROR,
             "error": {
-                "code": GenerationErrorCode.THINKING_LOOP,
-                "message": "Repeated board",
-                "attempts": 3,
+                "code": code,
+                "message": message,
+                "attempts": attempts,
             },
         },
         {"content": "Complete next board", "finish_reason": FinishReason.STOP},
@@ -448,12 +464,21 @@ def test_live_gap_continues_to_success(vlm_plugin, vlm_ctx):
         "start": 0.0,
         "end": 5.0,
         "error": {
-            "code": GenerationErrorCode.THINKING_LOOP,
-            "message": "Repeated board",
-            "attempts": 3,
+            "code": code,
+            "message": message,
+            "attempts": attempts,
         },
     }
     assert rows[1]["text"] == "Complete next board"
+    materials = collect_material(vlm_ctx, session.session_id)
+    assert any(row.get("error") for row in materials)
+    vlm_ctx.service("llm").script = ["Recovered first board"]
+    vlm_plugin.process_window(0.0, 5.0, _make_frames(3))
+    materials = collect_material(vlm_ctx, session.session_id)
+    assert [row["text"] for row in materials] == [
+        "Recovered first board",
+        "Complete next board",
+    ]
 
 
 class TestVlmPlugin:
@@ -750,7 +775,7 @@ class TestVlmPlugin:
 
         monkeypatch.setattr(fake_llm, "call", generate)
         with pytest.raises(RuntimeError, match="VLM session cancelled"):
-            vlm_plugin._ask_image(b"jpeg", "00:00")
+            vlm_plugin._ask_image(b"jpeg", "00:00", 0.0)
         assert not vlm_plugin._requests
         assert not vlm_plugin._submitted_requests
         assert not session.visual.items_since(0)
@@ -777,6 +802,36 @@ class TestVlmPlugin:
         assert image["type"] == "image_url"
         assert evidence == {"type": "text", "text": "采样时间：00:05 - 00:06"}
         assert "定理 A" not in instruction["content"]
+
+    def test_recognition_uses_only_bounded_prior_speech(self, vlm_plugin, vlm_ctx):
+        vlm_ctx.service("settings").set("vlm.fusion", False)
+        transcript = vlm_ctx.streams.current.transcript
+        transcript.append("Too old", start=0, end=3)
+        transcript.append("Use tau for the divisor count", start=69, end=71)
+        transcript.append("Spans the start", start=79, end=82)
+        transcript.append("Future statement", start=87, end=88)
+        transcript.append("Not timed")
+        llm = vlm_ctx.service("llm")
+        llm.script = [r"$\tau(n)$", r"$\tau(n+1)$"]
+        jpeg = _to_jpeg(_synthetic_frame())
+        vlm_plugin.process_window(80, 81, [_make_video_frame(jpeg, 80, 81)])
+        transcript.append("x" * 600, start=75, end=79)
+        vlm_plugin.process_window(80, 81, [_make_video_frame(jpeg, 80, 81)])
+        first = llm.calls[0][1]["messages"][1]["content"][0]["text"]
+        second = llm.calls[1][1]["messages"][1]["content"][0]["text"]
+        assert first.endswith("\n\n前文转写：\nUse tau for the divisor count")
+        assert second.endswith("\n\n前文转写：\n" + "x" * 500)
+
+    def test_failed_board_write_does_not_mark_coverage(self, vlm_plugin, vlm_ctx):
+        vlm_ctx.service("settings").set("vlm.fusion", False)
+        vlm_ctx.service("llm").script = ["Board transcription"]
+        vlm_plugin.visual_path().mkdir(parents=True)
+        with pytest.raises(IsADirectoryError):
+            vlm_plugin.process_window(0, 3, _make_frames(3))
+        session = vlm_ctx.streams.current
+        assert not list(session.visual)
+        assert not vlm_plugin._coverage(session).covers(MediaKind.VIDEO, 0, 3)
+        assert session.video_buffer_limiter.released == 0
 
     def test_llm_error_emits_vlm_error(
         self, vlm_plugin: VlmPlugin, vlm_ctx: PluginContext
@@ -808,15 +863,20 @@ class TestVlmPlugin:
         assert len(errors) >= 1
         assert "simulated LLM failure" in errors[0].get("error", "")
 
-    def test_selection_failure_has_no_session(self, vlm_plugin, vlm_ctx):
+    def test_selection_failure_has_no_session(self, vlm_plugin, vlm_ctx, monkeypatch):
         failures = []
         vlm_ctx.events.on(
             "vlm.error", lambda event: failures.append(dict(event.payload))
         )
 
         def fail():
-            vlm_plugin._stop_event.set()
             raise RuntimeError("selection failed")
+
+        def stop_waiting(_timeout):
+            vlm_plugin._stop_event.set()
+            return True
+
+        monkeypatch.setattr(vlm_plugin._stop_event, "wait", stop_waiting)
 
         vlm_plugin._select_session = fail
         vlm_plugin._flush_remaining = lambda: None
@@ -835,16 +895,22 @@ class TestVlmPlugin:
         vlm_ctx.events.on(
             "input.error", lambda event: failures.append(dict(event.payload))
         )
+        cancel = vlm_plugin.cancel
+
+        def cancel_and_stop(sid):
+            cancel(sid)
+            vlm_plugin._stop_event.set()
+
+        vlm_plugin.cancel = cancel_and_stop
         vlm_plugin._select_session = lambda: session
 
         def fail():
-            vlm_plugin._stop_event.set()
             raise RuntimeError("model unavailable")
 
         vlm_plugin._run_recording_session = fail
         vlm_plugin._worker_loop()
         vlm_ctx.events.flush(timeout=1.0)
-        assert not session.video_buffer_limiter.wait(10.0)
+        assert not session.video_buffer_limiter.wait(0.0)
         assert not vlm_plugin.busy()
         assert failures[0]["session_id"] == session.session_id
         assert "model unavailable" in failures[0]["message"]

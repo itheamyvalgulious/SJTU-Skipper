@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import stat
+import threading
 from copy import deepcopy
 from pathlib import Path
 
@@ -567,12 +568,42 @@ class ConfigurationRuntime:
                     "models": [dict(model) for model in provider["models"]],
                 }
             )
+        roles = {}
+        role_errors = {}
+        for definition in self.role_definitions:
+            role = definition["id"]
+            if role not in self.selectors:
+                continue
+            target = self._resolved(role)
+            model = next(
+                (
+                    row
+                    for row in self.providers.get(target["provider"], {}).get(
+                        "models", []
+                    )
+                    if row["id"] == target["model"]
+                ),
+                None,
+            )
+            missing = set(definition["input"]) - set(model["input"]) if model else set()
+            if model is None:
+                error = "No configured model matches the selector."
+            elif missing:
+                error = (
+                    f"Model {target['provider']}/{target['model']} "
+                    f"does not support {', '.join(sorted(missing))} input."
+                )
+            else:
+                roles[role] = target
+                continue
+            role_errors[role] = {"selector": self.selectors[role], "error": error}
         return {
             **self.configuration,
             "providers": providers,
             "role_definitions": deepcopy(self.role_definitions),
             "selectors": dict(self.selectors),
-            "roles": {role: self._resolved(role) for role in self.selectors},
+            "roles": roles,
+            "role_errors": role_errors,
             "usage": {},
             "definitions": {
                 "models": {"providers": deepcopy(self.providers)},
@@ -622,6 +653,12 @@ class ConfigurationRuntime:
         elif method == IpcMethod.DISCOVER:
             return {"base_url": "", "models": [dict(m) for m in self.discovered]}
         elif method == IpcMethod.PROVIDER_SET:
+            if "definition" in params:
+                self.providers[params["id"]] = {
+                    "configured": False,
+                    **deepcopy(params["definition"]),
+                }
+                return self._catalog()
             provider = self.providers.setdefault(
                 params["id"],
                 {
@@ -637,9 +674,6 @@ class ConfigurationRuntime:
                 provider["models"] = [dict(m) for m in self.discovered]
         elif method == IpcMethod.PROVIDER_REMOVE:
             self.providers.pop(params["provider"], None)
-            for role, selector in list(self.selectors.items()):
-                if selector.startswith(f"{params['provider']}/"):
-                    self.selectors[role] = "@default"
         elif method == IpcMethod.MODELS_SET:
             if not params["models"]:
                 raise ValueError("至少保留一个模型")
@@ -859,6 +893,53 @@ def test_model_edit_preserves_definition(tmp_path, monkeypatch):
         runtime.stop()
 
 
+def test_staged_model_edit_shows_unresolved_role_until_binding(tmp_path, monkeypatch):
+    runtime, _plugin, backend = make_llm_settings_runtime(tmp_path, monkeypatch)
+    try:
+        editor = _table(model_blocks(runtime))["rows"][0]["details"][0]
+        text_only = {**editor["value"], "input": ["text"]}
+        saved = runtime.ui.dispatch_action(
+            "llm.definition.save",
+            {"values": {**editor["context"], "definition": text_only}},
+        )
+        assert saved.ok, saved.message
+        tabs = llm_tabs(runtime)
+        rows = {row["role"]: row for row in _table(tabs["角色"])["rows"]}
+        board = rows["board_recognition"]
+        assert board["selector"] == "lecture/example:off"
+        assert board["active"] == "—"
+        assert "lecture/example does not support image input" in board["status"]
+        assert rows["default"]["active"] == "lecture/example:high"
+        assert any(
+            all(
+                text in block.get("html", "")
+                for text in ("板书识别", "lecture/example:off", "image input")
+            )
+            for block in tabs["概览"]
+        )
+
+        rebound = runtime.ui.dispatch_action(
+            "llm.definition.save",
+            {
+                "values": {
+                    **editor["context"],
+                    "definition": {**text_only, "input": ["text", "image"]},
+                }
+            },
+        )
+        assert rebound.ok, rebound.message
+        board = next(
+            row
+            for row in _table(llm_tabs(runtime)["角色"])["rows"]
+            if row["role"] == "board_recognition"
+        )
+        assert board["active"] == "lecture/example:off"
+        assert board["status"] == "输入可用"
+        assert backend.selectors["board_recognition"] == "lecture/example:off"
+    finally:
+        runtime.stop()
+
+
 def test_model_delete_is_blocked_while_roles_use_it(tmp_path, monkeypatch):
     runtime, _plugin, backend = make_llm_settings_runtime(tmp_path, monkeypatch)
     try:
@@ -992,7 +1073,7 @@ def test_provider_credentials_are_write_only_runtime_actions(tmp_path, monkeypat
         runtime.stop()
 
 
-def device_flow_fixture(monkeypatch, *, tokens=True):
+def device_flow_fixture(monkeypatch, *, tokens=True, authorized=None):
     from integrations.opencode_go import DeviceFlow, TokenSet
     from plugins.llm_core import plugin as module
 
@@ -1009,6 +1090,8 @@ def device_flow_fixture(monkeypatch, *, tokens=True):
         )
 
     def poll(flow):
+        if authorized is not None and not authorized.wait(3):
+            raise AssertionError("Test did not release the device authorization")
         return TokenSet("access", "refresh", 9999, "org") if tokens else None
 
     monkeypatch.setattr(module, "start_device_flow", start)
@@ -1018,7 +1101,8 @@ def device_flow_fixture(monkeypatch, *, tokens=True):
 
 
 def test_device_login_imports_oauth_into_runtime(tmp_path, monkeypatch):
-    state = device_flow_fixture(monkeypatch)
+    authorized = threading.Event()
+    state = device_flow_fixture(monkeypatch, authorized=authorized)
     runtime, plugin, backend = make_llm_settings_runtime(tmp_path, monkeypatch)
     try:
         result = runtime.ui.dispatch_action(
@@ -1030,6 +1114,11 @@ def test_device_login_imports_oauth_into_runtime(tmp_path, monkeypatch):
         login = plugin._login
         assert login is not None
         assert login.thread is not None
+        assert result.open_url == "https://opencode.ai/verify?code=CODE-1"
+        assert "https://opencode.ai/verify?code=CODE-1" in json.dumps(
+            llm_tabs(runtime)["提供方"], ensure_ascii=False
+        )
+        authorized.set()
         login.thread.join(timeout=2)
         assert not login.thread.is_alive()
         assert state["started"] == 1
@@ -1073,6 +1162,7 @@ def test_device_login_imports_oauth_into_runtime(tmp_path, monkeypatch):
             "llm.opencode_login"
         ]
     finally:
+        authorized.set()
         runtime.stop()
 
 
@@ -1203,9 +1293,12 @@ def test_settings_render_custom_role_descriptors(tmp_path, monkeypatch):
         ]
         row = table["rows"][-1]
         assert row["title"] == "Custom vision"
-        assert row["status"] == "缺少 image 输入"
+        assert row["active"] == "—"
+        assert "opencode/flash does not support image input" in row["status"]
         assert row["details"][0]["title"] == "编辑角色 Custom vision"
-        assert "Custom vision角色" in json.dumps(tabs["概览"], ensure_ascii=False)
+        assert "角色「Custom vision」（custom_vision）" in json.dumps(
+            tabs["概览"], ensure_ascii=False
+        )
         rejected = runtime.ui.dispatch_action(
             "llm.role.save",
             {
@@ -1218,10 +1311,5 @@ def test_settings_render_custom_role_descriptors(tmp_path, monkeypatch):
         )
         assert not rejected.ok
         assert "image" in rejected.message
-        blocked = runtime.ui.dispatch_action(
-            "llm.model.remove", {"values": {"provider": "opencode", "model": "flash"}}
-        )
-        assert not blocked.ok
-        assert "Custom vision（custom_vision）" in blocked.message
     finally:
         runtime.stop()

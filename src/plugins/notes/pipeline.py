@@ -19,11 +19,12 @@ from core.agent_types import (
     ExecutionStatus,
     ExecutionBlockKind,
     ExecutionBlockStatus,
-    GenerationErrorCode,
 )
 from core.class_material import collect_material, read_log, render
+from core.coverage import CoverageStore
 from core.file_access import publication_lock
 from core.events import Event
+from core.media import MediaKind
 from core.navigation import current_navigation
 from core.streams import StreamKind
 from core.settings_spec import SettingsSpec, SettingType
@@ -385,7 +386,7 @@ class NotesPipeline:
                 key = lambda row: tuple(
                     row.get(name) for name in ("source", "start", "end", "code")
                 )
-                if failure.get("code") != GenerationErrorCode.THINKING_LOOP or not any(
+                if failure["source"] != StreamKind.VISUAL or not any(
                     key(row) == key(failure) for row in state["errors"]
                 ):
                     state["errors"].append(failure)
@@ -682,6 +683,17 @@ class NotesPipeline:
                         "agents": {"main": main},
                     }
                 )
+            errors = []
+            video_coverage = None
+            for error in state["errors"]:
+                if error.get("source") == StreamKind.VISUAL:
+                    if video_coverage is None:
+                        video_coverage = CoverageStore(self.ctx.data_dir, sid)
+                    if video_coverage.covers(
+                        MediaKind.VIDEO, error["start"], error["end"]
+                    ):
+                        continue
+                errors.append(error)
             return {
                 "session_id": sid,
                 "generation_state": self._generation_state(sid),
@@ -717,7 +729,7 @@ class NotesPipeline:
                     key=lambda task: task["started"],
                 ),
                 "error": state["error"],
-                "errors": list(state["errors"]),
+                "errors": errors,
             }
 
     def note_files(self, kind: NotePublication = NotePublication.FINAL):

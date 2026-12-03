@@ -33,7 +33,14 @@ from typing import Any
 
 import httpx2
 
-from .client import retryable
+from .client import (
+    CANCELLED,
+    DEFAULT_MAX_ATTEMPTS,
+    attempt_limit,
+    retry_delay,
+    retryable,
+    temporary_http_failure,
+)
 from .credentials import GoogleTokenProvider
 from .errors import SttError
 
@@ -98,6 +105,7 @@ class GoogleSpeechClient:
         self._config = config
         self._access_token = access_token
         self._used_config: SpeechConfig = config
+        self._cancel = threading.Event()
         self._client = httpx2.Client(
             timeout=max(1.0, float(config.timeout)),
             transport=transport,
@@ -109,7 +117,11 @@ class GoogleSpeechClient:
 
         return self._used_config
 
+    def cancel(self) -> None:
+        self._cancel.set()
+
     def close(self) -> None:
+        self.cancel()
         self._client.close()
 
     def __enter__(self) -> GoogleSpeechClient:
@@ -178,43 +190,52 @@ class GoogleSpeechClient:
         wav: bytes,
         *,
         duration: float | None = None,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     ) -> list[SpeechSegment]:
         """Transcribe a WAV container."""
 
         if not wav:
             return []
-        token = str(self._access_token() or "").strip()
-        if not token:
-            raise SttError("未获取到 Google OAuth token")
-
-        candidates = self._candidates()
-        last_error: SttError | None = None
-        for index, config in enumerate(candidates):
+        candidates = iter(self._candidates())
+        config = next(candidates)
+        content = base64.b64encode(wav).decode("ascii")
+        attempt = 1
+        while True:
+            if self._cancel.is_set():
+                raise SttError(CANCELLED)
+            token = str(self._access_token() or "").strip()
+            if not token:
+                raise SttError("未获取到 Google OAuth token")
             try:
-                data = self._post(config, token, wav)
+                data = self._post(config, token, content)
             except SttError as exc:
-                if not _is_model_location_error(str(exc)) or index + 1 >= len(
-                    candidates
-                ):
+                if attempt >= max_attempts:
                     raise
-                last_error = exc
-                following = candidates[index + 1]
-                logger.warning(
-                    "STT %s@%s unavailable (%s); retrying with %s@%s",
-                    config.model,
-                    config.location,
-                    exc,
-                    following.model,
-                    following.location,
-                )
+                if retryable(exc):
+                    if self._cancel.wait(retry_delay(attempt)):
+                        raise SttError(CANCELLED) from exc
+                elif exc.status_code == 400 and _is_model_location_error(str(exc)):
+                    following = next(candidates, None)
+                    if following is None:
+                        raise
+                    logger.warning(
+                        "STT %s@%s unavailable (%s). Trying %s@%s.",
+                        config.model,
+                        config.location,
+                        exc,
+                        following.model,
+                        following.location,
+                    )
+                    config = following
+                else:
+                    raise
+                attempt += 1
                 continue
+            segments = _parse_results(data, duration)
             self._used_config = config
-            return _parse_results(data, duration)
-        if last_error is not None:  # pragma: no cover - loop always raises
-            raise last_error
-        return []
+            return segments
 
-    def _post(self, config: SpeechConfig, token: str, wav: bytes) -> Any:
+    def _post(self, config: SpeechConfig, token: str, content: str) -> Any:
         payload = {
             "config": {
                 "autoDecodingConfig": {},
@@ -224,7 +245,7 @@ class GoogleSpeechClient:
                     "enableAutomaticPunctuation": bool(config.punctuation),
                 },
             },
-            "content": base64.b64encode(wav).decode("ascii"),
+            "content": content,
         }
         try:
             response = self._client.post(
@@ -235,20 +256,22 @@ class GoogleSpeechClient:
                     "Content-Type": "application/json",
                 },
             )
-        except httpx2.TransportError as exc:
-            raise SttError(
-                f"请求 Google STT v2 失败：{exc}", connection_failed=True
-            ) from exc
         except httpx2.HTTPError as exc:
-            raise SttError(f"请求 Google STT v2 失败：{exc}") from exc
-
-        data = _parse_json(response)
-        if response.status_code >= 400:
             raise SttError(
-                _error_message(response.status_code, data),
+                f"请求 Google STT v2 失败：{exc}",
+                connection_failed=temporary_http_failure(exc),
+            ) from exc
+
+        if not response.is_success:
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            raise SttError(
+                _error_message(response.status_code, data, response.text),
                 status_code=response.status_code,
             )
-        return data
+        return _parse_json(response)
 
 
 class GoogleProvider:
@@ -327,18 +350,11 @@ class GoogleProvider:
     def transcribe(self, wav: bytes, *, language: str, context: str) -> dict[str, Any]:
         duration = wav_duration(wav)
         client = self._speech_client(language)
-        attempts = 0
-        while True:
-            try:
-                segments = client.recognize(wav, duration=duration)
-                break
-            except SttError as exc:
-                attempts += 1
-                if attempts >= 3 or not retryable(exc):
-                    raise
-                delay = 0.25 * 2 ** (attempts - 1)
-                if self._cancel.wait(delay):
-                    raise SttError("The STT request was cancelled.") from exc
+        if self._cancel.is_set():
+            raise SttError(CANCELLED)
+        segments = client.recognize(
+            wav, duration=duration, max_attempts=attempt_limit(self._get)
+        )
         used = client.used_config
         return {
             "duration_ms": round(duration * 1000),
@@ -355,8 +371,14 @@ class GoogleProvider:
             ],
         }
 
-    def close(self) -> None:
+    def cancel(self) -> None:
         self._cancel.set()
+        client = self._client
+        if client is not None:
+            client.cancel()
+
+    def close(self) -> None:
+        self.cancel()
         with self._lock:
             client, auth = self._client, self._auth
             self._client = None
@@ -389,6 +411,8 @@ class GoogleProvider:
 
         auth_signature = (json_text, file_path, project, round(timeout, 3))
         with self._lock:
+            if self._cancel.is_set():
+                raise SttError(CANCELLED)
             if self._auth is None or self._auth_signature != auth_signature:
                 old = self._auth
                 self._auth = None
@@ -489,7 +513,7 @@ def _is_model_location_error(text: str) -> bool:
     return any(marker in message for marker in markers)
 
 
-def _error_message(status: int, data: Any) -> str:
+def _error_message(status: int, data: Any, body: str) -> str:
     message = ""
     if isinstance(data, dict):
         error = data.get("error")
@@ -498,7 +522,7 @@ def _error_message(status: int, data: Any) -> str:
         elif error is not None:
             message = str(error)
     if not message:
-        message = "未知错误"
+        message = body or "未知错误"
     hint = ""
     if status == 401:
         hint = "；请检查服务账号 / OAuth 凭据是否有效且未过期"
@@ -535,9 +559,9 @@ def _parse_duration(value: Any) -> float:
 
 
 def _parse_results(data: Any, duration: float | None) -> list[SpeechSegment]:
-    results = data.get("results") if isinstance(data, dict) else None
+    results = data.get("results", []) if isinstance(data, dict) else None
     if not isinstance(results, list):
-        return []
+        raise SttError("Google STT v2 返回的转写结果格式无效．请检查 STT 提供方．")
     chunk_end = float(duration) if duration and duration > 0 else 0.0
     segments: list[SpeechSegment] = []
     previous_end = 0.0

@@ -17,7 +17,15 @@ from core.streams import StreamKind, TextSource
 from core.ui import BlockType, StatusLabel
 
 from . import providers
-from .client import SttEventType, retryable
+from .client import (
+    CANCELLED,
+    DEFAULT_MAX_ATTEMPTS,
+    MAX_ATTEMPTS_SETTING,
+    SttEventType,
+    attempt_limit,
+    retry_delay,
+    retryable,
+)
 from .errors import SttError
 from .google_cloud import DEFAULT_LOCATION, DEFAULT_MODEL, MODEL_OPTIONS
 
@@ -257,6 +265,16 @@ class STTPlugin(Plugin):
                 section="服务连接",
                 description="超过时限仍未完成的请求将失败．",
                 order=30,
+            ),
+            SettingsSpec(
+                key=MAX_ATTEMPTS_SETTING,
+                label="请求尝试上限（次）",
+                type=SettingType.INT,
+                default=DEFAULT_MAX_ATTEMPTS,
+                group="STT",
+                section="服务连接",
+                description="含首次请求；设为 1 时不重试．",
+                order=31,
             ),
             SettingsSpec(
                 key="stt.buffer_seconds",
@@ -715,6 +733,7 @@ class STTPlugin(Plugin):
                 return
 
     def _run_live(self, session: Any, client: Any) -> None:
+        max_attempts = attempt_limit(self._setting)
         state, attempts = self._state(session), 0
         while not self._cancelled(session):
             available = session.audio.duration
@@ -739,8 +758,8 @@ class STTPlugin(Plugin):
                     return
                 attempts += 1
                 state.scheduled = self._successful_end(session, start)
-                if attempts < 3 and retryable(exc):
-                    if self._cancel.wait(0.25 * 2 ** (attempts - 1)):
+                if attempts < max_attempts and retryable(exc):
+                    if self._cancel.wait(retry_delay(attempts)):
                         return
                     continue
                 end = max(state.scheduled, state.sent, session.audio.duration)
@@ -895,7 +914,10 @@ class STTPlugin(Plugin):
                     )
                     while not done.wait(0.05) and not self._cancelled(session):
                         if time.monotonic() >= deadline:
-                            raise SttError("The STT service did not finish the stream.")
+                            raise SttError(
+                                "The STT service did not finish the stream.",
+                                connection_failed=True,
+                            )
                     break
                 session.audio.wait_for(sent + 1 / 16000, timeout=0.05)
             if errors:
@@ -903,7 +925,6 @@ class STTPlugin(Plugin):
             if not self._cancelled(session) and connection["processed"] < sent - 0.002:
                 raise SttError(
                     "The STT service did not process the complete stream.",
-                    connection_failed=True,
                 )
             state.scheduled = max(state.scheduled, connection["processed"])
         finally:
@@ -1050,7 +1071,7 @@ class STTPlugin(Plugin):
                     self._stop.is_set()
                     or self._ctx.streams.get_session(session.session_id) is not session
                 ):
-                    raise SttError("The STT request was cancelled.")
+                    raise SttError(CANCELLED)
                 if not isinstance(result, dict) or not isinstance(
                     result.get("segments"), list
                 ):
@@ -1185,6 +1206,12 @@ class STTPlugin(Plugin):
             return
         if session is None:
             return
+        if session.meta.get("processing_cancelled"):
+            with self._lock:
+                if self._processing_session is session:
+                    self._cancel.set()
+                    self._provider.cancel()
+            return
         self._sessions[session.session_id] = session
         self._state(session).flushing = True
 
@@ -1205,6 +1232,7 @@ class STTPlugin(Plugin):
         sid = session.session_id
         if not enabled:
             self._disabled_at[sid] = self._state(session).scheduled
+            self._cancel_requests()
             if self._state(session).active:
                 self._state(session).done.wait(
                     float(self._setting("stt.timeout", 60.0))

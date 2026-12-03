@@ -4,6 +4,7 @@ import io
 import json
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from plugins.stt.credentials import GoogleTokenProvider
 from plugins.stt.errors import SttError
 from plugins.stt.google_cloud import GoogleProvider, wav_duration
 from plugins.stt.plugin import STTPlugin
-from tests.test_stt import make_ctx, wait_until
+from tests.test_stt import make_ctx, observe_retry_wait, wait_until
 
 
 def getter(values: dict[str, Any]):
@@ -218,6 +219,126 @@ def test_google_provider_falls_back_to_regional_endpoint(
     assert result["segments"][0]["text"] == "降级成功"
 
 
+@pytest.mark.parametrize("limit", [None, 1, 2])
+@pytest.mark.parametrize(
+    "failure,attempts,expected",
+    [
+        (429, 5, "HTTP 429"),
+        (503, 5, "Unavailable."),
+        (400, 1, "HTTP 400"),
+        (401, 1, "HTTP 401"),
+        (403, 1, "HTTP 403"),
+        ("read", 5, "Read timed out."),
+        ("write", 5, "Write timed out."),
+        ("protocol", 1, "Invalid HTTP."),
+        ("disconnect", 5, "Server disconnected"),
+        ("malformed JSON", 1, "JSON"),
+        ("malformed results", 1, "转写结果格式无效"),
+    ],
+)
+def test_google_retries_only_temporary_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: int | str,
+    attempts: int,
+    expected: str,
+    limit: int | None,
+) -> None:
+    calls = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        if isinstance(failure, int):
+            if failure == 503:
+                return httpx2.Response(failure, text="Unavailable.")
+            return httpx2.Response(failure, json={"error": {"message": "Rejected."}})
+        if failure == "read":
+            raise httpx2.ReadTimeout("Read timed out.", request=request)
+        if failure == "write":
+            raise httpx2.WriteTimeout("Write timed out.", request=request)
+        if failure == "disconnect":
+            raise httpx2.RemoteProtocolError("Server disconnected", request=request)
+        if failure == "protocol":
+            raise httpx2.RemoteProtocolError("Invalid HTTP.", request=request)
+        if failure == "malformed results":
+            return httpx2.Response(200, json={"results": "not a list"})
+        return httpx2.Response(200, text="not JSON")
+
+    monkeypatch.setattr(google_cloud, "GoogleTokenProvider", FakeAuth)
+    settings = {} if limit is None else {"stt.max_attempts": limit}
+    if limit is not None and attempts > 1:
+        attempts = limit
+    provider = GoogleProvider(getter(settings), transport=httpx2.MockTransport(handler))
+    speech = provider._speech_client("cmn-Hans-CN")
+    delays: list[float] = []
+    monkeypatch.setattr(speech._cancel, "wait", delays.append)
+    try:
+        with pytest.raises(SttError, match=expected) as error:
+            provider.transcribe(make_wav(0.1), language="cmn-Hans-CN", context="")
+        if isinstance(failure, int):
+            assert error.value.status_code == failure
+        assert calls == attempts
+        assert delays == [0.25 * 2**i for i in range(attempts - 1)]
+    finally:
+        provider.close()
+
+
+def test_google_fallback_shares_the_request_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hosts: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "speech.googleapis.com":
+            return httpx2.Response(
+                400,
+                json={
+                    "error": {"message": "Model does not exist in the location global."}
+                },
+            )
+        return httpx2.Response(503, text="Regional endpoint unavailable.")
+
+    monkeypatch.setattr(google_cloud, "GoogleTokenProvider", FakeAuth)
+    provider = GoogleProvider(
+        getter({"stt.google.location": "global"}),
+        transport=httpx2.MockTransport(handler),
+    )
+    speech = provider._speech_client("cmn-Hans-CN")
+    monkeypatch.setattr(speech._cancel, "wait", lambda _delay: False)
+    try:
+        with pytest.raises(SttError, match="Regional endpoint unavailable"):
+            provider.transcribe(make_wav(0.1), language="cmn-Hans-CN", context="")
+        assert hosts == ["speech.googleapis.com", *["us-speech.googleapis.com"] * 4]
+    finally:
+        provider.close()
+
+
+def test_google_close_interrupts_retry_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def handler(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(503, text="Unavailable.")
+
+    monkeypatch.setattr(google_cloud, "GoogleTokenProvider", FakeAuth)
+    provider = GoogleProvider(getter({}), transport=httpx2.MockTransport(handler))
+    speech = provider._speech_client("cmn-Hans-CN")
+    entered = observe_retry_wait(monkeypatch, speech._cancel)
+    with ThreadPoolExecutor() as executor:
+        result = executor.submit(
+            provider.transcribe, make_wav(0.1), language="cmn-Hans-CN", context=""
+        )
+        try:
+            assert entered.wait(2)
+        finally:
+            provider.close()
+        with pytest.raises(SttError, match="cancelled"):
+            result.result(timeout=2)
+    assert calls == 1
+
+
 def test_google_provider_rejects_non_wav_payload() -> None:
     provider = GoogleProvider(getter({"stt.google.project_id": "proj"}))
     try:
@@ -380,11 +501,17 @@ def test_provider_settings_are_visible_per_provider(tmp_path: Path) -> None:
     def stt_fields() -> dict[str, dict[str, Any]]:
         tabs = settings_plugin._render_page()[0]["tabs"]
         tab = next(tab for tab in tabs if tab["title"] == "STT")
-        return {
+        fields = {
             field["name"]: field
             for block in tab["blocks"]
             if block["type"] == BlockType.FORM
             for field in block["fields"]
+        }
+        return {
+            name: field
+            for name, field in fields.items()
+            if not (condition := field.get("visible_when"))
+            or fields[condition["key"]]["value"] in condition["values"]
         }
 
     try:
@@ -398,6 +525,7 @@ def test_provider_settings_are_visible_per_provider(tmp_path: Path) -> None:
             "values": ["compatible"],
         }
         assert "visible_when" not in fields["stt.window_seconds"]
+        assert fields["stt.max_attempts"]["value"] == 5
 
         runtime.services.require("settings").set("stt.provider", "google")
         fields = stt_fields()
@@ -407,6 +535,7 @@ def test_provider_settings_are_visible_per_provider(tmp_path: Path) -> None:
         assert "stt.google.language_code" in names
         assert "stt.server_url" not in names
         assert "stt.context" not in names
+        assert "visible_when" not in fields["stt.max_attempts"]
         assert fields["stt.google.model"]["visible_when"] == {
             "key": "stt.provider",
             "values": ["google"],

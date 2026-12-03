@@ -6,6 +6,8 @@ from collections import Counter
 from pathlib import Path
 
 from core.streams import StreamKind
+from core.coverage import CoverageStore
+from core.media import MediaKind
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,7 @@ def read_log(path: Path) -> list[dict]:
 def collect_material(ctx, session_id: str) -> list[dict]:
     result = []
     session = ctx.streams.get_session(session_id)
+    video_coverage = None
     for stream, filename in (
         (StreamKind.TRANSCRIPT, "transcript.jsonl"),
         (StreamKind.VISUAL, "visual.jsonl"),
@@ -67,6 +70,12 @@ def collect_material(ctx, session_id: str) -> list[dict]:
                     records.append(record)
         for record in records:
             if stream == StreamKind.VISUAL and record.get("error"):
+                if video_coverage is None:
+                    video_coverage = CoverageStore(ctx.data_dir, session_id)
+                if video_coverage.covers(
+                    MediaKind.VIDEO, record["start"], record["end"]
+                ):
+                    continue
                 error = record["error"]
                 record = {
                     **record,

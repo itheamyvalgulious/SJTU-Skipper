@@ -269,7 +269,13 @@ const providerSetParams = type({
   "base_url?": "string",
   "api?": nonemptyString,
   "auth?": type.enumerated("apiKey", "oauth", "none"),
-});
+}).or(
+  type({
+    "+": "reject",
+    id: nonemptyString,
+    definition: providerSchema,
+  }),
+);
 const roleSetParams = type({
   "+": "reject",
   role: agentRoleSchema,

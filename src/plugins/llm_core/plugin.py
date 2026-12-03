@@ -471,8 +471,6 @@ class LLMPlugin(Plugin):
         values = _values(payload)
         try:
             definitions = self._catalog()["definitions"]
-            models = definitions["models"]
-            roles = definitions["roles"]
             scope = values.get("scope")
             definition = dict(values["definition"])
             provider = str(values.get("provider") or "")
@@ -481,10 +479,10 @@ class LLMPlugin(Plugin):
                     provider = str(definition.pop("_provider_id", "")).strip()
                 if not provider:
                     raise ValueError("Provider ID is required")
-                models["providers"][provider] = definition
+                self._call(IpcMethod.PROVIDER_SET, id=provider, definition=definition)
                 self._checks.pop(provider, None)
             elif scope == "model":
-                rows = models["providers"][provider]["models"]
+                rows = definitions["models"]["providers"][provider]["models"]
                 index = int(values["index"])
                 if index == -1:
                     rows.append(definition)
@@ -492,17 +490,20 @@ class LLMPlugin(Plugin):
                     rows[index] = definition
                 else:
                     raise ValueError("Model index is invalid")
+                self._write_models(provider, rows)
             elif scope == "overrides":
-                models["providers"][provider]["modelOverrides"] = definition
+                provider_definition = definitions["models"]["providers"][provider]
+                provider_definition["modelOverrides"] = definition
+                self._call(
+                    IpcMethod.PROVIDER_SET, id=provider, definition=provider_definition
+                )
             elif scope == "models_extensions":
-                models = {**definition, "providers": models["providers"]}
-            elif scope == "roles":
-                roles = definition
-            elif scope == "models":
-                models = definition
+                models = {**definition, "providers": definitions["models"]["providers"]}
+                self._call(
+                    IpcMethod.CONFIGURE, models=models, roles=definitions["roles"]
+                )
             else:
                 raise ValueError("Definition scope is invalid")
-            self._call(IpcMethod.CONFIGURE, models=models, roles=roles)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": str(exc), "refresh": False}
         self._refresh()

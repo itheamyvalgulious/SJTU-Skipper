@@ -56,6 +56,8 @@ def test_visual_gap_survives_reload(tmp_path):
     import json
     from core.events import Event
     from core.class_material import collect_material, render
+    from core.coverage import CoverageStore
+    from core.media import MediaKind
 
     hub = StreamHub()
     session = hub.start_session("visual-gap")
@@ -94,6 +96,12 @@ def test_visual_gap_survives_reload(tmp_path):
             )
         )
         assert len(pipeline._state(session.session_id)["errors"]) == 1
+    CoverageStore(tmp_path, session.session_id).mark(MediaKind.VIDEO, 5, 10)
+    with note_pipeline(
+        tmp_path, lambda *_: pytest.fail("No note agent required")
+    ) as env:
+        assert not env.pipeline.status(session.session_id)["errors"]
+    assert not collect_material(ctx, session.session_id)
 
 
 def test_gap_reaches_chunk_and_final_source(tmp_path):

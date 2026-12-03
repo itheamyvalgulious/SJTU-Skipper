@@ -4,8 +4,9 @@ import { AuthStorage, completeSimple, type AssistantMessage } from "@oh-my-pi/pi
 import { createAgentSession, Settings, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import {
-  normalizeModelPatternList,
+  resolveExplicitModelRole,
   resolveModelRoleValue,
+  type ResolvedModelRoleValue,
 } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { getModelsConfigSchema } from "@oh-my-pi/pi-coding-agent/config/models-config-schema-bundle";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
@@ -74,12 +75,14 @@ interface Configuration {
   allowed: Model<Api>[];
   selectors: Record<string, string>;
 }
+type RoleInspection = { error: string } | (ResolvedModelRoleValue & { model: Model<Api> });
 interface Conversation {
   run?: RunControl;
   closing?: Promise<void>;
   session: AgentSession;
   steps: number;
   role: string;
+  compactionError?: string;
   workspace: Workspace;
   emit: Emit;
   review?: ReviewGate;
@@ -290,7 +293,6 @@ export class Runtime {
       const config = await this.configuration(
         Bun.YAML.stringify(models),
         Bun.YAML.stringify(roles),
-        true,
       );
       const savedRoles = this.persistence?.roles;
       const changedRoles =
@@ -348,11 +350,7 @@ export class Runtime {
     };
   }
 
-  private async configuration(
-    models: string,
-    roles: string,
-    repairRoles = false,
-  ): Promise<Configuration> {
+  private async configuration(models: string, roles: string): Promise<Configuration> {
     const parsed = validate(modelsConfigurationSchema, Bun.YAML.parse(models), "models.yml");
     const supplied = validate(rolesConfigurationSchema, Bun.YAML.parse(roles), "roles.yml");
     const selectors: Record<string, string> = {};
@@ -368,25 +366,39 @@ export class Runtime {
       )
         registerOpenCode(provider);
     }
-    const visitRole = (role: string, seen: Set<string>) => {
-      if (seen.has(role)) throw new Error(`Invalid role alias: ${role}`);
-      const next = new Set(seen).add(role);
-      for (const pattern of normalizeModelPatternList(selectors[role] ?? selectors.default)) {
-        const alias = pattern.replace(/:(off|minimal|low|medium|high|xhigh|max|auto)$/, "");
-        const target =
-          alias === "*"
-            ? AgentRole.DEFAULT
-            : alias.startsWith("@")
-              ? alias.slice(1)
-              : alias.startsWith("pi/")
-                ? alias.slice(3)
-                : undefined;
-        if (target === undefined) continue;
-        if (!this.roleDefinitions.has(target)) throw new Error(`Invalid role alias: ${role}`);
-        visitRole(target, next);
+    const roleLookup = { getModelRole: (role: string) => selectors[role] };
+    const aliases = new Map<string, string[]>();
+    const modelPatterns = new Map<string, string>();
+    for (const [role, selector] of Object.entries(selectors)) {
+      const targets: string[] = [];
+      for (const part of selector.split(",")) {
+        const pattern = part.trim();
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject control characters in selectors.
+        if (!pattern || /^\/|\/$|[\u0000-\u001f\u007f]/.test(pattern))
+          throw new Error(`Invalid selector for ${role}: ${JSON.stringify(selector)}`);
+        if (/^(?:@|pi\/|\*(?::|$))/.test(pattern)) {
+          const target = resolveExplicitModelRole(pattern, roleLookup);
+          if (!target || !this.roleDefinitions.has(target))
+            throw new Error(`Invalid role alias for ${role}: ${pattern}`);
+          targets.push(target);
+        } else if (pattern.includes(":")) {
+          modelPatterns.set(pattern, role);
+        }
       }
+      aliases.set(role, targets);
+    }
+    const visiting = new Set<string>();
+    const visited = new Set<string>();
+    const visitRole = (role: string) => {
+      if (visiting.has(role))
+        throw new Error(`Invalid role alias cycle: ${[...visiting, role].join(" -> ")}`);
+      if (visited.has(role)) return;
+      visiting.add(role);
+      for (const target of aliases.get(role) ?? []) visitRole(target);
+      visiting.delete(role);
+      visited.add(role);
     };
-    for (const role of this.roleDefinitions.keys()) visitRole(role, new Set());
+    for (const role of aliases.keys()) visitRole(role);
     const candidate = path.join(this.root, `models-${crypto.randomUUID()}.yml`);
     const registryInput = structuredClone(parsed);
     for (const provider of Object.values(registryInput.providers)) {
@@ -409,73 +421,67 @@ export class Runtime {
         return model;
       }),
     );
-    const config = {
+    for (const [pattern, role] of modelPatterns) {
+      const { warning } = resolveModelRoleValue(pattern, allowed);
+      if (warning) throw new Error(`Invalid selector for ${role}: ${warning}`);
+    }
+    return {
       models: Bun.YAML.stringify(parsed, null, 2),
       roles: Bun.YAML.stringify(selectors, null, 2),
       registry,
       allowed,
       selectors,
     };
-    if (!allowed.length) return config;
-    // Provider edits can leave selectors pointing at models that no longer
-    // exist (e.g. the last provider was removed). Repair rebinds them the way
-    // provider removal does: unresolvable roles inherit @default, and a
-    // dangling default lands on the first available model. Roles that stay
-    // unresolvable (e.g. missing input support) report the validation error.
-    let unresolved = this.unresolvableRoles(config);
-    for (let pass = this.roleDefinitions.size + 1; repairRoles && unresolved.length && pass--; ) {
-      const fallback = this.fallbackModel(allowed);
-      const before = unresolved;
-      for (const role of unresolved)
-        selectors[role] = role === AgentRole.DEFAULT ? fallback : "@default";
-      config.roles = Bun.YAML.stringify(selectors, null, 2);
-      unresolved = this.unresolvableRoles(config);
-      if (unresolved.every((role, index) => role === before[index])) break;
-    }
-    if (unresolved.length) this.resolve(config, unresolved[0]);
-    return config;
   }
 
-  /**
-   * Model a dangling default role binds to: prefer one satisfying every role's
-   * input requirements so inherited roles stay runnable.
-   */
-  private fallbackModel(allowed: Model<Api>[]): string {
-    const required = new Set(
-      [...this.roleDefinitions.values()].flatMap((definition) => definition.input),
-    );
-    const capable = allowed.find((model) =>
-      [...required].every((input) => model.input.includes(input)),
-    );
-    const model = capable ?? allowed[0];
-    return `${model.provider}/${model.id}`;
-  }
-
-  private unresolvableRoles(config: Configuration): string[] {
-    return [...this.roleDefinitions.keys()].filter((role) => {
-      try {
-        this.resolve(config, role);
-        return false;
-      } catch {
-        return true;
-      }
+  private inspectRole(config: Configuration, role: string): RoleInspection {
+    const definition = this.roleDefinitions.get(role);
+    if (!definition) return { error: `Unknown role: ${role}` };
+    if (!config.allowed.length)
+      return { error: "No providers configured. Add a provider in LLM settings." };
+    const result = resolveModelRoleValue(config.selectors[role], config.allowed, {
+      roleLookup: { getModelRole: (name: string) => config.selectors[name] },
     });
+    if (result.warning) return { error: result.warning };
+    if (!result.model) return { error: "No configured model matches the selector." };
+    for (const input of definition.input) {
+      if (!result.model.input.includes(input))
+        return {
+          error: `Model ${result.model.provider}/${result.model.id} does not support ${input} input.`,
+        };
+    }
+    return { ...result, model: result.model };
+  }
+
+  private roleError(role: string, selector: string, error: string) {
+    return new Error(`Role ${role} (${selector}): ${error}`);
   }
 
   private resolve(config: Configuration, role: string) {
-    const definition = this.roleDefinitions.get(role);
-    if (!definition) throw new Error(`Unknown role: ${role}`);
-    if (!config.allowed.length)
-      throw new Error("No providers configured. Add a provider in LLM settings.");
-    const result = resolveModelRoleValue(config.selectors[role] ?? "@default", config.allowed, {
-      roleLookup: { getModelRole: (name: string) => config.selectors[name] },
-    });
-    if (!result.model || result.warning)
-      throw new Error(result.warning ?? `Cannot resolve role: ${role}`);
-    for (const input of definition.input) {
-      if (!result.model.input.includes(input)) throw new Error(`${role} requires ${input} input`);
+    const result = this.inspectRole(config, role);
+    if ("error" in result) throw this.roleError(role, config.selectors[role], result.error);
+    return result;
+  }
+
+  private roleStatus(config: Configuration) {
+    const roles: Record<
+      string,
+      { provider: string; model: string; thinkingLevel?: ResolvedModelRoleValue["thinkingLevel"] }
+    > = {};
+    const role_errors: Record<string, { selector: string; error: string }> = {};
+    for (const role of this.roleDefinitions.keys()) {
+      const result = this.inspectRole(config, role);
+      if ("error" in result) {
+        role_errors[role] = { selector: config.selectors[role], error: result.error };
+      } else {
+        roles[role] = {
+          provider: result.model.provider,
+          model: result.model.id,
+          thinkingLevel: result.thinkingLevel,
+        };
+      }
     }
-    return { ...result, model: result.model };
+    return { roles, role_errors };
   }
 
   private async load() {
@@ -546,34 +552,15 @@ export class Runtime {
       definitions: { models, roles },
       definition_schema: getModelsConfigSchema().in.toJsonSchema(),
       selectors: config.selectors,
-      roles: config.allowed.length
-        ? Object.fromEntries(
-            [...this.roleDefinitions.keys()].map((role) => {
-              const resolved = this.resolve(config, role);
-              return [
-                role,
-                {
-                  provider: resolved.model.provider,
-                  model: resolved.model.id,
-                  thinkingLevel: resolved.thinkingLevel,
-                },
-              ];
-            }),
-          )
-        : {},
+      ...this.roleStatus(config),
     };
   }
 
   /** Validate and persist an edited configuration, then report the new catalog. */
-  private async applyEdited(
-    models: ModelsConfiguration,
-    roles: Record<string, string>,
-    repairRoles = false,
-  ) {
+  private async applyEdited(models: ModelsConfiguration, roles: Record<string, string>) {
     const config = await this.configuration(
       Bun.YAML.stringify(models, null, 2),
       Bun.YAML.stringify(roles, null, 2),
-      repairRoles,
     );
     await this.storeConfiguration(config);
     return this.catalog();
@@ -671,21 +658,10 @@ export class Runtime {
       configured: p.auth === "none" || !!p.apiKey || this.auth!.credentials.list(id).length > 0,
       source: p.apiKey ? ProviderSource.CONFIG : ProviderSource.PROJECT,
     }));
-    const roles = config.allowed.length
-      ? Object.fromEntries(
-          [...this.roleDefinitions.keys()].map((role) => {
-            const r = this.resolve(config, role);
-            return [
-              role,
-              { provider: r.model.provider, model: r.model.id, thinkingLevel: r.thinkingLevel },
-            ];
-          }),
-        )
-      : {};
     return {
       providers,
       role_definitions: [...this.roleDefinitions.values()],
-      roles,
+      ...this.roleStatus(config),
     };
   }
 
@@ -726,6 +702,7 @@ export class Runtime {
     if (method === IpcMethod.COMPACT) {
       const compactConversation = this.sessions.get(String(params.session_id));
       if (!compactConversation) throw new Error(`Unknown session: ${String(params.session_id)}`);
+      if (compactConversation.compactionError) throw new Error(compactConversation.compactionError);
       await compactConversation.session.compact();
       return { ok: true };
     }
@@ -782,6 +759,7 @@ export class Runtime {
         typeof params.models === "string" ? params.models : Bun.YAML.stringify(params.models),
         typeof params.roles === "string" ? params.roles : Bun.YAML.stringify(params.roles),
       );
+      for (const role of this.roleDefinitions.keys()) this.resolve(config, role);
       await this.storeConfiguration(config);
       return this.dispatch(IpcMethod.INFO, {}, emit);
     }
@@ -801,6 +779,13 @@ export class Runtime {
       const id = String(params.id);
       const { models, roles } = await this.definitions();
       const existing = models.providers[id];
+      if (params.definition !== undefined) {
+        models.providers = {
+          ...models.providers,
+          [id]: params.definition as ModelsConfiguration["providers"][string],
+        };
+        return this.applyEdited(models, roles);
+      }
       const patch: Record<string, unknown> = { ...(existing ?? {}) };
       if (params.base_url !== undefined)
         patch.baseUrl = String(params.base_url).trim().replace(/\/+$/, "");
@@ -813,31 +798,40 @@ export class Runtime {
         patch.models = discovered.map((model) => ({ ...model }) as Record<string, unknown>);
       }
       models.providers = { ...models.providers, [id]: patch as never };
-      return this.applyEdited(models, roles, true);
+      return this.applyEdited(models, roles);
     }
     if (method === IpcMethod.PROVIDER_REMOVE) {
       const provider = String(params.provider);
-      const { models, roles } = await this.definitions();
+      const { config, models, roles } = await this.definitions();
       if (!models.providers[provider]) throw new Error(`Unknown provider: ${provider}`);
-      const providers = { ...models.providers };
-      delete providers[provider];
-      if (!Object.keys(providers).length) {
-        models.providers = providers;
-        return this.applyEdited(models, roles);
-      }
-      const next: Record<string, string> = {};
-      for (const [role, selector] of Object.entries(roles)) {
-        next[role] = selector.startsWith(`${provider}/`) ? "@default" : selector;
-      }
-      if (next.default.startsWith("@")) throw new Error("请先把默认角色切换到其他模型");
-      models.providers = providers;
-      return this.applyEdited(models, next, true);
+      const defaultRole = this.inspectRole(config, AgentRole.DEFAULT);
+      if (
+        Object.keys(models.providers).length > 1 &&
+        "model" in defaultRole &&
+        defaultRole.model.provider === provider
+      )
+        throw new Error("请先把默认角色切换到其他模型");
+      delete models.providers[provider];
+      return this.applyEdited(models, roles);
     }
     if (method === IpcMethod.ROLE_SET) {
       const role = validate(agentRoleSchema, params.role, "agent role");
       if (!this.roleDefinitions.has(role)) throw new Error(`Unknown role: ${role}`);
-      const { models, roles } = await this.definitions();
-      return this.applyEdited(models, { ...roles, [role]: String(params.selector) });
+      const previous = await this.load();
+      const selector = validate(agentRoleSchema, params.selector, `role ${role}`);
+      const next = await this.configuration(
+        previous.models,
+        Bun.YAML.stringify({ ...previous.selectors, [role]: selector }),
+      );
+      this.resolve(next, role);
+      for (const dependent of this.roleDefinitions.keys()) {
+        if (dependent === role) continue;
+        const result = this.inspectRole(next, dependent);
+        if ("error" in result && "model" in this.inspectRole(previous, dependent))
+          throw this.roleError(dependent, next.selectors[dependent], result.error);
+      }
+      await this.storeConfiguration(next);
+      return this.catalog();
     }
     if (method === IpcMethod.CREDENTIALS || method === IpcMethod.IMPORT_CREDENTIALS) {
       const credential =
@@ -879,7 +873,12 @@ export class Runtime {
         const taskPrompt = [String(params.prompt ?? ""), ...(extensions.prompts ?? [])]
           .filter(Boolean)
           .join("\n\n");
-        const compact = this.resolve(config, AgentRole.COMPACTION);
+        const compact = this.inspectRole(config, AgentRole.COMPACTION);
+        const compactionError =
+          "error" in compact
+            ? this.roleError(AgentRole.COMPACTION, config.selectors.compaction, compact.error)
+                .message
+            : undefined;
         const cwd = path.join(this.root, "workspaces", id);
         await mkdir(cwd, { recursive: true });
         const workspace = new Workspace(cwd);
@@ -1018,27 +1017,34 @@ export class Runtime {
           api.on("before_provider_request", (event) =>
             providerView(event.payload, [cwd, this.root, process.cwd()]),
           );
-          api.on("session_before_compact", async (event) => ({
-            compaction: await compactContext(
-              event.preparation,
-              await this.requestModel(compact.model, id),
-              config.registry.resolver(compact.model, id),
-              event.customInstructions,
-              event.signal,
-              {
-                thinkingLevel: compact.thinkingLevel === "auto" ? undefined : compact.thinkingLevel,
-                sessionId: id,
-                ...(reportCompactionUsage && {
-                  completeImpl: (model, context, options) =>
-                    completeSimple(model, context, {
-                      ...options,
-                      onAttempt: reportCompactionUsage,
-                    }),
-                  onRemoteUsage: reportCompactionUsage,
-                }),
-              },
-            ),
-          }));
+          api.on("session_before_compact", async (event) => {
+            if ("error" in compact) {
+              console.error(compactionError);
+              return { cancel: true };
+            }
+            return {
+              compaction: await compactContext(
+                event.preparation,
+                await this.requestModel(compact.model, id),
+                config.registry.resolver(compact.model, id),
+                event.customInstructions,
+                event.signal,
+                {
+                  thinkingLevel:
+                    compact.thinkingLevel === "auto" ? undefined : compact.thinkingLevel,
+                  sessionId: id,
+                  ...(reportCompactionUsage && {
+                    completeImpl: (model, context, options) =>
+                      completeSimple(model, context, {
+                        ...options,
+                        onAttempt: reportCompactionUsage,
+                      }),
+                    onRemoteUsage: reportCompactionUsage,
+                  }),
+                },
+              ),
+            };
+          });
         };
         const customTools = extensionTools(
           extensions.tools ?? [],
@@ -1124,7 +1130,9 @@ export class Runtime {
             : undefined,
           model: {
             ...(await this.requestModel(resolved.model, id)),
-            compactionModel: `${compact.model.provider}/${compact.model.id}`,
+            ...("model" in compact && {
+              compactionModel: `${compact.model.provider}/${compact.model.id}`,
+            }),
           },
           thinkingLevel: resolved.thinkingLevel,
           sessionManager: manager,
@@ -1200,6 +1208,7 @@ export class Runtime {
           session: result.session,
           steps: 0,
           role,
+          compactionError,
           workspace,
           emit,
           review: gate,

@@ -99,6 +99,7 @@ class FinishReason(StrEnum):
 class GenerationErrorCode(StrEnum):
     THINKING_LOOP = "thinking_loop"
     TOKEN_LIMIT = "token_limit"
+    TRANSIENT_PROVIDER = "transient_provider"
 
 
 class AgentToolName(StrEnum):

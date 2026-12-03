@@ -5,11 +5,16 @@ import logging
 import queue
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
+from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
+from websockets.frames import Close
+from websockets.http11 import Response
 
 from core.events import EventBus
 from core.media import MediaKind, ProcessingMode
@@ -64,6 +69,21 @@ def wait_until(predicate: Any) -> None:
     while not predicate():
         assert time.monotonic() < deadline, "The consumer did not finish."
         time.sleep(0.01)
+
+
+def observe_retry_wait(
+    monkeypatch: pytest.MonkeyPatch, cancel: threading.Event
+) -> threading.Event:
+    entered = threading.Event()
+    wait = cancel.wait
+
+    def wait_for_cancel(_delay: float) -> bool:
+        entered.set()
+        assert wait(2), "Cancellation did not interrupt the retry wait."
+        return True
+
+    monkeypatch.setattr(cancel, "wait", wait_for_cancel)
+    return entered
 
 
 class Stream:
@@ -192,6 +212,7 @@ def test_settings_service_and_debug_page(tmp_path: Path) -> None:
         assert "stt.chunk_seconds" not in settings.values
         assert "stt.context" not in settings.values
         assert settings.get("stt.timeout") == 7
+        assert settings.get("stt.max_attempts") == 5
         assert settings.get("stt.concurrency") == 3
         assert settings.get("stt.window_seconds") == 20
         assert settings.get("stt.google.credentials_json") == ""
@@ -230,26 +251,101 @@ def test_http_metadata_precedes_binary_audio() -> None:
     assert b'"language": "English"' in body
 
 
+@pytest.mark.parametrize("limit", [None, 1, 2, 7])
 @pytest.mark.parametrize(
     "status,attempts",
-    [(400, 1), (403, 1), (500, 1), (429, 3), (502, 3), (503, 3), (504, 3)],
+    [(400, 1), (401, 1), (403, 1), (500, 1), (429, 5), (502, 5), (503, 5), (504, 5)],
 )
-def test_bounded_structured_retry(status: int, attempts: int) -> None:
+def test_bounded_structured_retry(
+    monkeypatch: pytest.MonkeyPatch, status: int, attempts: int, limit: int | None
+) -> None:
     calls = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         calls.append(request.content)
         return httpx2.Response(status, json={"error": {"message": "Rejected."}})
 
-    client = STTClient("http://test", transport=httpx2.MockTransport(handler))
+    settings = {"stt.server_url": "http://test"}
+    if limit is not None:
+        settings["stt.max_attempts"] = limit
+        if attempts > 1:
+            attempts = limit
+    client = STTClient.create(settings.get, transport=httpx2.MockTransport(handler))
+    delays: list[float] = []
+    monkeypatch.setattr(client._cancel, "wait", delays.append)
     try:
         with pytest.raises(SttError) as error:
             client.transcribe(b"wav", language="Chinese", context="")
         assert error.value.status_code == status
         assert len(calls) == attempts
+        assert delays == [0.25 * 2**i for i in range(attempts - 1)]
         assert all(b"wav" in body for body in calls)
     finally:
         client.close()
+
+
+@pytest.mark.parametrize(
+    "failure,message,attempts",
+    [
+        (httpx2.ReadTimeout, "Read timed out.", 5),
+        (httpx2.WriteTimeout, "Write timed out.", 5),
+        (
+            httpx2.RemoteProtocolError,
+            "Server disconnected without sending a response.",
+            5,
+        ),
+        (httpx2.RemoteProtocolError, "Invalid HTTP status line.", 1),
+        (httpx2.UnsupportedProtocol, "Unsupported protocol.", 1),
+        (None, "invalid transcription", 1),
+    ],
+)
+def test_http_retries_transport_failures_but_not_invalid_responses(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: type[httpx2.HTTPError] | None,
+    message: str,
+    attempts: int,
+) -> None:
+    calls = 0
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        if failure is not None:
+            raise failure(message, request=request)
+        return httpx2.Response(200, text="not JSON")
+
+    client = STTClient("http://test", transport=httpx2.MockTransport(handler))
+    monkeypatch.setattr(client._cancel, "wait", lambda _delay: False)
+    try:
+        with pytest.raises(SttError, match=message) as error:
+            client.transcribe(b"wav", language="Chinese", context="")
+        assert calls == attempts
+        assert isinstance(error.value.__cause__, failure or ValueError)
+    finally:
+        client.close()
+
+
+def test_http_close_interrupts_retry_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def handler(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        return httpx2.Response(503, text="Unavailable.")
+
+    client = STTClient("http://test", transport=httpx2.MockTransport(handler))
+    entered = observe_retry_wait(monkeypatch, client._cancel)
+    with ThreadPoolExecutor() as executor:
+        result = executor.submit(
+            client.transcribe, b"wav", language="Chinese", context=""
+        )
+        try:
+            assert entered.wait(2)
+        finally:
+            client.close()
+        with pytest.raises(SttError, match="cancelled"):
+            result.result(timeout=2)
+    assert calls == 1
 
 
 @pytest.mark.parametrize(
@@ -392,17 +488,141 @@ def test_connection_failure_replays_only_uncommitted_audio(
     app: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     plugin, ctx = app
-    client = Client([Stream(fail=True), Stream()])
-    monkeypatch.setattr(plugin, "_new_client", lambda: client)
+
+    class FirstStream(Stream):
+        def finish(self) -> None:
+            self.events.put(
+                {
+                    "type": SttEventType.FINAL,
+                    "segment_id": 0,
+                    "start_ms": 0,
+                    "end_ms": 200,
+                    "text": "First transcript",
+                }
+            )
+            self.events.put(SttError("Connection lost.", connection_failed=True))
+
+    client = Client([FirstStream(), *(Stream(fail=True) for _ in range(3)), Stream()])
     session = ctx.streams.current
     session.audio.append(b"\x01\x00" * 8000)
     session.input_done = True
-    ctx.service("settings").set("stt.enabled", True)
-    wait_until(lambda: len(session.transcript) == 1 and not plugin.busy())
-    assert len(client.streams) == 2
-    assert client.streams[1].offset == 0
+    monkeypatch.setattr(plugin, "_cancelled", lambda _session: False)
+    delays: list[float] = []
+    monkeypatch.setattr(plugin._cancel, "wait", delays.append)
+
+    plugin._run_live(session, client)
+
+    assert delays == [0.25, 0.5, 1.0, 2.0]
+    assert [stream.offset for stream in client.streams] == [0, 200, 200, 200, 200]
+    assert client.streams[-1].samples == 4800
+    assert [(item.start, item.end, item.text) for item in session.transcript] == [
+        (0, 0.2, "First transcript"),
+        (0.2, 0.5, "定稿"),
+    ]
     assert plugin.status()["cursor"] == 0.5
     assert plugin.status()["failed_ranges"] == []
+
+
+@pytest.mark.parametrize("limit", [None, 1, 2])
+@pytest.mark.parametrize(
+    "failure,attempts,message",
+    [
+        ("timeout", 5, "did not send the ready event"),
+        ("overload", 5, "HTTP 503"),
+        ("protocol", 1, "invalid protocol"),
+        ("invalid event", 1, "invalid event"),
+        ("auth", 1, "HTTP 401"),
+    ],
+)
+def test_stream_retry_limit_and_permanent_errors(
+    app, monkeypatch, failure, attempts, message, limit
+):
+    plugin, ctx = app
+    if limit is not None:
+        ctx.service("settings").set("stt.max_attempts", limit)
+        if attempts > 1:
+            attempts = limit
+    session = ctx.streams.current
+    session.audio.append(b"\x01\x00" * 8000)
+    session.input_done = True
+    calls = 0
+
+    class Socket:
+        def send(self, _message: str) -> None:
+            pass
+
+        def recv(self, *, timeout: float | None) -> str:
+            if failure == "timeout":
+                raise TimeoutError("The server did not respond.")
+            if failure == "protocol":
+                raise ConnectionClosedError(None, Close(1002, "invalid protocol"))
+            return "not JSON"
+
+        def close(self) -> None:
+            pass
+
+    def connect(_url: str, **_kwargs: Any) -> Socket:
+        nonlocal calls
+        calls += 1
+        if failure == "auth":
+            raise InvalidStatus(Response(401, "Unauthorized", Headers()))
+        if failure == "overload":
+            raise InvalidStatus(Response(503, "Unavailable", Headers()))
+        return Socket()
+
+    monkeypatch.setattr("plugins.stt.client.connect", connect)
+    monkeypatch.setattr(plugin, "_cancelled", lambda _session: False)
+    delays: list[float] = []
+    monkeypatch.setattr(plugin._cancel, "wait", delays.append)
+    client = STTClient("http://test")
+    try:
+        plugin._run_live(session, client)
+    finally:
+        client.close()
+
+    assert calls == attempts
+    assert delays == [0.25 * 2**i for i in range(attempts - 1)]
+    failed = plugin.status()["failed_ranges"]
+    assert len(failed) == 1
+    assert (failed[0]["start"], failed[0]["end"]) == (0, 0.5)
+    assert message in failed[0]["error"]
+    assert not session.transcript
+
+
+def test_stopping_stream_interrupts_reconnect_wait(app, monkeypatch):
+    plugin, ctx = app
+    session = ctx.streams.current
+    session.audio.append(b"\x01\x00" * 8000)
+    session.input_done = True
+    calls = 0
+
+    def connect(_url: str, **_kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        raise ConnectionResetError("The server disconnected.")
+
+    monkeypatch.setattr("plugins.stt.client.connect", connect)
+    monkeypatch.setattr(plugin, "_cancelled", lambda _session: plugin._cancel.is_set())
+    entered = observe_retry_wait(monkeypatch, plugin._cancel)
+    client = STTClient("http://test")
+    monkeypatch.setattr(plugin, "_processing_session", session)
+    monkeypatch.setattr(plugin, "_provider", client)
+    try:
+        with ThreadPoolExecutor() as executor:
+            result = executor.submit(plugin._run_live, session, client)
+            try:
+                assert entered.wait(2)
+            finally:
+                session.meta["processing_cancelled"] = True
+                ctx.streams.end_session("processing canceled")
+                ctx.events.flush(timeout=1)
+            result.result(timeout=2)
+    finally:
+        client.close()
+
+    assert calls == 1
+    assert plugin.status()["failed_ranges"] == []
+    assert plugin.status()["cursor"] == 0
 
 
 def test_old_session_event_does_not_write_new_session(app: Any) -> None:

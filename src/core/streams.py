@@ -477,6 +477,25 @@ class TextStream(Sequence[TextItem]):
         with self._lock:
             return list(self._items[max(0, int(index)) :])
 
+    def recent_text_before(self, end: float, *, seconds: float, chars: int) -> str:
+        """Read a bounded excerpt without copying the stream."""
+        parts: list[str] = []
+        earliest = end - seconds
+        with self._lock:
+            for item in reversed(self._items):
+                if (
+                    item.start is None
+                    or item.end is None
+                    or not earliest <= item.end <= end
+                ):
+                    continue
+                if text := item.text[-chars:].strip():
+                    parts.append(text)
+                    chars -= len(text) + 1
+                    if chars <= 0:
+                        break
+        return "\n".join(reversed(parts))
+
     def char_count_since(self, index: int = 0) -> int:
         with self._lock:
             start = max(0, int(index))

@@ -20,6 +20,7 @@ enum AttemptOutcome {
 
 enum GenerationErrorCode {
   THINKING_LOOP = "thinking_loop",
+  TRANSIENT_PROVIDER = "transient_provider",
 }
 
 export async function generate(
@@ -120,7 +121,13 @@ export async function generate(
       await delay(Math.min(500 * 2 ** (attempts - 1), 8000), undefined, { signal });
     }
     signal.throwIfAborted();
-    if (result.stopReason === "error" && AIError.is(result.errorId, AIError.Flag.ThinkingLoop)) {
+    const errorId = result.stopReason === "error" ? AIError.classifyMessage(result) : 0;
+    const loop = AIError.is(errorId, AIError.Flag.ThinkingLoop);
+    // The provider owns request retries. Only temporary service failures can leave a gap.
+    const transient =
+      (AIError.is(errorId, AIError.Flag.Transient) || AIError.is(errorId, AIError.Flag.Timeout)) &&
+      !(errorId & (AIError.Flag.AuthFailed | AIError.Flag.UsageLimit | AIError.Flag.AccountPolicy));
+    if (loop || transient) {
       return {
         content: "",
         model: result.model,
@@ -128,8 +135,10 @@ export async function generate(
         finish_reason: result.stopReason,
         usage: result.usage,
         error: {
-          code: GenerationErrorCode.THINKING_LOOP,
-          message: `VLM transcription repeated after ${attempts} attempts`,
+          code: loop ? GenerationErrorCode.THINKING_LOOP : GenerationErrorCode.TRANSIENT_PROVIDER,
+          message: loop
+            ? `VLM transcription repeated after ${attempts} attempts`
+            : (result.errorMessage ?? "Board recognition service unavailable"),
           attempts,
         },
       };

@@ -1499,20 +1499,45 @@ test("non-board generation preserves streamed deltas", async () => {
   }
 });
 
+for (const [status, message, recoverable] of [
+  [503, "Recognition service unavailable", true],
+  [401, "Invalid API key", false],
+  [429, "Insufficient credits. Add more credit to continue.", false],
+] as const) {
+  test(`board generation handles provider HTTP ${status}`, async () => {
+    const env = await localRuntime(() =>
+      Response.json({ error: { message } }, { status, headers: { "x-should-retry": "false" } }),
+    );
+    try {
+      const result = env.runtime.dispatch(
+        IpcMethod.GENERATE,
+        {
+          messages: [
+            {
+              role: "user",
+              content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }],
+            },
+          ],
+        },
+        () => {},
+      );
+      if (recoverable) {
+        expect(await result).toMatchObject({
+          content: "",
+          error: { code: "transient_provider", attempts: 1 },
+        });
+      } else {
+        await expect(result).rejects.toThrow(message);
+      }
+    } finally {
+      await env.close();
+    }
+  });
+}
+
 test("cancel interrupts an active board stream", async () => {
   let requests = 0;
   const started = Promise.withResolvers<void>();
-  const originalFetch = globalThis.fetch;
-  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(
-      async (...args: Parameters<typeof fetch>) => {
-        const response = await originalFetch(...args);
-        started.resolve();
-        return response;
-      },
-      { preconnect: originalFetch.preconnect },
-    ),
-  );
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
   const env = await localRuntime(() => {
     ++requests;
@@ -1525,6 +1550,7 @@ test("cancel interrupts an active board stream", async () => {
               'data: {"id":"proof","choices":[{"index":0,"delta":{"role":"assistant","content":"Partial board"},"finish_reason":null}]}\n\n',
             ),
           );
+          started.resolve();
         },
       }),
       { headers: { "Content-Type": "text/event-stream" } },
@@ -1550,14 +1576,16 @@ test("cancel interrupts an active board stream", async () => {
         if (name === RuntimeEvent.LLM_DELTA) deltas.push(data.text);
       },
     );
-    const rejected = expect(result).rejects.toThrow();
+    const outcome = result.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
     await started.promise;
     await env.runtime.dispatch(IpcMethod.CANCEL, { session_id: "active-board" }, () => {});
-    await rejected;
+    expect(await outcome).toMatchObject({ name: "AbortError" });
     expect(requests).toBe(1);
     expect(deltas).toEqual([]);
   } finally {
-    fetchSpy.mockRestore();
     try {
       streamController?.close();
     } catch {
@@ -2655,7 +2683,7 @@ test("discover reads the endpoint model list", async () => {
   }
 });
 
-test("provider_set creates a provider from the endpoint and provider_remove remaps roles", async () => {
+test("provider edits and removal preserve selectors", async () => {
   const fixture = await catalogFixture();
   try {
     const added = await fixture.runtime.dispatch(
@@ -2681,19 +2709,27 @@ test("provider_set creates a provider from the endpoint and provider_remove rema
       ),
     ).rejects.toThrow("端点没有返回任何模型");
 
+    await expect(
+      fixture.runtime.dispatch(IpcMethod.PROVIDER_REMOVE, { provider: "local" }, () => {}),
+    ).rejects.toThrow("请先把默认角色切换到其他模型");
+
     const removed = await fixture.runtime.dispatch(
       IpcMethod.PROVIDER_REMOVE,
       { provider: "second" },
       () => {},
     );
     expect(removed.providers.map((provider) => provider.id)).toEqual(["local", "third"]);
-    expect(removed.selectors.note_writer).toBe("@default");
+    expect(removed.selectors.note_writer).toBe("second/plain:high");
+    expect(removed.role_errors.note_writer).toMatchObject({
+      selector: "second/plain:high",
+      error: "No configured model matches the selector.",
+    });
   } finally {
     await fixture.close();
   }
 });
 
-test("provider_set remaps roles left dangling by the last provider removal", async () => {
+test("adding a different provider does not rebind saved selectors", async () => {
   const fixture = await catalogFixture();
   try {
     await fixture.runtime.dispatch(IpcMethod.PROVIDER_REMOVE, { provider: "second" }, () => {});
@@ -2709,14 +2745,10 @@ test("provider_set remaps roles left dangling by the last provider removal", asy
       () => {},
     );
     expect(added.providers.map((provider) => provider.id)).toEqual(["third"]);
-    // proof satisfies the image-capable board_recognition role, so it wins.
-    expect(added.selectors.default).toBe("third/proof");
-    expect(added.roles.default).toMatchObject({ provider: "third", model: "proof" });
-    for (const [role, selector] of Object.entries(added.selectors)) {
-      if (role === AgentRole.DEFAULT) continue;
-      expect(selector).toBe("@default");
-      expect(added.roles[role as string]).toEqual(added.roles.default);
-    }
+    expect(added.selectors.default).toBe("local/proof:off");
+    expect(added.selectors.note_writer).toBe("second/plain:high");
+    expect(added.roles).toEqual({});
+    expect(added.role_errors.default).toMatchObject({ selector: "local/proof:off" });
     // An unresolvable selector passed explicitly still fails.
     await expect(
       fixture.runtime.dispatch(
@@ -2725,6 +2757,13 @@ test("provider_set remaps roles left dangling by the last provider removal", asy
         () => {},
       ),
     ).rejects.toThrow();
+    const assigned = await fixture.runtime.dispatch(
+      IpcMethod.ROLE_SET,
+      { role: AgentRole.DEFAULT, selector: "third/plain" },
+      () => {},
+    );
+    expect(assigned.roles.default).toMatchObject({ provider: "third", model: "plain" });
+    expect(assigned.role_errors.note_writer.selector).toBe("second/plain:high");
   } finally {
     await fixture.close();
   }
@@ -2750,6 +2789,157 @@ test("role_set rewrites one selector and keeps the rest", async () => {
     expect(
       (await fixture.runtime.dispatch(IpcMethod.CATALOG, {}, () => {})).selectors.note_writer,
     ).toBe("local/proof:high");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a text-only provider stays usable across role registration and restart", async () => {
+  const fixture = await persistenceFixture();
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname.endsWith("/models")) return Response.json({ data: [{ id: "proof" }] });
+      if (pathname.endsWith("/chat/completions")) return sse(modelText("Text works"));
+      return new Response("not found", { status: 404 });
+    },
+  });
+  const board = "board_recognition";
+  const generateParams = { messages: [{ role: "user", content: "Read" }] };
+  const extraRole: RoleDefinition = { id: "image_check", title: "Image check", input: ["image"] };
+  let restored: Runtime | undefined;
+  try {
+    await fixture.runtime.dispatch(IpcMethod.PROVIDER_REMOVE, { provider: "local" }, fixture.emit);
+    const staged = await fixture.runtime.dispatch(
+      IpcMethod.PROVIDER_SET,
+      {
+        id: "local",
+        base_url: `http://127.0.0.1:${server.port}/v1`,
+        api: "openai-completions",
+        auth: "none",
+      },
+      fixture.emit,
+    );
+    expect(staged.roles.default.model).toBe("proof");
+    expect(staged.roles[board]).toBeUndefined();
+    expect(staged.role_errors[board]).toEqual({
+      selector: "@default",
+      error: "Model local/proof does not support image input.",
+    });
+    await expect(
+      fixture.runtime.dispatch(IpcMethod.CONFIGURE, staged.definitions, fixture.emit),
+    ).rejects.toThrow(/board_recognition.*image input/);
+    const synced = await fixture.runtime.dispatch(
+      IpcMethod.ROLES_SYNC,
+      {
+        roles: [...registeredRoles, extraRole],
+        selectors: { ...staged.selectors, compaction: "local/retired" },
+      },
+      fixture.emit,
+    );
+    expect(synced.role_errors.image_check).toEqual(staged.role_errors[board]);
+    const edited = await fixture.runtime.dispatch(
+      IpcMethod.ROLE_SET,
+      { role: "note_writer", selector: "local/proof" },
+      fixture.emit,
+    );
+    expect(edited.roles.note_writer.model).toBe("proof");
+    const provider = {
+      id: "local",
+      definition: { ...edited.definitions.models.providers.local, headers: { "X-Test": "staged" } },
+    };
+    validate(
+      ipcRequestSchema,
+      { id: "provider", method: IpcMethod.PROVIDER_SET, params: provider },
+      "provider definition edit",
+    );
+    await fixture.runtime.dispatch(IpcMethod.PROVIDER_SET, provider, fixture.emit);
+    const settings = fixture.snapshots.at(-1)?.settings;
+    if (!settings) throw new Error("Missing staged settings");
+    await fixture.runtime.close();
+    restored = new Runtime(fixture.root, { ...settings, save: () => {} }, undefined, [
+      ...registeredRoles,
+      extraRole,
+    ]);
+    const info = await restored.dispatch(IpcMethod.INFO, {}, fixture.emit);
+    expect(info.roles).toEqual(edited.roles);
+    expect(info.role_errors).toEqual(edited.role_errors);
+    await expect(
+      restored.dispatch(IpcMethod.GENERATE, { ...generateParams, role: board }, fixture.emit),
+    ).rejects.toThrow(/board_recognition.*@default.*image input/);
+    const generated = await restored.dispatch(IpcMethod.GENERATE, generateParams, fixture.emit);
+    expect(generated).toHaveProperty("content", "Text works");
+    const opened = await restored.dispatch(IpcMethod.CREATE_SESSION, { id: "text" }, fixture.emit);
+    expect(opened).toMatchObject({ model: "proof" });
+    await expect(
+      restored.dispatch(IpcMethod.COMPACT, { session_id: "text" }, fixture.emit),
+    ).rejects.toThrow(/compaction.*local\/retired.*No configured model/);
+    const withVision = await restored.dispatch(
+      IpcMethod.MODELS_SET,
+      {
+        provider: "local",
+        models: [...staged.providers[0].models, { id: "vision", input: ["text", "image"] }],
+      },
+      fixture.emit,
+    );
+    expect(withVision.selectors[board]).toBe("@default");
+    expect(withVision.role_errors[board]).toEqual(staged.role_errors[board]);
+    const bound = await restored.dispatch(
+      IpcMethod.ROLE_SET,
+      { role: board, selector: "local/vision" },
+      fixture.emit,
+    );
+    expect(bound.roles[board]).toMatchObject({ provider: "local", model: "vision" });
+    expect(bound.role_errors[board]).toBeUndefined();
+    expect(bound.role_errors.image_check).toEqual(staged.role_errors[board]);
+  } finally {
+    await restored?.close();
+    await fixture.close();
+    server.stop(true);
+  }
+});
+
+test("role edits reject invalid branches and protect runnable alias dependents", async () => {
+  const fixture = await catalogFixture();
+  const emit = () => {};
+  const edit = (role: string, selector: string) =>
+    fixture.runtime.dispatch(IpcMethod.ROLE_SET, { role, selector }, emit);
+  try {
+    await fixture.runtime.dispatch(
+      IpcMethod.MODELS_SET,
+      { provider: "second", models: [{ id: "plain", input: ["text"] }] },
+      emit,
+    );
+    await edit("note_writer", "local/proof");
+    await edit("note_chunk", "@note_writer");
+    const before = await edit("board_recognition", "@note_chunk");
+    await expect(edit("note_writer", "second/plain")).rejects.toThrow(
+      /board_recognition.*@note_chunk.*image input/,
+    );
+    await expect(edit("note_writer", "local/proof, @note_chunk")).rejects.toThrow(
+      "Invalid role alias cycle",
+    );
+    await expect(edit("note_writer", "local/proof, pi/missing:high")).rejects.toThrow(
+      /Invalid role alias.*pi\/missing:high/,
+    );
+    await expect(edit("note_writer", "local/proof, ")).rejects.toThrow("Invalid selector");
+    await expect(edit("note_writer", "local/proof, local/proof:oops")).rejects.toThrow(
+      "Invalid thinking level",
+    );
+    await expect(
+      fixture.runtime.dispatch(
+        IpcMethod.ROLES_SYNC,
+        {
+          roles: registeredRoles,
+          selectors: { ...before.selectors, ask_instant: "local/proof, @missing" },
+        },
+        emit,
+      ),
+    ).rejects.toThrow(/Invalid role alias.*ask_instant.*@missing/);
+    const after = await fixture.runtime.dispatch(IpcMethod.CATALOG, {}, emit);
+    expect(after.selectors).toEqual(before.selectors);
+    expect(after.roles.board_recognition).toEqual(before.roles.board_recognition);
   } finally {
     await fixture.close();
   }
