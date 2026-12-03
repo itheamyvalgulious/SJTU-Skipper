@@ -149,6 +149,7 @@ class LLMPlugin(Plugin):
         ctx.ui.register_command(
             _USAGE_COMMAND,
             _USAGE_TITLE,
+            icon="graph-up",
             category="视图",
             page_id=_USAGE_PAGE,
             keywords="llm usage cost tokens",

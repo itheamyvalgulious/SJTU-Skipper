@@ -18,6 +18,7 @@
       "**/*.md",
       "**/*.yaml",
       "**/*.yml",
+      "!!.venv",
       "!!data",
       "!!node_modules",
       "!!src/ui/static/vendor",

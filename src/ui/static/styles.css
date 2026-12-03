@@ -739,19 +739,29 @@ body.resizing {
   color: var(--text-secondary);
   font-size: 13px;
 }
-.form-section {
+.form-section,
+.form-section-fields {
   display: flex;
   flex-direction: column;
   gap: 20px;
   min-width: 0;
   margin: 0;
+}
+.form-section {
   padding: 20px 22px;
   border: 1px solid var(--border-subtle);
   border-radius: 16px;
   background: var(--surface-elevated);
 }
-.form-section > legend {
-  padding-inline: 8px;
+.form-section-fields {
+  padding: 0;
+  border: 0;
+}
+.form-section-fields > legend {
+  float: none;
+  width: auto;
+  margin: 0 0 12px;
+  padding: 0;
   color: var(--text);
   font-size: 13px;
   font-weight: 600;
