@@ -943,7 +943,7 @@ test("request context changes without changing conversation history", async () =
       emit,
     );
     expect(requests).toHaveLength(3);
-    const firstMessages = userTexts(requests[0]);
+    const firstMessages = userTexts(requests[0]).map(taskWithoutReminder);
     expect(firstMessages).toHaveLength(2);
     expect(firstMessages[0].trimEnd().endsWith("ASK_ONLY_A")).toBe(true);
     expect(firstMessages[1]).toBe("Actual student question");

@@ -81,7 +81,7 @@
 | [![划词问答](docs/assets/screenshot-ask.jpg)](docs/assets/screenshot-ask.jpg) | [![Agent 日志](docs/assets/screenshot-agent.jpg)](docs/assets/screenshot-agent.jpg) |
 |                       选中文字即可提问，答案写回笔记．                        |                           写作、审阅与工具调用全程可见．                            |
 
-深色主题同样是完整的一套：
+本项目支持深色主题：
 
 [![深色主题](docs/assets/screenshot-dark.jpg)](docs/assets/screenshot-dark.jpg)
 
