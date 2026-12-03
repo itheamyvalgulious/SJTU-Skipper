@@ -245,16 +245,16 @@ def test_plan_logs_before_publication(tmp_path):
         conversation_id = "lecture"
         page = f"conversation:{conversation_id}"
 
+        with navigation_scope(Navigation(class_id=conversation_id)):
+            logs = runtime.ui.dispatch_action("teaching.logs")
+        assert logs.ok and logs.open_page != page
+
         def activity():
             with navigation_scope(
-                Navigation(page=page, class_id=conversation_id, pages=[page])
+                Navigation(page=logs.open_page, class_id=conversation_id)
             ):
-                blocks = runtime.ui.state()["page_content"][page]
-            assert [block["type"] for block in blocks] == [
-                BlockType.HTML,
-                BlockType.AGENT_ACTIVITY,
-            ]
-            return blocks[-1]
+                (log,) = runtime.ui.state()["page_content"][logs.open_page]
+            return log
 
         updates = queue.Queue()
         subscription = runtime.bus.on("ui.changed", updates.put)
@@ -265,6 +265,10 @@ def test_plan_logs_before_publication(tmp_path):
                 )
                 assert opened.ok and opened.open_page == page
             assert writer_ready.wait(5)
+            with navigation_scope(Navigation(page=page, class_id=conversation_id)):
+                _, composer = runtime.ui.state()["page_content"][page]
+            assert "agents" not in composer
+            assert "send_action" not in activity()
             (writer,) = activity()["agents"]
             assert writer["status"] == ExecutionStatus.RUNNING
             assert writer["blocks"][0]["arguments"]["path"] == "source.md"
@@ -575,6 +579,11 @@ def test_guided_practice_resumes_without_revealing_answers(tmp_path):
             runtime, conversation.id, lambda: send(runtime, conversation.id, text)
         )
 
+    def conversation_page(runtime, sid):
+        page = f"conversation:{sid}"
+        with navigation_scope(Navigation(class_id=sid, page=page)):
+            return runtime.ui.state()["page_content"][page]
+
     with teaching(tmp_path, TeachingRuntime(respond)) as runtime:
         conversation_id = start(runtime, "lecture")
         other_id = start(runtime, "other")
@@ -582,6 +591,10 @@ def test_guided_practice_resumes_without_revealing_answers(tmp_path):
         conversation = conversations.get(conversation_id)
         press(runtime, conversation, "practice")
         assert conversation.messages()[-1]["text"] == PRACTICE[0]["question"]
+        history, composer = conversation_page(runtime, conversation_id)
+        assert PRACTICE[0]["question"] in history["html"]
+        assert PRACTICE[0]["answer"] not in history["html"]
+        assert composer["send_label"] == "提交答案"
         press(runtime, conversation, "hint")
         assert conversation.messages()[-1]["text"] == PRACTICE[0]["hints"][0]
         press(runtime, conversation, "hint", turn=0)
@@ -615,6 +628,8 @@ def test_guided_practice_resumes_without_revealing_answers(tmp_path):
         )
         submit(runtime, conversation, "答对")
         assert "分步练习已完成" in conversation.messages()[-1]["text"]
+        _, composer = conversation_page(runtime, conversation_id)
+        assert composer["send_label"] == "发送"
         press(runtime, conversation, "practice")
         press(runtime, conversation, "skip")
         assert conversation.messages()[-1]["text"].endswith(PRACTICE[1]["question"])

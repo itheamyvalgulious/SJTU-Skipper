@@ -1243,7 +1243,7 @@ body.resizing {
   block-size: 100%;
   overflow: auto;
 }
-.conversation-page > .agent-workflow:has(> .execution-log[hidden]) {
+.conversation-page > .agent-workflow {
   flex: none !important;
   margin-block-start: auto;
 }

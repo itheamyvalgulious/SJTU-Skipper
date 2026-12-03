@@ -274,12 +274,12 @@ def create_app(runtime: Runtime) -> FastAPI:
                         if not active:
                             return None
                         raise KeyError(result["message"])
-        if page.startswith("teaching:plan:"):
-            sid = page.removeprefix("teaching:plan:")
+        if page.startswith(("teaching:plan:", "teaching:logs:")):
+            _, kind, sid = page.split(":", 2)
             if not sid or Path(sid).name != sid or sid in {".", "..", "boot"}:
                 raise ValueError("Invalid class ID")
             if not runtime.ui.has_page(page):
-                runtime.services.require("teaching.plan_page")(sid)
+                runtime.services.require("teaching.page")(sid, kind)
         if page.startswith("conversation:"):
             service = runtime.services.get("conversation")
             conversation = (

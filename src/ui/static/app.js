@@ -2336,7 +2336,7 @@
   function updateAgentSend(view) {
     const pending = agentDraft(view).pending;
     view.send.disabled = pending;
-    view.send.textContent = pending ? "发送中…" : "发送";
+    view.send.textContent = pending ? "发送中…" : view.sendLabel;
   }
 
   async function sendAgentMessage(view) {
@@ -2651,7 +2651,6 @@
         role: "listbox",
         "aria-label": "选择会话",
       });
-      document.body.appendChild(menu);
       const metrics = el("div", {
         class: "d-flex flex-wrap justify-content-end ms-auto gap-2 small fg-2",
         "aria-label": "Execution metrics",
@@ -2664,24 +2663,26 @@
       const input = el("textarea", {
         class: "form-control flex-grow-1 min-w-0",
         rows: "2",
-        "aria-label": "发送给 Agent",
-        placeholder: "输入消息给 Agent（Shift+Enter 发送）",
       });
       const send = el("button", {
         type: FIELD_INPUT.BUTTON,
         class: "btn-solid theme-primary flex-shrink-0 text-nowrap",
-        text: "发送",
       });
       const composer = el(
         "div",
         { class: "execution-composer align-items-end gap-2 flex-shrink-0" },
         [input, send],
       );
-      root.append(
-        el("div", { class: "agent-toolbar flex-wrap align-items-center gap-2" }, [select, metrics]),
-        log,
-        composer,
-      );
+      if (!block.composer_only) document.body.appendChild(menu);
+      if (!block.composer_only)
+        root.append(
+          el("div", { class: "agent-toolbar flex-wrap align-items-center gap-2" }, [
+            select,
+            metrics,
+          ]),
+          log,
+        );
+      root.append(composer);
       view = {
         key,
         page: state.ui.active_page,
@@ -2700,31 +2701,32 @@
         agents: [],
         composer,
       };
-      const menuController = bindMenu(select, menu);
-      const close = () => menuController.hide();
-      view.close = close;
-      menu.addEventListener("click", (event) => {
-        const option = event.target.closest("[data-target]");
-        if (!option) return;
-        if (agentDraft(view).composing) {
-          view.deferredTarget = option.dataset.target;
-          close();
-          return;
-        }
-        agentSelections.set(key, option.dataset.target);
-        close();
-        showAgentExecution(view, key);
-        select.focus();
-      });
+      const menuController = block.composer_only ? null : bindMenu(select, menu);
+      view.close = () => menuController?.hide();
+      if (menuController) {
+        menu.addEventListener("click", (event) => {
+          const option = event.target.closest("[data-target]");
+          if (!option) return;
+          if (agentDraft(view).composing) {
+            view.deferredTarget = option.dataset.target;
+            view.close();
+            return;
+          }
+          agentSelections.set(key, option.dataset.target);
+          view.close();
+          showAgentExecution(view, key);
+          select.focus();
+        });
+        log.addEventListener("scroll", () => {
+          if (!view.updating) view.positions.set(view.target, executionPosition(view));
+        });
+      }
       view.dispose = () => {
-        menuController.dispose();
+        menuController?.dispose();
         menu.remove();
         root.remove();
         view.revision = (view.revision || 0) + 1;
       };
-      log.addEventListener("scroll", () => {
-        if (!view.updating) view.positions.set(view.target, executionPosition(view));
-      });
       for (const type of ["input", "select", "keyup", "scroll"])
         input.addEventListener(type, () => {
           if (type !== "scroll" || !view.editorRestoring) saveAgentEditor(view);
@@ -2784,8 +2786,17 @@
     view.sendAction = block.send_action;
     view.sendValues = block.send_values || {};
     view.sendToAgent = block.send_to_agent !== false;
-    // No channel means the run is closed: keep the log, hide the composer.
     view.composer.hidden = !view.sendAction;
+    view.input.setAttribute("aria-label", block.input_label || "发送给 Agent");
+    view.input.placeholder = block.input_label
+      ? `输入${block.input_label}`
+      : "输入消息给 Agent（Shift+Enter 发送）";
+    view.sendLabel = block.send_label || "发送";
+    if (block.composer_only) {
+      view.target = null;
+      updateAgentSend(view);
+      return view.root;
+    }
     view.agents = Array.isArray(block.agents) ? block.agents : [];
     const targets = new Map();
     view.agents.forEach((agent, index) => {
@@ -4189,7 +4200,7 @@
       for (const view of agentViews.values()) {
         if (!container.contains(view.root)) continue;
         saveAgentEditor(view);
-        view.positions.set(view.target, executionPosition(view));
+        if (view.log.isConnected) view.positions.set(view.target, executionPosition(view));
         if (focused === view.input || view.wasFocused) view.restoreFocus = true;
         view.editorSuspended = true;
         view.close();
@@ -4210,6 +4221,10 @@
     } else complete = updateBlocks(container, blocks);
     state.pageKey = complete ? key : null;
     container.scrollTop = samePage ? scrollTop : pageSurfaces.get(active)?.scrollTop || 0;
+    if (!samePage && !pageSurfaces.has(active) && conversationPage) {
+      const history = $(".conv-messages", container);
+      if (history) history.scrollTop = history.scrollHeight;
+    }
     if (!samePage) {
       for (const view of agentViews.values()) {
         if (!container.contains(view.root)) continue;

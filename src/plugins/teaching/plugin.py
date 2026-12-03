@@ -110,7 +110,7 @@ def _recent_history(messages: list[dict[str, Any]]) -> str:
 class TeachingPlugin(Plugin):
     id = KIND
     requires = ("agent", "conversation")
-    provides = ("teaching.plan_page",)
+    provides = ("teaching.page",)
     action_namespace = KIND
 
     def setup(self, ctx: PluginContext) -> None:
@@ -130,13 +130,18 @@ class TeachingPlugin(Plugin):
             (ASSESS_ROLE, "练习评阅"),
         ):
             ctx.llm.register_role(self.id, role, title)
-        ctx.register_service("teaching.plan_page", self._plan_page)
+        ctx.register_service("teaching.page", self._page)
         self.conversations.register_provider(
             KIND, self._reply, render=self._render, interrupt=self._interrupt
         )
         ctx.ui.register_action("teaching.start", self._start, plugin_id=self.id)
         ctx.ui.register_action("teaching.plan", self._plan, plugin_id=self.id)
-        ctx.ui.register_action("teaching.read_plan", self._read_plan, plugin_id=self.id)
+        ctx.ui.register_action(
+            "teaching.read_plan", partial(self._open_page, "plan"), plugin_id=self.id
+        )
+        ctx.ui.register_action(
+            "teaching.logs", partial(self._open_page, "logs"), plugin_id=self.id
+        )
         for action in TeachingAction:
             ctx.ui.register_action(
                 action, partial(self._action, action), plugin_id=self.id
@@ -161,14 +166,19 @@ class TeachingPlugin(Plugin):
                 )
         self.conversations.unregister_provider(KIND)
 
-    def _read_plan(self, _payload: dict) -> dict:
+    def _open_page(self, kind: str, _payload: dict) -> dict:
         sid = current_navigation().class_id
         if not sid:
             return {"ok": False, "message": "请先选择课次．"}
-        return {"ok": True, "open_page": self._plan_page(sid)}
+        return {"ok": True, "open_page": self._page(sid, kind)}
 
-    def _plan_page(self, sid: str) -> str:
-        page = f"teaching:plan:{sid}"
+    def _page(self, sid: str, kind: str) -> str:
+        page = f"teaching:{kind}:{sid}"
+        title, render_page = (
+            ("Agent 日志", self._render_logs)
+            if kind == "logs"
+            else ("教案", self._render_plan)
+        )
         conversation = self.conversations.get(sid)
         navigation = current_navigation()
         label = (
@@ -182,8 +192,8 @@ class TeachingPlugin(Plugin):
             if not self.ctx.ui.has_page(page):
                 self.ctx.ui.add_page(
                     page,
-                    f"教案 · {label or sid}",
-                    render=partial(self._render_plan, sid),
+                    f"{title} · {label or sid}",
+                    render=partial(render_page, sid),
                     plugin_id=self.id,
                 )
         return page
@@ -241,26 +251,43 @@ class TeachingPlugin(Plugin):
             {"session_title": label, "course": meta.get("name")},
         )
 
-    def _render(self, conversation: Conversation, _messages: list[dict]) -> list[dict]:
+    def _render(self, conversation: Conversation, messages: list[dict]) -> list[dict]:
+        turn = TeachingTurn.from_messages(messages)
+        answering = (
+            turn.prerequisite
+            or self._current_step(conversation, turn.progress) is not None
+        )
+        return [
+            {
+                "type": BlockType.AGENT_ACTIVITY,
+                "id": "teaching.composer",
+                "composer_only": True,
+                "send_action": "conversation.send",
+                "send_values": {"conversation_id": conversation.id},
+                "send_to_agent": False,
+                "send_label": "提交答案" if answering else "发送",
+                "input_label": "答案" if answering else "消息",
+            },
+        ]
+
+    def _render_logs(self, sid: str) -> list[dict]:
+        conversation = self.conversations.get(sid)
         with self._lock:
-            run = self._activities.get(conversation)
-            agents = (
-                [
-                    {**agent, "blocks": list(agent["blocks"])}
-                    for agent in run.agents.values()
-                ]
-                if run
-                else [{"id": "main", "label": "交互式教学", "blocks": []}]
+            run = (
+                self._activities.get(conversation) if conversation is not None else None
             )
+            if run is None:
+                return [{"type": BlockType.TEXT, "text": "没有 Agent 日志．"}]
+            agents = [
+                {**agent, "blocks": list(agent["blocks"])}
+                for agent in run.agents.values()
+            ]
         return [
             {
                 "type": BlockType.AGENT_ACTIVITY,
                 "id": "teaching.activity",
                 "agents": agents,
-                "send_action": "conversation.send",
-                "send_values": {"conversation_id": conversation.id},
-                "send_to_agent": False,
-            },
+            }
         ]
 
     def _entry(self) -> list[dict]:
@@ -321,7 +348,13 @@ class TeachingPlugin(Plugin):
                 "teaching.start",
                 "btn-outline theme-primary",
                 write=False,
-            )
+            ),
+            button(
+                "查看 Agent 日志",
+                "teaching.logs",
+                "btn-outline theme-secondary",
+                write=False,
+            ),
         ]
         if active:
             dialogue.extend(
