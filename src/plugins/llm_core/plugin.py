@@ -13,9 +13,11 @@ import time
 import webbrowser
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import reduce
 from typing import Any, Mapping
 
 from agent_runtime.client import RuntimeClient
+from agent_runtime.usage import UsageTotal
 from core.agent_types import IpcMethod
 from core.plugin import Plugin, PluginContext
 from core.ui import BlockType
@@ -35,6 +37,21 @@ from .settings_view import (
 )
 
 logger = logging.getLogger("lecture_agent.plugin.llm")
+
+_USAGE_PAGE = "llm:usage"
+_USAGE_COMMAND = "llm.usage"
+_USAGE_TITLE = "模型用量与费用"
+_USAGE_COLUMNS = (
+    ("class_id", "课次"),
+    ("role", "角色"),
+    ("provider", "提供方"),
+    ("model", "模型"),
+    ("input_tokens", "输入词元"),
+    ("output_tokens", "输出词元"),
+    ("cache_read_tokens", "缓存读取词元"),
+    ("cache_write_tokens", "缓存写入词元"),
+    ("cost", "费用估算（美元）"),
+)
 
 _ACTIONS = (
     "llm.configure",
@@ -124,12 +141,25 @@ class LLMPlugin(Plugin):
         for action, handler in zip(_ACTIONS, handlers):
             ctx.ui.register_action(action, handler, plugin_id=self.id)
         self._settings.register_section("llm", "LLM", self._render_settings)
+        ctx.ui.add_page(
+            _USAGE_PAGE, _USAGE_TITLE, render=self._render_usage, plugin_id=self.id
+        )
+        ctx.ui.register_command(
+            _USAGE_COMMAND,
+            _USAGE_TITLE,
+            category="视图",
+            page_id=_USAGE_PAGE,
+            keywords="llm usage cost tokens",
+            plugin_id=self.id,
+        )
 
     def teardown(self) -> None:
         self._cancel_login()
         if self._settings is not None:
             self._settings.unregister_section("llm")
         if self._ctx is not None:
+            self._ctx.ui.unregister_command(_USAGE_COMMAND)
+            self._ctx.ui.remove_page(_USAGE_PAGE)
             for action in _ACTIONS:
                 self._ctx.ui.unregister_action(action)
         if self._runtime is not None:
@@ -158,6 +188,81 @@ class LLMPlugin(Plugin):
         return self._call(IpcMethod.CATALOG)
 
     # ------------------------------------------------------------------ view
+
+    def _render_usage(self) -> list[dict[str, Any]]:
+        assert self._runtime is not None
+        blocks: list[dict[str, Any]] = []
+        if self._runtime.usage_write_failed:
+            blocks.append(
+                {
+                    "type": BlockType.TEXT,
+                    "text": "模型用量保存失败，统计可能不完整．请查看服务日志．",
+                }
+            )
+        try:
+            groups = self._runtime.usage.totals()
+        except (OSError, ValueError, TypeError):
+            logger.exception("Failed to read model usage")
+            return [
+                *blocks,
+                {
+                    "type": BlockType.TEXT,
+                    "text": "无法读取模型用量．请查看服务日志后重新打开页面．",
+                },
+            ]
+        if not groups:
+            return [
+                *blocks,
+                {
+                    "type": BlockType.TEXT,
+                    "text": "还没有模型用量记录．处理课次或向模型提问后，报告会显示模型返回的用量．",
+                },
+            ]
+        titles = {role["id"]: role["title"] for role in self._runtime.list_roles()}
+        rows = []
+        for class_id, totals in groups:
+            subtotal = reduce(UsageTotal.add, totals, UsageTotal())
+            for total in (subtotal, *totals):
+                rows.append(
+                    {
+                        "class_id": class_id if class_id is not None else "未归属课次",
+                        "role": titles.get(total.role, total.role)
+                        if total.role
+                        else "合计",
+                        "provider": total.provider,
+                        "model": total.model,
+                        "input_tokens": total.input_tokens,
+                        "output_tokens": total.output_tokens,
+                        "cache_read_tokens": total.cache_read_tokens,
+                        "cache_write_tokens": total.cache_write_tokens,
+                        "cost": self._usage_cost(total),
+                    }
+                )
+        blocks.extend(
+            [
+                {
+                    "type": BlockType.TEXT,
+                    "text": "输入词元包含缓存读取与写入．费用为 OMP 估算．",
+                },
+                {
+                    "type": BlockType.TABLE,
+                    "id": _USAGE_PAGE,
+                    "columns": [
+                        {"key": key, "label": label} for key, label in _USAGE_COLUMNS
+                    ],
+                    "rows": rows,
+                },
+            ]
+        )
+        return blocks
+
+    @staticmethod
+    def _usage_cost(total: UsageTotal) -> str:
+        if total.cost_usd is None:
+            return "费用未知"
+        if total.has_unknown_price:
+            return f"{total.cost_usd:.6g}（部分费用未知）"
+        return f"{total.cost_usd:.6g}"
 
     def _render_settings(self) -> list[dict[str, Any]]:
         try:

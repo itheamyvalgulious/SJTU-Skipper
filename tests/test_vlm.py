@@ -630,6 +630,7 @@ class TestVlmPlugin:
         method, last_call = fake_llm.calls[-1]
         assert method == IpcMethod.GENERATE
         assert last_call["role"] == "board_recognition"
+        assert last_call["class_id"] == vlm_ctx.streams.current.session_id
         assert "model" not in last_call
         assert "extra" not in last_call
 

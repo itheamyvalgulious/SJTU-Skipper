@@ -159,10 +159,10 @@ class AskPlugin(Plugin):
             intensity=intensity,
         )
         qa_id = str(created.get("id", "") or "")
-        course_name = self._course_name(path)
+        class_id, course_name = self._note_class(path)
         threading.Thread(
             target=self._run,
-            args=(path, qa_id, selection, intensity, course_name),
+            args=(path, qa_id, selection, intensity, course_name, class_id),
             name=f"ask-{qa_id}",
             daemon=True,
         ).start()
@@ -184,6 +184,7 @@ class AskPlugin(Plugin):
         selection: str,
         intensity: AskIntensity,
         course_name: str,
+        class_id: str | None,
     ) -> None:
         live = _Live(self, path, qa_id)
         key = (str(Path(path).resolve()), qa_id)
@@ -193,7 +194,9 @@ class AskPlugin(Plugin):
         answer = ""
         started = time.time()
         try:
-            answer = self._answer(path, qa_id, selection, intensity, live, course_name)
+            answer = self._answer(
+                path, qa_id, selection, intensity, live, course_name, class_id
+            )
         except Exception as exc:  # noqa: BLE001 - the failure belongs in the note
             self.ctx.logger.exception("ask %s failed", qa_id)
             status = QaStatus.ERROR
@@ -220,6 +223,7 @@ class AskPlugin(Plugin):
         intensity: AskIntensity,
         live: "_Live",
         course_name: str,
+        class_id: str | None,
     ) -> str:
         context = self._reader.qa_context(
             path,
@@ -255,6 +259,7 @@ class AskPlugin(Plugin):
                     agent=profile,
                     workspace=FileWorkspace(frozen, readonly=frozen),
                     student_source=student_source,
+                    class_id=class_id,
                     meta={
                         "role": ExecutionRole.QUESTION_ANSWER,
                         "qa_id": qa_id,
@@ -372,9 +377,10 @@ class AskPlugin(Plugin):
                         return title
         return _DEFAULT_DOC_LABELS.get(name, Path(name).stem)
 
-    def _course_name(self, path: str) -> str:
+    def _note_class(self, path: str) -> tuple[str | None, str]:
         navigation = current_navigation()
         meta = navigation.class_meta
+        class_id = None
         try:
             relative = (
                 Path(path)
@@ -384,21 +390,21 @@ class AskPlugin(Plugin):
         except ValueError:
             pass
         else:
-            sid = relative.parts[0]
-            session = self.ctx.streams.get_session(sid)
+            class_id = relative.parts[0]
+            session = self.ctx.streams.get_session(class_id)
             if session is not None:
                 meta = session.meta
             else:
-                metadata_path = self.ctx.data_dir / "sessions" / sid / "meta.json"
+                metadata_path = self.ctx.data_dir / "sessions" / class_id / "meta.json"
                 if metadata_path.exists():
                     raw = json.loads(metadata_path.read_text(encoding="utf-8"))
                     meta = raw.get("meta", raw)
-                elif navigation.class_id != sid:
+                elif navigation.class_id != class_id:
                     meta = {}
         name: Any = meta.get("course_name") or meta.get("course")
         if isinstance(name, dict):
             name = name.get("course_name") or name.get("name") or ""
-        return str(name or "").strip() or "未知课程"
+        return class_id, str(name or "").strip() or "未知课程"
 
 
 class _Live:

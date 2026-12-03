@@ -1168,6 +1168,7 @@ def test_continuation_requires_approval_and_preserves_qa(
 
             def reopen(session_id, **params):
                 assert session_id == "writer"
+                assert params["class_id"] == "lecture"
                 assert "Latest body" in params["workspace"].text("note_knowledge.md")
                 assert "qa:begin" not in params["workspace"].text("note_knowledge.md")
                 if review_enabled:

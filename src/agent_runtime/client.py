@@ -13,12 +13,17 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from agent_runtime.usage import UsageStore
 from core.agent_types import IpcMethod, RuntimeFrameType
+
+logger = logging.getLogger(__name__)
 
 
 class RuntimeClient:
     def __init__(self, data_dir: Path, *, settings=None):
         self.data_dir = Path(data_dir).resolve()
+        self.usage = UsageStore(self.data_dir)
+        self.usage_write_failed = False
         self._settings = settings
         self._temporary: tempfile.TemporaryDirectory | None = None
         self._reader: threading.Thread | None = None
@@ -417,6 +422,15 @@ class RuntimeClient:
                 message = json.loads(line)
                 if message.get("type") == "persistence":
                     self._persist(message)
+                    continue
+                if message.get("type") == "usage":
+                    try:
+                        self.usage.record(message)
+                    except (OSError, ValueError, TypeError):
+                        self.usage_write_failed = True
+                        logger.exception(
+                            "Failed to save model usage to %s", self.usage.path
+                        )
                     continue
                 if message.get("type") == "callback":
                     threading.Thread(

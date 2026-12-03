@@ -76,6 +76,7 @@ const runtime = new Runtime(
   },
   callback,
   bootstrap.registered_roles,
+  (usage) => send({ type: IpcResponseType.USAGE, ...usage }),
 );
 const input = createInterface({ input: process.stdin });
 const requests = new Set<Promise<void>>();

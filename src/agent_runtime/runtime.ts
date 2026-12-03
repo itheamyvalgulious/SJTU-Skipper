@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
-import { AuthStorage } from "@oh-my-pi/pi-ai";
+import { AuthStorage, completeSimple, type AssistantMessage } from "@oh-my-pi/pi-ai";
 import { createAgentSession, Settings, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import {
@@ -39,6 +39,7 @@ import {
   WorkspaceTool,
   agentRoleSchema,
   type Emit,
+  type ModelUsage,
   type ModelsConfiguration,
   type RuntimePersistence,
   modelsConfigurationSchema,
@@ -101,6 +102,10 @@ interface RunControl {
   done: PromiseWithResolvers<void>;
 }
 
+function pricedUsage(total: number): number | null {
+  return Number.isFinite(total) && total > 0 ? total : null;
+}
+
 export class Runtime {
   private auth?: AuthStorage;
   private initialization?: Promise<void>;
@@ -110,15 +115,12 @@ export class Runtime {
   private generations = new Map<string, AbortController>();
   private opening = new Set<string>();
   private roleDefinitions = new Map<string, RoleDefinition>();
-  private usage: Record<
-    string,
-    { input: number; output: number; cacheRead: number; totalTokens: number }
-  > = {};
   constructor(
     private root: string,
     private persistence?: RuntimePersistence,
     private callback?: RuntimeCallback,
     registeredRoles: RoleDefinition[] = BUILTIN_ROLES,
+    private onUsage?: (usage: ModelUsage) => void,
   ) {
     this.setRoles(registeredRoles);
   }
@@ -302,18 +304,30 @@ export class Runtime {
     await this.initialization;
   }
 
-  private recordUsage(
-    provider: string,
-    model: string,
-    usage: { input: number; output: number; cacheRead: number; totalTokens: number },
-  ) {
-    const key = `${provider}/${model}`;
-    this.usage[key] ??= { input: 0, output: 0, cacheRead: 0, totalTokens: 0 };
-    const total = this.usage[key];
-    total.input += usage.input;
-    total.output += usage.output;
-    total.cacheRead += usage.cacheRead;
-    total.totalTokens += usage.totalTokens;
+  private reportUsage(usage: ModelUsage) {
+    if (
+      usage.input_tokens ||
+      usage.output_tokens ||
+      usage.cache_read_tokens ||
+      usage.cache_write_tokens ||
+      usage.cost_usd !== null
+    )
+      this.onUsage?.(usage);
+  }
+
+  private reportAssistantUsage(class_id: string | null, role: string, message: AssistantMessage) {
+    const { provider, model, usage } = message;
+    this.reportUsage({
+      class_id,
+      role,
+      provider,
+      model,
+      input_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
+      output_tokens: usage.output,
+      cache_read_tokens: usage.cacheRead,
+      cache_write_tokens: usage.cacheWrite,
+      cost_usd: pricedUsage(usage.cost.total),
+    });
   }
 
   private async requestModel(model: Model<Api>, sessionId: string): Promise<Model<Api>> {
@@ -547,7 +561,6 @@ export class Runtime {
             }),
           )
         : {},
-      usage: this.usage,
     };
   }
 
@@ -673,7 +686,6 @@ export class Runtime {
       providers,
       role_definitions: [...this.roleDefinitions.values()],
       roles,
-      usage: this.usage,
     };
   }
 
@@ -735,15 +747,15 @@ export class Runtime {
         controller.signal.throwIfAborted();
         const role = validate(agentRoleSchema, params.role ?? AgentRole.DEFAULT, "agent role");
         const resolved = this.resolve(config, role);
-        const response = await generate(
+        const classId = (params.class_id as string | undefined) ?? null;
+        return await generate(
           await this.requestModel(resolved.model, id),
           config.registry.resolver(resolved.model, id),
           { ...params, ...(resolved.thinkingLevel ? { reasoning: resolved.thinkingLevel } : {}) },
           emit,
           controller.signal,
+          this.onUsage ? (message) => this.reportAssistantUsage(classId, role, message) : undefined,
         );
-        this.recordUsage(response.provider, response.model, response.usage);
-        return response;
       } finally {
         this.generations.delete(id);
       }
@@ -861,6 +873,7 @@ export class Runtime {
         const saved =
           method === IpcMethod.REOPEN_SESSION ? await this.savedTranscriptPath(id) : undefined;
         const role = validate(agentRoleSchema, params.role ?? AgentRole.DEFAULT, "agent role");
+        const classId = params.class_id as string | undefined;
         const resolved = this.resolve(config, role);
         const extensions = extensionsSchema.assert(params.extensions ?? {});
         const taskPrompt = [String(params.prompt ?? ""), ...(extensions.prompts ?? [])]
@@ -937,6 +950,7 @@ export class Runtime {
                     {
                       id: child,
                       role,
+                      ...(classId !== undefined && { class_id: classId }),
                       prompt: reviewOptions.system,
                       files,
                       readonly: Object.keys(files),
@@ -974,6 +988,10 @@ export class Runtime {
             })
           : undefined;
         const events: Emit = (name, data) => this.sessions.get(id)?.emit(name, data);
+        const reportCompactionUsage = this.onUsage
+          ? (message: AssistantMessage) =>
+              this.reportAssistantUsage(classId ?? null, AgentRole.COMPACTION, message)
+          : undefined;
         const sessionHooks: ExtensionFactory = (api) => {
           if (extensions.context) {
             api.on("context", async ({ messages }) => {
@@ -1010,6 +1028,14 @@ export class Runtime {
               {
                 thinkingLevel: compact.thinkingLevel === "auto" ? undefined : compact.thinkingLevel,
                 sessionId: id,
+                ...(reportCompactionUsage && {
+                  completeImpl: (model, context, options) =>
+                    completeSimple(model, context, {
+                      ...options,
+                      onAttempt: reportCompactionUsage,
+                    }),
+                  onRemoteUsage: reportCompactionUsage,
+                }),
               },
             ),
           }));
@@ -1073,6 +1099,29 @@ export class Runtime {
           settings,
           authStorage: this.auth,
           modelRegistry: config.registry,
+          telemetry: this.onUsage
+            ? {
+                captureMessageContent: false,
+                normalizeProvider: (provider) => provider,
+                costEstimator: ({ usageCost }) => {
+                  const usd = pricedUsage(usageCost.total);
+                  return usd === null ? undefined : { usd };
+                },
+                onChatUsage: ({ provider, model, usage, cost }) => {
+                  this.reportUsage({
+                    class_id: classId ?? null,
+                    role,
+                    provider: provider ?? resolved.model.provider,
+                    model,
+                    input_tokens: usage.inputTokens,
+                    output_tokens: usage.outputTokens,
+                    cache_read_tokens: usage.cachedInputTokens ?? 0,
+                    cache_write_tokens: usage.cacheWriteTokens ?? 0,
+                    cost_usd: cost && "usd" in cost ? cost.usd : null,
+                  });
+                },
+              }
+            : undefined,
           model: {
             ...(await this.requestModel(resolved.model, id)),
             compactionModel: `${compact.model.provider}/${compact.model.id}`,
@@ -1222,9 +1271,6 @@ export class Runtime {
             emit(RuntimeEvent.DELTA, { ...base, text: change.delta, delta: change.delta });
           if (change.type === "thinking_delta")
             emit(RuntimeEvent.REASONING, { ...base, text: change.delta, delta: change.delta });
-        }
-        if (event.type === "message_end" && event.message.role === "assistant") {
-          this.recordUsage(event.message.provider, event.message.model, event.message.usage);
         }
         if (event.type === "tool_execution_start")
           pendingTools.set(event.toolCallId, { name: event.toolName, arguments: event.args });

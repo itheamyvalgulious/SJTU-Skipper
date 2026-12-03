@@ -1279,6 +1279,7 @@ class NotesPipeline:
     def _run_agent(self, sid, name, workspace, instruction):
         session = self.agent.create_session(
             name,
+            class_id=sid,
             workspace=workspace,
             system_prompt=self.setting("notes.chunk_system_prompt", "") or CHUNK_SYSTEM,
             role="note_chunk",
@@ -1516,6 +1517,7 @@ class NotesPipeline:
             }
         writer = self.agent.create_session(
             f"{sid} 笔记写作",
+            class_id=sid,
             workspace=workspace,
             system_prompt=writer_prompt,
             role="note_writer",
@@ -1585,6 +1587,7 @@ class NotesPipeline:
             )
             parameters = dict(
                 name=saved["name"],
+                class_id=sid,
                 workspace=workspace,
                 system_prompt=saved["system_prompt"],
                 role=saved["role"],

@@ -644,6 +644,7 @@ class VlmPlugin(Plugin):
                 temperature=0.1,
                 loop_max_attempts=max_attempts,
                 session_id=request_id,
+                class_id=sid,
                 on_sent=sent,
             )
         finally:

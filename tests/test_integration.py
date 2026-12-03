@@ -103,6 +103,12 @@ def test_chunk_notes_writes_three_files(tmp_path: Path) -> None:
         assert "AI" in (notes / "chunk_note_gossip.md").read_text(encoding="utf-8")
         assert "作业" in (notes / "chunk_note_notice.md").read_text(encoding="utf-8")
         assert llm.runs, "chunk notes never started an SDK run"
+        assert any(
+            method == IpcMethod.CREATE_SESSION
+            and params["id"] == llm.runs[0]["session_id"]
+            and params.get("class_id") == session.session_id
+            for method, params in llm.calls
+        )
     finally:
         runtime.stop()
 
@@ -172,6 +178,12 @@ def test_whole_lecture_notes_rewrites_outline(tmp_path: Path) -> None:
         assert "[00:" not in content, "notes must not be timestamped logs"
         assert "习题 3.1" in (notes / "note_notice.md").read_text(encoding="utf-8")
         assert llm.runs, "whole lecture never started an SDK run"
+        assert any(
+            method == IpcMethod.CREATE_SESSION
+            and params["id"] == llm.runs[0]["session_id"]
+            and params.get("class_id") == session.session_id
+            for method, params in llm.calls
+        )
     finally:
         runtime.stop()
 
@@ -251,6 +263,7 @@ def test_selection_question_runs_a_read_only_agent_and_inserts_the_answer(
         assert "第二段笔记内容。" in prompt
         assert "这一段的定义是什么？" in prompt
         assert declaration["role"] == "ask_instant"
+        assert declaration["class_id"] == sid
         assert declaration["tools"] == [], "instant asking must not expose tools"
     finally:
         runtime.stop()

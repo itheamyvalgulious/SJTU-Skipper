@@ -206,6 +206,7 @@ class TeachingPlugin(Plugin):
                 raise RuntimeError("交互式教学已停止．")
         session = self.agent.create_session(
             name=conversation.title,
+            class_id=conversation.context["session_id"],
             role=PLAN_ROLE if planning else KIND,
             system_prompt=None if planning else TUTOR_PROMPT,
             workspace=workspace,

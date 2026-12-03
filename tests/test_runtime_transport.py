@@ -7,9 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from agent_runtime.client import RuntimeClient
-from core.agent_types import IpcMethod
-from plugins.settings.store import SettingsStore
+from agent_runtime.usage import UsageStore
+from core.agent_types import IpcMethod, RuntimeFrameType
 from core.runtime import LLMProxy
+from plugins.settings.store import SettingsStore
 
 
 TRANSPORT_SCRIPT = """
@@ -29,6 +30,9 @@ for line in sys.stdin:
         selectors = request["params"]["selectors"]
         print(json.dumps({"type": "persistence", "settings": {"roles": selectors}}), flush=True)
         response = dict(id=request["id"], type="result", result=request["params"])
+    elif "usage" in request["params"]:
+        print(json.dumps(request["params"]["usage"]), flush=True)
+        response = dict(id=request["id"], type="result", result={"nested": True})
     elif request["params"].get("callback"):
         callback_id = request["id"] + "-callback"
         pending[callback_id] = request["id"]
@@ -64,6 +68,49 @@ def client(tmp_path, monkeypatch):
         runtime.close()
         process.stdout.close()
         process.stderr.close()
+
+
+@pytest.mark.parametrize("store_unavailable", [False, True])
+def test_usage_frame_does_not_enter_request_stream(client, caplog, store_unavailable):
+    if store_unavailable:
+        client.usage.path.write_text("Not a directory", encoding="utf-8")
+    usage = {
+        "type": "usage",
+        "class_id": "class-1",
+        "role": "ask",
+        "provider": "provider",
+        "model": "model",
+        "input_tokens": 50,
+        "output_tokens": 10,
+        "cache_read_tokens": 20,
+        "cache_write_tokens": 5,
+        "cost_usd": None,
+    }
+    frames = list(client.stream(IpcMethod.INFO, usage=usage))
+    assert [(frame["type"], frame["result"]) for frame in frames] == [
+        (RuntimeFrameType.RESULT, {"nested": True})
+    ]
+    if store_unavailable:
+        assert "Failed to save model usage" in caplog.text
+        assert client.usage_write_failed
+    else:
+        [(class_id, [total])] = UsageStore(client.data_dir).totals()
+        assert class_id == "class-1"
+        assert total.input_tokens == 50
+        assert total.cache_read_tokens == 20
+        assert total.cost_usd is None
+        client.call(IpcMethod.INFO, usage={**usage, "cost_usd": 0.03})
+        client.call(IpcMethod.INFO, usage={**usage, "class_id": None, "cost_usd": 0.01})
+        client.call(
+            IpcMethod.INFO, usage={**usage, "role": "note_review", "cost_usd": 0.04}
+        )
+        groups = dict(UsageStore(client.data_dir).totals())
+        ask, reviewer = groups["class-1"]
+        assert (ask.input_tokens, ask.output_tokens) == (100, 20)
+        assert (ask.cache_read_tokens, ask.cache_write_tokens) == (40, 10)
+        assert ask.cost_usd == 0.03 and ask.has_unknown_price
+        assert reviewer.cost_usd == 0.04 and not reviewer.has_unknown_price
+        assert groups[None][0].input_tokens == 50
 
 
 def call_callback(client):

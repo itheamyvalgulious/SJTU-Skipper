@@ -31,6 +31,7 @@ class AgentSession:
     meta: dict[str, Any] = field(default_factory=dict)
     compaction: dict[str, Any] = field(default_factory=dict)
     student_source: Callable[[], Sequence[str]] | None = None
+    class_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {

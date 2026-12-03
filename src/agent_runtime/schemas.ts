@@ -36,6 +36,7 @@ export enum IpcResponseType {
   EVENT = "event",
   RESULT = "result",
   PERSISTENCE = "persistence",
+  USAGE = "usage",
 }
 
 export enum RuntimeEvent {
@@ -79,6 +80,18 @@ export enum ProviderSource {
 }
 
 export type Emit = (name: RuntimeEvent, data: Record<string, unknown>) => void;
+
+export interface ModelUsage {
+  class_id: string | null;
+  role: string;
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number | null;
+}
 
 export const agentRoleSchema = type("string").atLeastLength(1);
 export const workspaceToolSchema = type.enumerated(...Object.values(WorkspaceTool));
@@ -129,6 +142,7 @@ export const generateInputSchema = type({
   "+": "reject",
   messages: systemMessageSchema.or(conversationMessageSchema).array().atLeastLength(1),
   "role?": agentRoleSchema,
+  "class_id?": nonemptyString,
   "session_id?": sessionId.or("null"),
   "system_prompt?": "string",
   "max_tokens?": type("number.integer > 0").or("null"),
@@ -286,6 +300,7 @@ export const createSessionInputSchema = type({
   "+": "reject",
   id: sessionId,
   "role?": agentRoleSchema,
+  "class_id?": nonemptyString,
   "extensions?": extensionsSchema,
   "prompt?": "string",
   "files?": stringMap,

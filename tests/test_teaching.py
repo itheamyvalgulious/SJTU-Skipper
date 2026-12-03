@@ -104,6 +104,7 @@ def test_plan_is_published_only_after_review(tmp_path):
 
     def plan(sdk, params):
         session = sdk.sessions[params["session_id"]]
+        assert session["class_id"] == "lecture"
         (target,) = session["meta"]["review"]["targets"]
         assert (
             "The independence criterion"

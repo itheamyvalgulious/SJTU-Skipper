@@ -28,6 +28,7 @@ export async function generate(
   params: unknown,
   emit: Emit,
   signal: AbortSignal,
+  onAttempt?: (message: AssistantMessage) => void,
 ) {
   const input = validate(generateInputSchema, params, "generation input");
   const systemPrompts = input.system_prompt ? [input.system_prompt] : [];
@@ -102,6 +103,7 @@ export async function generate(
       for await (const _event of events) {
       }
       result = await events.result();
+      onAttempt?.(result);
       ++attempts;
       const loop =
         result.stopReason === "error" && AIError.is(result.errorId, AIError.Flag.ThinkingLoop);
@@ -139,6 +141,7 @@ export async function generate(
       if (event.type === "thinking_delta") emit(RuntimeEvent.LLM_REASONING, { text: event.delta });
     }
     result = await events.result();
+    onAttempt?.(result);
   }
   if (result.stopReason === "error" || result.stopReason === "aborted")
     throw new Error(result.errorMessage ?? result.stopReason);

@@ -166,6 +166,7 @@ class AgentService:
         compaction: Mapping[str, Any] | None = None,
         meta: Mapping[str, Any] | None = None,
         student_source: Callable[[], Sequence[str]] | None = None,
+        class_id: str | None = None,
     ) -> AgentSessionInfo:
         if isinstance(agent, str):
             with self._lock:
@@ -208,6 +209,7 @@ class AgentService:
             compaction=dict(compaction or {}),
             meta=dict(meta or {}),
             student_source=student_source,
+            class_id=class_id,
         )
         self._prepare_extensions(session)
         with self._lock:
@@ -231,6 +233,7 @@ class AgentService:
         tools: list[str],
         compaction: Mapping[str, Any] | None = None,
         meta: Mapping[str, Any],
+        class_id: str | None = None,
     ) -> AgentSessionInfo:
         copied = workspace.copy()
         session = AgentSession(
@@ -242,6 +245,7 @@ class AgentService:
             tools=tuple(str(tool) for tool in tools),
             compaction=dict(compaction or {}),
             meta=dict(meta),
+            class_id=class_id,
         )
         self._prepare_extensions(session)
         with self._lock:
@@ -324,6 +328,7 @@ class AgentService:
             compaction=dict(session.compaction),
             extensions=self._extension_payload(session),
             meta=session.meta,
+            **({"class_id": session.class_id} if session.class_id is not None else {}),
         )
         session.model = str(result["model"])
         session.runtime_ready = True
