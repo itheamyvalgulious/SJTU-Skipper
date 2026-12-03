@@ -2,11 +2,13 @@ import json
 import threading
 from enum import StrEnum
 from html import escape
+from pathlib import Path
+from core.file_access import publication_lock
 from core.navigation import current_navigation
 from core.ui import BlockType, Side, StatusLabel
 from core.settings_spec import SettingsSpec, SettingType
 from .prompts import MODE_LABELS
-from .types import GenerationState, NoteKind, NoteMode, NotePublication
+from .types import GenerationState, NoteKind, NoteMode, NotePhase, NotePublication
 
 
 class OnStopAction(StrEnum):
@@ -53,19 +55,22 @@ class NotesView:
 
     ON_STOP_LABELS = (
         (OnStopAction.DIRECT, "直接生成笔记"),
-        (OnStopAction.FILL, "先补全再生成"),
+        (OnStopAction.FILL, "先补录再生成"),
         (OnStopAction.SKIP, "不自动生成笔记"),
     )
+
+    def __init__(self):
+        self.stop_event = threading.Event()
+        self.fill_lock = threading.Lock()
+        self.notices = {}
+        self.fill_threads = {}
+        self.gap_filler = None
+        self.log_pages = set()
 
     def setup(self, ctx, pipeline):
         self.ctx = ctx
         self.settings = ctx.require("settings")
         self.pipeline = pipeline
-        self.stop_event = threading.Event()
-        self.notices = {}
-        self.fill_threads = []
-        self.gap_filler = None
-        self.log_pages = set()
         for key, default, label, description, order in (
             (
                 "fill_wait_minutes",
@@ -104,7 +109,7 @@ class NotesView:
                 options=list(self.ON_STOP_LABELS),
                 group="笔记",
                 section="课次结束策略",
-                description="先补全再生成会等待可用录播．不自动生成时仍可手动生成笔记．",
+                description="选择先补录再生成时，应用等待可用录播．",
                 order=100,
             ),
             plugin_id=self.id,
@@ -146,31 +151,41 @@ class NotesView:
         sid = current_navigation().class_id
         if not sid or sid == "boot":
             return []
-        state = self.pipeline.status(sid)["generation_state"]
+        status = self.pipeline.status(sid)
+        state = status["generation_state"]
         state_label = {
             GenerationState.NOT_STARTED: StatusLabel.NOT_STARTED,
             GenerationState.GENERATING: StatusLabel.RUNNING,
             GenerationState.FINISHED: StatusLabel.FINISHED,
         }[state]
+        actions = {
+            GenerationState.NOT_STARTED: [("generate", "生成笔记", "primary")],
+            GenerationState.GENERATING: [("stop", "停止生成", "secondary")],
+            GenerationState.FINISHED: [("delete", "删除笔记", "danger")],
+        }[state]
+        if state == GenerationState.FINISHED:
+            phase = status["phase"]
+            if phase == NotePhase.CANCELLED:
+                state_label = StatusLabel.CANCELLED
+            elif phase == NotePhase.FAILED or (
+                phase != NotePhase.PUBLISHED and status["failed_chunks"]
+            ):
+                state_label = StatusLabel.FAILED
+            if state_label in (StatusLabel.CANCELLED, StatusLabel.FAILED):
+                actions.insert(0, ("generate", "补充笔记", "primary"))
+            elif phase != NotePhase.PUBLISHED:
+                actions.insert(0, ("generate", "生成笔记", "primary"))
         state_theme = {
-            GenerationState.NOT_STARTED: "secondary",
-            GenerationState.GENERATING: "primary",
-            GenerationState.FINISHED: "success",
-        }[state]
-        generation_action = {
-            GenerationState.NOT_STARTED: (
-                "generate",
-                "生成笔记",
-                "btn-solid theme-primary",
-            ),
-            GenerationState.GENERATING: (
-                "stop",
-                "停止生成",
-                "btn-solid theme-secondary",
-            ),
-            GenerationState.FINISHED: ("delete", "删除笔记", "btn-solid theme-danger"),
-        }[state]
-        action, label, style = generation_action
+            StatusLabel.NOT_STARTED: "secondary",
+            StatusLabel.RUNNING: "primary",
+            StatusLabel.FINISHED: "success",
+            StatusLabel.CANCELLED: "secondary",
+            StatusLabel.FAILED: "danger",
+        }[state_label]
+        generation_buttons = "".join(
+            f'<button type="button" class="btn-solid theme-{theme}" data-action="notes.{action}">{label}</button>'
+            for action, label, theme in actions
+        )
         mode = OnStopAction(self.settings.get("notes.on_stop", OnStopAction.DIRECT))
         options = "".join(
             f'<option value="{key}"{" selected" if key == mode else ""}>{text}</option>'
@@ -185,24 +200,25 @@ class NotesView:
             f'<option value="{key}"{" selected" if key == generation_mode else ""}>{text}</option>'
             for key, text in MODE_LABELS.items()
         )
-        notice = (
-            f'<p class="fg-2 mt-2 mb-0">{escape(self.notices[sid])}</p>'
-            if sid in self.notices
+        notice = self.notices.get(sid)
+        notice_html = (
+            f'<p class="fg-2 mt-2 mb-0" role="status">{escape(notice)}</p>'
+            if notice
             else ""
         )
         return [
             {
                 "type": BlockType.HTML,
-                "html": f'''<section class="sidebar-section" aria-label="完整笔记">
+                "html": f"""<section class="sidebar-section" aria-label="完整笔记">
               <div class="d-flex align-items-center justify-content-between gap-2 mb-3">
                 <h3 class="fs-md fw-semibold mb-0">完整笔记</h3>
                 <span class="badge theme-{state_theme}" role="status">{state_label}</span>
               </div>
-              {notice}
+              {notice_html}
               <div class="d-flex flex-wrap align-items-center gap-2{" mt-2" if notice else ""}">
                 <button type="button" class="btn-outline theme-primary" data-action="notes.read">打开完整笔记</button>
                 <button type="button" class="btn-outline theme-secondary" data-action="notes.logs">查看日志</button>
-                <button type="button" class="{style}" data-action="notes.{action}">{label}</button>
+                {generation_buttons}
               </div>
               <div class="mt-3 pt-3 border-top">
                 <label class="d-block fw-semibold mb-2" for="notes-generation-mode">笔记生成模式</label>
@@ -214,16 +230,15 @@ class NotesView:
                 <select id="notes-on-stop" name="mode" class="form-control min-w-0"
                   data-change-action="notes.set_mode">{options}</select>
               </div>
-            </section>''',
+            </section>""",
             }
         ]
-        if sid in self.notices:
-            blocks.insert(1, {"type": BlockType.TEXT, "text": self.notices[sid]})
-        return blocks
 
     def _action_sid(self, payload):
         sid = str(payload.get("session_id", current_navigation().class_id) or "")
-        return "" if sid == "boot" else sid
+        return (
+            sid if sid not in ("", ".", "..", "boot") and Path(sid).name == sid else ""
+        )
 
     def _delete(self, payload):
         sid = self._action_sid(payload)
@@ -257,26 +272,42 @@ class NotesView:
         return {"ok": True, "refresh": True, "message": "已停止生成笔记"}
 
     def _read(self, payload):
+        return self._open_document(payload, NotePublication.FINAL)
+
+    def _page_title(self, sid, prefix):
+        nav = current_navigation()
+        meta = (nav.class_meta if nav.class_id == sid else {}) or self._meta(sid)
+        course = str(
+            meta.get("course_name") or meta.get("name") or meta.get("title") or ""
+        ).strip()
+        label = str(meta.get("class_label") or meta.get("label") or "").strip()
+        suffix = " ".join(part for part in (course, label) if part)
+        return f"{prefix} · {suffix}" if suffix else prefix
+
+    def _open_document(self, payload, publication):
         sid = self._action_sid(payload)
         if not sid:
             return {"ok": False, "message": "请先选择课次"}
-        docs = [
-            {
-                "key": key,
-                "label": label,
-                "path": str(self.ctx.data_dir / "sessions" / sid / "notes" / name),
-            }
-            for key, (name, label) in self.pipeline.note_files(
-                NotePublication.FINAL
-            ).items()
-        ]
+        root = self.ctx.data_dir / "sessions" / sid / "notes"
+        docs = []
+        with publication_lock(root):
+            for key, (name, label) in self.pipeline.note_files(publication).items():
+                path = root / name
+                if path.is_file():
+                    docs.append({"key": key, "label": label, "path": str(path)})
+        if publication is NotePublication.FINAL:
+            title, page_kind = "完整笔记", "notes"
+        else:
+            title, page_kind = "分段笔记", "chunk-notes"
+        if not docs:
+            return {"ok": False, "message": f"还没有可读的{title}．生成后再打开．"}
         page = self.ctx.require("reader").show(
-            title="完整笔记",
+            title=self._page_title(sid, title),
             docs=docs,
             active=str(
                 payload.get("doc") or current_navigation().doc or NoteKind.KNOWLEDGE
             ),
-            page_key=f"{sid}:notes",
+            page_key=f"{sid}:{page_kind}",
             owner=self.id,
         )
         return {"ok": True, "open_page": page}
@@ -286,14 +317,17 @@ class NotesView:
         if not sid:
             return {"ok": False, "message": "请先选择课次"}
         page = f"notes:logs:{sid}"
+        title = self._page_title(sid, "Agent 日志")
         if not self.ctx.ui.has_page(page):
             self.ctx.ui.add_page(
                 page,
-                "Agent 日志",
+                title,
                 render=lambda sid=sid: self._render_logs(sid),
                 order=6,
                 plugin_id=self.id,
             )
+        else:
+            self.ctx.ui.set_page_title(page, title)
         self.log_pages.add(page)
         self.ctx.ui.open_page(page)
         return {"ok": True, "open_page": page}
@@ -331,10 +365,14 @@ class NotesView:
         if session is not None:
             return session.meta
         path = self.ctx.data_dir / "sessions" / sid / "meta.json"
-        if path.exists():
+        try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            return raw.get("meta", raw)
-        return {}
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        meta = raw.get("meta", raw)
+        return meta if isinstance(meta, dict) else {}
 
     def _stopped(self, event):
         sid = str(event.get("session_id", ""))
@@ -365,45 +403,73 @@ class NotesView:
         sid = self._action_sid(payload)
         if not sid:
             return {"ok": False, "message": "请先选择课次"}
-        self._request_fill(sid)
-        return {"ok": True, "message": "正在查找可补录的内容", "refresh": True}
+        if not self._request_fill(sid):
+            return {"ok": False, "message": "该课次已在查询录播．"}
+        return {"ok": True, "message": "正在查询录播．", "refresh": True}
 
     def _request_fill(self, sid):
-        if not sid or sid == "boot":
-            return
-        thread = threading.Thread(
-            target=self._fill, args=(sid,), name=f"notes-fill-{sid}", daemon=True
-        )
-        self.fill_threads.append(thread)
-        thread.start()
+        with self.fill_lock:
+            if self.stop_event.is_set() or sid in self.fill_threads:
+                return False
+            self.notices[sid] = "正在查询录播．"
+            thread = threading.Thread(
+                target=self._fill, args=(sid,), name=f"notes-fill-{sid}", daemon=True
+            )
+            self.fill_threads[sid] = thread
+            thread.start()
+        self.ctx.ui.refresh("notes.fill")
+        return True
 
     def _fill(self, sid):
+        try:
+            self._query_recording(sid)
+        finally:
+            with self.fill_lock:
+                del self.fill_threads[sid]
+            self.ctx.ui.refresh("notes.fill")
+
+    def _query_recording(self, sid):
         gap_filler = self.gap_filler
         attempts = max(1, int(self.settings.get("notes.fill_max_attempts", 6)))
-        for attempt in range(attempts):
+        minutes = max(1, int(self.settings.get("notes.fill_wait_minutes", 20)))
+        reason = "未取得录播"
+        for attempt in range(1, attempts + 1) if gap_filler else ():
             if self.stop_event.is_set():
                 return
             try:
-                if gap_filler is not None and gap_filler(sid):
+                if gap_filler(sid):
+                    self.notices.pop(sid, None)
                     return
-            except Exception as exc:
-                self.notices[sid] = f"补录查询失败：{exc}"
-            if attempt + 1 < attempts and self.stop_event.wait(
-                max(1, int(self.settings.get("notes.fill_wait_minutes", 20))) * 60
-            ):
-                return
-        self.notices[sid] = "未取得录播，笔记使用已有来源，并保留来源缺口标记"
-        self.pipeline.finalize(sid)
-        self.ctx.ui.refresh("notes.fill")
+            except Exception:
+                self.ctx.logger.exception("Recording query failed for %s", sid)
+                reason = "录播查询失败"
+            else:
+                reason = "未取得录播"
+            if attempt < attempts:
+                self.notices[sid] = (
+                    f"{reason}（第 {attempt}/{attempts} 次），{minutes} 分钟后重试．"
+                )
+                self.ctx.ui.refresh("notes.fill")
+                if self.stop_event.wait(minutes * 60):
+                    return
+        if not self.stop_event.is_set():
+            self.notices[sid] = (
+                f"{reason}．笔记将使用已有来源．"
+                if self.pipeline.finalize(sid)
+                else f"{reason}．"
+            )
 
     def teardown(self):
-        self.stop_event.set()
-        for thread in self.fill_threads:
+        with self.fill_lock:
+            self.stop_event.set()
+            threads = tuple(self.fill_threads.values())
+        for thread in threads:
             thread.join()
         for action in (
             "read",
             "logs",
             "set_mode",
+            "set_generation_mode",
             "fill_again",
             "delete",
             "generate",
@@ -453,26 +519,4 @@ class NotesView:
         return {"ok": True, "refresh": True}
 
     def _chunk_read(self, payload):
-        sid = self._action_sid(payload)
-        if not sid:
-            return {"ok": False, "message": "请先选择课次"}
-        docs = [
-            {
-                "key": key,
-                "label": label,
-                "path": str(self.ctx.data_dir / "sessions" / sid / "notes" / name),
-            }
-            for key, (name, label) in self.pipeline.note_files(
-                NotePublication.CHUNK
-            ).items()
-        ]
-        page = self.ctx.require("reader").show(
-            title="分段笔记",
-            docs=docs,
-            active=str(
-                payload.get("doc") or current_navigation().doc or NoteKind.KNOWLEDGE
-            ),
-            page_key=f"{sid}:chunk-notes",
-            owner=self.id,
-        )
-        return {"ok": True, "open_page": page}
+        return self._open_document(payload, NotePublication.CHUNK)

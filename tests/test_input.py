@@ -2392,10 +2392,6 @@ def test_fill_reuses_class_timeline(tmp_path, monkeypatch):
     )
     view.settings = FakeSettings({"notes.fill_max_attempts": 1})
     view.pipeline = SimpleNamespace(finalize=mock.Mock())
-    view.stop_event = threading.Event()
-    view.fill_threads = []
-    view.notices = {}
-    view.gap_filler = None
     ctx.services.register("notes", NotesService(view.pipeline, view), plugin_id="notes")
     plugin = InputPlugin()
     plugin.setup(ctx)
@@ -2427,9 +2423,12 @@ def test_fill_reuses_class_timeline(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin, "_start_fill_part", lambda *args, **kwargs: True)
     try:
         assert view._fill_again({"session_id": sid})["ok"]
-        for thread in view.fill_threads:
+        with view.fill_lock:
+            threads = tuple(view.fill_threads.values())
+        for thread in threads:
             thread.join(timeout=5)
             assert not thread.is_alive()
+        assert sid not in view.notices
         view.pipeline.finalize.assert_not_called()
         record = json.loads((directory / "transcript.jsonl").read_text())
         assert (record["start"], record["end"]) == (60, 80)

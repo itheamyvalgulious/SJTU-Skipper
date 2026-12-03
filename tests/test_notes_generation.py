@@ -889,6 +889,7 @@ def test_writer_and_reviewer_share_scope(tmp_path, mode, requirement, keeps_deta
         _, heading, scope = session.system_prompt.partition("## 内容范围：")
         assert requirement in scope
         assert reviewer_prompt.endswith(heading + scope)
+        assert "## 课外补充范围：适度延伸" in scope
         for prompt in (session.system_prompt, reviewer_prompt):
             assert ("不得压缩或省略知识信息" in prompt) is keeps_details
         write_notes(session, "Reviewed notes")
@@ -896,6 +897,7 @@ def test_writer_and_reviewer_share_scope(tmp_path, mode, requirement, keeps_deta
 
     settings = {
         "notes.generation_mode": mode,
+        "notes.supplement_level": "extend",
         "notes.chunks_enabled": False,
         "notes.review_enabled": True,
     }
@@ -1516,7 +1518,8 @@ def test_stale_review_does_not_show_passed(tmp_path):
             env.pipeline.agent_tasks.clear()
 
 
-def test_cancelled_notes_restart_on_explicit_start(tmp_path):
+@pytest.mark.parametrize("phase", [NotePhase.CANCELLED, NotePhase.FAILED])
+def test_incomplete_notes_restart_on_explicit_start(tmp_path, phase):
     def run(session, instruction):
         return write_notes(session, "Resumed note")
 
@@ -1527,8 +1530,8 @@ def test_cancelled_notes_restart_on_explicit_start(tmp_path):
         env.hub.seal_text(session.session_id, StreamKind.TRANSCRIPT, 2, final=True)
 
         state = env.pipeline._state(session.session_id)
-        state["phase"] = NotePhase.CANCELLED
-        state["restart_cancelled"] = True
+        state["phase"] = phase
+        state["restart_cancelled"] = phase == NotePhase.CANCELLED
 
         assert env.pipeline.start(session.session_id)
         env.wait_until(
@@ -1538,6 +1541,44 @@ def test_cancelled_notes_restart_on_explicit_start(tmp_path):
         )
         source = env.pipeline.source_path(session.session_id).read_text()
         assert "Resumed theorem" in source
+        assert not env.pipeline.start(session.session_id)
+
+
+def test_supplement_preserves_successful_chunks(tmp_path):
+    counts = {"First step": 0, "Second step": 0}
+
+    def run(session, _instruction):
+        if "source.md" not in session.workspace:
+            return write_notes(session, "Complete notes")
+        source = session.workspace.text("source.md")
+        step = "First step" if "First step" in source else "Second step"
+        counts[step] += 1
+        if step == "Second step" and counts[step] == 1:
+            return note_result(error="Interrupted")
+        assert "课外补充范围：仅课堂内容" in session.system_prompt
+        return write_notes(session, step)
+
+    with note_pipeline(
+        tmp_path,
+        run,
+        settings={"notes.supplement_level": "full", "notes.overlap_seconds": 0},
+    ) as env:
+        session = env.hub.start_session("retry-chunks")
+        session.transcript.append("First step", start=0, end=10)
+        session.transcript.append("Second step", start=10, end=20)
+        env.hub.end_session()
+        sid = session.session_id
+        env.hub.seal_text(sid, StreamKind.TRANSCRIPT, 20, final=True)
+        env.wait_until(
+            lambda: (
+                env.pipeline.status(sid)["generation_state"] == GenerationState.FINISHED
+            )
+        )
+        assert env.pipeline.status(sid)["failed_chunks"] == 1
+        assert env.pipeline.start(sid)
+        env.wait_until(lambda: env.pipeline.status(sid)["phase"] == NotePhase.PUBLISHED)
+        assert counts == {"First step": 1, "Second step": 2}
+        assert not env.pipeline.status(sid)["errors"]
 
 
 def test_same_id_reprocess_replaces_notes(tmp_path):

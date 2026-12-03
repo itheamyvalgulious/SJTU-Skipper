@@ -2963,39 +2963,58 @@
       const signature = JSON.stringify(item);
       if (row.dataset.signature !== signature) {
         row.dataset.signature = signature;
-        row.title = item.subtitle || "";
         const content = el("div", { class: "flex-grow-1 min-w-0" }, [
-          el("div", { class: "text-break", text: item.title }),
+          el("div", { class: "d-flex align-items-center gap-2 flex-wrap" }, [
+            el("span", { class: "text-break", text: item.title }),
+            item.subtitle
+              ? el("span", {
+                  class: `badge theme-${item.theme || "secondary"}`,
+                  role: "status",
+                  text: item.subtitle,
+                })
+              : null,
+          ]),
           item.detail ? el("div", { class: "fg-2 text-break", text: item.detail }) : null,
-          item.progress ? el("div", { class: "fg-2 mt-1", text: item.progress }) : null,
-          item.subtitle
-            ? el("span", { class: "visually-hidden", role: "status", text: item.subtitle })
-            : null,
+          item.progress ? el("div", { class: "fg-2 mt-1 text-break", text: item.progress }) : null,
         ]);
-        row.replaceChildren(
-          el("span", {
-            class: `position-absolute start-0 top-0 bottom-0 my-4 border-start border-3 border-${item.theme || "secondary"}`,
-            "aria-hidden": "true",
-          }),
-          content,
-        );
-        if (item.actions?.length) {
-          const actions = el("div", {
-            class: "queue-actions d-flex flex-row flex-shrink-0 ms-auto",
-          });
-          for (const action of item.actions) {
-            const button = actionButton(
-              action.label,
-              action.action,
-              action.value,
-              `btn-text theme-${action.theme || "secondary"} btn-sm p-2 border-0`,
-            );
-            button.title = action.label;
-            button.setAttribute("aria-label", action.label);
-            button.innerHTML = `<svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="${icons[action.icon]}"/></svg>`;
-            actions.appendChild(button);
+        const stripe = el("span", {
+          class: `position-absolute start-0 top-0 bottom-0 my-4 border-start border-3 border-${item.theme || "secondary"}`,
+          "aria-hidden": "true",
+        });
+        if (row.firstChild) {
+          row.firstChild.replaceWith(stripe);
+          stripe.nextSibling.replaceWith(content);
+        } else {
+          row.append(stripe, content);
+        }
+        const currentActions = row.children[2];
+        if (!item.actions?.length) {
+          currentActions?.remove();
+        } else {
+          const actionSignature = JSON.stringify(item.actions);
+          if (currentActions?.dataset.signature !== actionSignature) {
+            const actions = el("div", {
+              class: "queue-actions d-flex flex-row flex-shrink-0 ms-auto",
+              dataset: { signature: actionSignature },
+            });
+            for (const action of item.actions) {
+              const button = actionButton(
+                action.label,
+                action.action,
+                action.value,
+                `btn-text theme-${action.theme || "secondary"} btn-sm p-2 border-0`,
+              );
+              const icon = icons[action.icon];
+              if (typeof icon === "string") {
+                button.title = action.label;
+                button.setAttribute("aria-label", action.label);
+                button.innerHTML = `<svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path d="${icon}"/></svg>`;
+              }
+              actions.appendChild(button);
+            }
+            if (currentActions) currentActions.replaceWith(actions);
+            else row.appendChild(actions);
           }
-          row.appendChild(actions);
         }
       }
       if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
@@ -3006,7 +3025,6 @@
 
   function renderTaskQueue(existing = null) {
     const tasks = state.ui.tasks || [];
-    const pending = tasks.filter((task) => task.state === TASK_STATE.PENDING).length;
     const root =
       existing ||
       el("section", { class: "block card task-queue", "aria-label": "任务队列" }, [
@@ -3020,19 +3038,41 @@
         ),
         el("div", { class: "card-body p-2" }, [renderQueue([])]),
       ]);
-    $(".queue-summary", root).textContent =
-      `${STATUS_LABEL.RUNNING} ${tasks.length - pending} 个，${STATUS_LABEL.QUEUED} ${pending} 个`;
-    renderQueue(
-      tasks.map((task, index) => ({
+    let running = 0;
+    let pending = 0;
+    const items = tasks.map((task, index) => {
+      const isPending = task.state === TASK_STATE.PENDING;
+      const isRunning = task.state === TASK_STATE.RUNNING;
+      if (isPending) pending++;
+      if (isRunning) running++;
+      const actions = task.actions?.length
+        ? task.actions
+        : task.cancel?.action
+          ? [
+              {
+                action: task.cancel.action,
+                label: task.cancel.label || "取消",
+                icon: "x",
+                theme: "danger",
+                value: task.cancel.payload,
+              },
+            ]
+          : [];
+      return {
         id: task.id ?? index,
-        title: task.label || "任务",
+        title: task.title || task.label || "任务",
         detail: task.detail,
-        progress: task.session_id ? `会话：${task.session_id}` : "",
-        subtitle: task.state === TASK_STATE.PENDING ? STATUS_LABEL.QUEUED : STATUS_LABEL.RUNNING,
-        theme: task.state === TASK_STATE.PENDING ? "secondary" : "primary",
-      })),
-      $(".queue-list", root),
-    );
+        progress: task.progress ?? (task.session_id ? `处理会话：${task.session_id}` : ""),
+        subtitle:
+          task.subtitle ||
+          (isPending ? STATUS_LABEL.QUEUED : isRunning ? STATUS_LABEL.RUNNING : ""),
+        theme: task.theme || (isRunning ? "primary" : "secondary"),
+        actions,
+      };
+    });
+    $(".queue-summary", root).textContent =
+      `${STATUS_LABEL.RUNNING} ${running} 个，${STATUS_LABEL.QUEUED} ${pending} 个`;
+    renderQueue(items, $(".queue-list", root));
     return root;
   }
 

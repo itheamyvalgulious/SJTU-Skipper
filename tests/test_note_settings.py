@@ -37,12 +37,15 @@ def test_notes_settings_form_saves_changes(tmp_path):
         assert fields["notes.chunks_enabled"]["value"] is False
         assert fields["notes.on_stop"]["value"] == "skip"
         assert fields["notes.generation_mode"]["options"] == ["default", "abstract"]
+        assert fields["notes.supplement_level"]["value"] == "none"
+        assert fields["notes.supplement_level"]["options"] == ["none", "extend", "full"]
 
         values = {
             "notes.chunks_enabled": True,
             "notes.on_stop": "direct",
             "notes.review_max_rounds": 3,
             "notes.generation_mode": "abstract",
+            "notes.supplement_level": "extend",
             "notes.chunk_system_prompt": "Chunk instructions",
             "notes.system_prompt": "Writer instructions",
             "notes.reviewer_prompt": "Review instructions",
@@ -66,6 +69,15 @@ def test_notes_settings_form_saves_changes(tmp_path):
         assert (
             SettingsStore(tmp_path / "settings.json").get("notes.generation_mode")
             == "abstract"
+        )
+        result = runtime.ui.dispatch_action(
+            form["submit"]["action"],
+            {"values": {"notes.supplement_level": "mentioned"}},
+        )
+        assert not result.ok
+        assert (
+            SettingsStore(tmp_path / "settings.json").get("notes.supplement_level")
+            == "extend"
         )
     finally:
         runtime.stop()

@@ -97,7 +97,10 @@ def navigation_client(client):
     def notes(session_id, doc):
         page = f"reader:notes:{session_id}:notes"
         opened.append((page, doc))
+        if session_id == "empty-notes":
+            return {"ok": False, "message": "No published notes"}
         runtime.ui.add_page(page, "Notes")
+        return {"ok": True}
 
     def logs(session_id):
         runtime.ui.add_page(f"notes:logs:{session_id}", "Logs")
@@ -240,6 +243,24 @@ def test_navigation_registers_notes_only_once(navigation_client):
         )
         assert state_for(test_client, route).json()["active_page"] == page
     assert opened == [(page, "notice")]
+
+
+def test_unpublished_note_tab_does_not_block_class(navigation_client):
+    test_client, _, _opened = navigation_client
+    sid = "empty-notes"
+    (test_client.app.state.runtime.data_dir / "sessions" / sid).mkdir()
+    notes = f"reader:notes:{sid}:notes"
+    route = {
+        "page": "input:session",
+        "class": sid,
+        "doc": "",
+        "pages": ["input:session", notes],
+    }
+    response = state_for(test_client, route)
+    assert response.status_code == 200
+    assert response.json()["open_pages"] == ["input:session"]
+    route["page"] = notes
+    assert state_for(test_client, route).status_code == 404
 
 
 def test_open_close_page(client) -> None:

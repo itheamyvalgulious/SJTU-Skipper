@@ -1,5 +1,9 @@
 from types import SimpleNamespace
+import logging
+import threading
 import pytest
+from core.ui import UIManager
+from plugins.notes.types import NotePhase
 from plugins.notes.view import NotesView
 
 
@@ -50,11 +54,14 @@ def test_skip_preserves_preview():
 
 
 def test_log_pages_keep_their_session(navigation):
-    from core.ui import UIManager
     from tests.support import FakeSettings
 
     ui = UIManager()
-    streams = SimpleNamespace()
+    streams = SimpleNamespace(
+        get_session=lambda sid: SimpleNamespace(
+            meta={"course_name": "概率论", "class_label": sid}
+        )
+    )
     navigation.class_id = "first"
     states = {
         sid: {
@@ -100,6 +107,9 @@ def test_log_pages_keep_their_session(navigation):
         assert (
             ui.state()["page_content"][second_page][0]["agents"][0]["label"] == "second"
         )
+        titles = {page["id"]: page["title"] for page in ui.state()["pages"]}
+        assert titles[first_page] == "Agent 日志 · 概率论 first"
+        assert titles[second_page] == "Agent 日志 · 概率论 second"
         assert ui.dispatch_action("notes.logs", {}).open_page == second_page
     finally:
         plugin.teardown()
@@ -120,7 +130,7 @@ def test_empty_selection_hides_notes(selected, navigation):
         assert not getattr(plugin, action)({})["ok"]
 
 
-@pytest.mark.parametrize("target", ["", "boot"])
+@pytest.mark.parametrize("target", ["", "boot", "../unknown"])
 def test_invalid_action_target_does_not_use_selection(target, navigation):
     plugin = NotesView()
     navigation.class_id = "selected"
@@ -163,3 +173,83 @@ def test_sidebar_status_uses_selected_class(navigation):
     )
     assert plugin._render()
     assert calls == ["selected"]
+
+
+@pytest.mark.parametrize(
+    "phase, label", [(NotePhase.FAILED, "失败"), (NotePhase.CANCELLED, "已取消")]
+)
+def test_sidebar_offers_supplement_after_failure(phase, label, navigation):
+    plugin = NotesView()
+    navigation.class_id = "lecture"
+    plugin.settings = SimpleNamespace(get=lambda _key, default: default)
+    plugin.pipeline = SimpleNamespace(
+        status=lambda _sid: {
+            "generation_state": "finished",
+            "phase": phase,
+            "failed_chunks": 0,
+        }
+    )
+    html = plugin._render()[0]["html"]
+    assert f'role="status">{label}<' in html
+    assert 'data-action="notes.generate">补充笔记</button>' in html
+    assert "input.complete" not in html
+
+
+def test_fill_distinguishes_outcomes_and_clears_message(navigation):
+    plugin = NotesView()
+    navigation.class_id = "lecture"
+    plugin.settings = SimpleNamespace(
+        get=lambda key, default: 3 if key == "notes.fill_max_attempts" else default
+    )
+    plugin.pipeline = SimpleNamespace(
+        status=lambda _sid: {"generation_state": "not_started"},
+        finalize=lambda _sid: pytest.fail("A recording was found"),
+    )
+    refreshes = []
+    outcomes = iter((OSError("Unavailable"), False, True))
+
+    def look_up(_sid):
+        outcome = next(outcomes)
+        if isinstance(outcome, OSError):
+            raise outcome
+        return outcome
+
+    plugin.gap_filler = look_up
+    plugin.ctx = SimpleNamespace(
+        ui=SimpleNamespace(
+            refresh=lambda _event: refreshes.append(plugin._render()[0]["html"])
+        ),
+        logger=logging.getLogger(__name__),
+    )
+    plugin.stop_event = SimpleNamespace(
+        is_set=lambda: False, wait=lambda _seconds: False
+    )
+    plugin._query_recording(navigation.class_id)
+    assert refreshes[0].count("录播查询失败（第 1/3 次）") == 1
+    assert refreshes[1].count("未取得录播（第 2/3 次）") == 1
+    assert "重试" not in plugin._render()[0]["html"]
+
+
+def test_fill_does_not_start_twice(navigation):
+    plugin = NotesView()
+    navigation.class_id = "lecture"
+    arrived, release = threading.Event(), threading.Event()
+    plugin.ctx = SimpleNamespace(ui=UIManager())
+    plugin.settings = SimpleNamespace(get=lambda _key, default: default)
+
+    def look_up(sid):
+        assert sid == "lecture"
+        arrived.set()
+        return release.wait(3)
+
+    plugin.gap_filler = look_up
+    assert plugin._fill_again({})["ok"]
+    with plugin.fill_lock:
+        thread = plugin.fill_threads["lecture"]
+    try:
+        assert arrived.wait(3)
+        assert not plugin._fill_again({})["ok"]
+    finally:
+        release.set()
+        thread.join(3)
+    assert "lecture" not in plugin.notices

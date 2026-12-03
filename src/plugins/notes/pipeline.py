@@ -26,8 +26,8 @@ from core.file_access import publication_lock
 from core.events import Event
 from core.navigation import current_navigation
 from core.streams import StreamKind
-from core.ui import StatusLabel, TaskState
 from core.settings_spec import SettingsSpec, SettingType
+from core.ui import TaskState
 from core.workspace import FileWorkspace
 from core.note_document import parse_blocks, strip_blocks
 
@@ -48,12 +48,15 @@ from .prompts import (
     KINDS,
     LABELS,
     MODE_LABELS,
+    SUPPLEMENT_LABELS,
+    SupplementLevel,
     NOTE_HEADERS,
     REVIEW_SYSTEM,
     SOURCE_FILENAME,
     SYSTEM,
     WRITER,
     note_scope,
+    supplement_scope,
 )
 
 
@@ -134,6 +137,16 @@ class NotesPipeline:
                 "选择写作和审阅共用的内容范围．",
                 190,
                 tuple(MODE_LABELS.items()),
+            ),
+            (
+                "supplement_level",
+                SupplementLevel.NONE,
+                SettingType.SELECT,
+                "课外补充范围",
+                "提示词",
+                "适用于完整笔记．补齐课堂内容不受此设置限制．",
+                195,
+                tuple(SUPPLEMENT_LABELS.items()),
             ),
             (
                 "chunk_system_prompt",
@@ -275,7 +288,11 @@ class NotesPipeline:
                     )
             if restored:
                 state["finalize_requested"] = False
-                if state["phase"] not in (NotePhase.PUBLISHED, NotePhase.DELETED):
+                if state["phase"] not in (
+                    NotePhase.PUBLISHED,
+                    NotePhase.DELETED,
+                    NotePhase.FAILED,
+                ):
                     state["phase"] = NotePhase.CANCELLED
                 state["restart_cancelled"] = True
             self.sessions[sid] = state
@@ -381,28 +398,26 @@ class NotesPipeline:
             return False
         records = collect_material(self.ctx, sid)
         session = self.ctx.streams.get_session(sid)
+        if session is not None and (
+            session.meta.get("input_failed") or session.meta.get("processing_cancelled")
+        ):
+            return False
         if not records and (session is None or session.ended_at is not None):
             return False
         with self.condition:
-            if self.closed:
-                return False
             state = self._state(sid)
-            if state.get("deleted"):
+            generation = self._generation_state(sid)
+            if self.closed or generation == GenerationState.GENERATING:
                 return False
-            # An explicit start may revive a run that a previous shutdown
-            # cancelled.  A published note is still left untouched.
-            cancelled = (
-                state.get("restart_cancelled") or state["phase"] == NotePhase.CANCELLED
-            )
-            if cancelled:
-                state.pop("restart_cancelled", None)
-                state["phase"] = NotePhase.COLLECTING
-                state["error"] = ""
-                for chunk in state["chunks"]:
-                    if chunk["state"] == ChunkState.CANCELLED:
-                        chunk["state"] = ChunkState.PENDING
-            elif self._generation_state(sid) != GenerationState.NOT_STARTED:
+            if state["phase"] == NotePhase.PUBLISHED:
                 return False
+            incomplete = (ChunkState.CANCELLED, ChunkState.FAILED)
+            state.pop("restart_cancelled", None)
+            state["error"] = ""
+            state["errors"] = [row for row in state["errors"] if "chunk" not in row]
+            for chunk in state["chunks"]:
+                if chunk["state"] in incomplete:
+                    chunk.update(state=ChunkState.PENDING, error="")
             state["deleted"] = False
             state["phase"] = NotePhase.COLLECTING
             state["finalize_requested"] = True
@@ -619,6 +634,7 @@ class NotesPipeline:
                 "published_end": 0.0,
                 "review_passed": False,
                 "completed_chunks": 0,
+                "failed_chunks": 0,
                 "total_chunks": 0,
                 "expected_chunks": None,
                 "chunk_enabled": bool(self.setting("notes.chunks_enabled", True)),
@@ -675,6 +691,10 @@ class NotesPipeline:
                 ),
                 "running_chunks": sum(
                     c["state"] == ChunkState.RUNNING for c in state["chunks"]
+                ),
+                "failed_chunks": sum(
+                    c["state"] in (ChunkState.FAILED, ChunkState.CANCELLED)
+                    for c in state["chunks"]
                 ),
                 "published_end": state["published_end"],
                 "review_passed": state["review_passed"],
@@ -741,6 +761,7 @@ class NotesPipeline:
                         "state": TaskState.RUNNING,
                         "cancel": {
                             "action": "notes.stop",
+                            "label": "停止生成",
                             "payload": {"session_id": sid},
                         },
                         "label": f"笔记 {sid}",
@@ -757,14 +778,15 @@ class NotesPipeline:
                     "session_id": sid,
                     "label": f"笔记 {sid}",
                     "detail": (
-                        f"{StatusLabel.QUEUED}；分段笔记；第 {index + 1} 段"
+                        f"分段笔记；第 {index + 1} 段"
                         if kind == NoteTaskKind.CHUNK
-                        else f"{StatusLabel.QUEUED}；笔记写作"
+                        else "笔记写作"
                     ),
                     "phase": kind,
                     "state": TaskState.PENDING,
                     "cancel": {
                         "action": "notes.stop",
+                        "label": "停止生成",
                         "payload": {"session_id": sid},
                     },
                     "chunk": index,
@@ -1277,11 +1299,12 @@ class NotesPipeline:
                     self.condition.notify_all()
 
     def _run_agent(self, sid, name, workspace, instruction):
+        prompt = self.setting("notes.chunk_system_prompt", "") or CHUNK_SYSTEM
         session = self.agent.create_session(
             name,
             class_id=sid,
             workspace=workspace,
-            system_prompt=self.setting("notes.chunk_system_prompt", "") or CHUNK_SYSTEM,
+            system_prompt=f"{prompt}\n\n{supplement_scope(SupplementLevel.NONE)}",
             role="note_chunk",
             tools=[
                 AgentToolName.READ,
@@ -1501,8 +1524,12 @@ class NotesPipeline:
                 files[name].write_text(header, encoding="utf-8")
         workspace = FileWorkspace(files, readonly=readonly)
         scope = note_scope(str(self.setting("notes.generation_mode", NoteMode.DEFAULT)))
-        writer_prompt = self.setting("notes.system_prompt", "") or SYSTEM
-        writer_prompt = f"{writer_prompt}\n\n{scope}"
+        supplement = supplement_scope(
+            str(self.setting("notes.supplement_level", SupplementLevel.NONE))
+        )
+        requirements = f"{scope}\n\n{supplement}"
+        writer = self.setting("notes.system_prompt", "") or SYSTEM
+        writer_prompt = f"{writer}\n\n{requirements}"
         review_enabled = bool(self.setting("notes.review_enabled", True))
         review = None
         if review_enabled:
@@ -1510,7 +1537,7 @@ class NotesPipeline:
             review = {
                 "prompt": REVIEW,
                 "role": "note_review",
-                "system": f"{reviewer_prompt}\n\n{scope}",
+                "system": f"{reviewer_prompt}\n\n{requirements}",
                 "maxRounds": int(self.setting("notes.review_max_rounds", 0)),
                 "targets": list(NOTE_HEADERS),
                 "sources": [SOURCE_FILENAME],

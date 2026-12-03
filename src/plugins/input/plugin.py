@@ -495,7 +495,7 @@ class InputPlugin(Plugin):
         self._ctx.ui.refresh(f"input:{event.type}")
 
     def running_tasks(self) -> list[dict[str, Any]]:
-        """Status-bar entries: the active job plus a compact queue summary."""
+        """Return the active and queued input jobs."""
 
         with self._class_lock:
             active = self._active_job
@@ -526,8 +526,9 @@ class InputPlugin(Plugin):
             tasks.append(
                 {
                     "id": "input",
+                    "state": TaskState.RUNNING,
                     "label": f"处理：{legacy_label}",
-                    "detail": read_progress,
+                    "progress": read_progress,
                     "started": self._processing_started,
                 }
             )
@@ -536,39 +537,32 @@ class InputPlugin(Plugin):
             JobState.RUNNING,
             JobState.PAUSED,
         }:
-            if active_state == JobState.PREPARING:
-                detail = StatusLabel.PREPARING
-            elif active_state == JobState.PAUSED:
-                detail = StatusLabel.PAUSED
-            else:
-                detail = read_progress
+            subtitle = (
+                StatusLabel.PREPARING
+                if active_state == JobState.PREPARING
+                else StatusLabel.PAUSED
+                if active_state == JobState.PAUSED
+                else StatusLabel.RUNNING
+            )
             tasks.append(
                 {
                     "id": "input",
                     "label": f"处理：{active_title}",
-                    "detail": detail,
+                    "state": TaskState.RUNNING,
+                    "subtitle": subtitle,
+                    "progress": read_progress
+                    if active_state == JobState.RUNNING
+                    else "",
                     "started": active_started,
                 }
             )
-        for position, job in enumerate(queued[:3], start=1):
-            detail = StatusLabel.QUEUED
+        for position, job in enumerate(queued, start=1):
             tasks.append(
                 {
                     "id": f"queue:{job.id}",
                     "state": TaskState.PENDING,
                     "label": f"排队 {position}：{job.title()}",
-                    "detail": detail,
                     "started": job.enqueued_at,
-                }
-            )
-        if len(queued) > 3:
-            tasks.append(
-                {
-                    "id": "queue:more",
-                    "state": TaskState.PENDING,
-                    "label": "处理队列",
-                    "detail": f"另有 {len(queued) - 3} 节等待",
-                    "started": 0.0,
                 }
             )
         return tasks

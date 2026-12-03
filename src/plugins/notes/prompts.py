@@ -1,3 +1,5 @@
+from enum import StrEnum
+
 from .types import NoteKind, NoteMode
 
 KINDS = tuple(NoteKind)
@@ -33,8 +35,14 @@ STRUCTURE = r"""## 分类、结构与细节
 - 对照转写和前后板书，修正能从上下文或计算确认的术语、符号与公式错误．
 - 按任务的内容范围，用标准定义、定理或独立计算补全缺失的定义、证明步骤和例题解答．将补全内容写入正文，与前后文衔接．任务要求证明而教师的原证明无法还原时，若能从已知前提证成结论，必须给出可验证的替代推导．
 - 有多种解释且会改变结论时，写明采用的假设及适用条件．仍无法得出结论时，指出缺少的前提．人名、作业和考试安排等课堂事实必须有来源依据．
-- 用简短脚注说明影响理解的识别更正和补全依据，区分课堂来源与补写内容．板书识别缺口的脚注必须保留起止时间．不能还原的残句与原始错词只放入脚注．
+- 用简短脚注说明影响理解的识别更正和补全依据．板书识别缺口的脚注必须保留起止时间．不能还原的残句与原始错词只放入脚注．
 - 正文用 [^标识] 引用脚注，定义集中在文末，格式为 [^标识]: 内容．每条引用必须有对应定义．标识用表达知识点或问题的英文单词或词组，在文档内唯一且稳定，不使用顺序编号．
+
+## 补充标记
+
+- 对缺失且经核对补入的实质内容（如证明步骤、定义条件或例题解答），只标记补入部分：行内用 `{+…+}`；整段、列表或行间公式用 `::: fill` 开头、`:::` 结尾，起止各占一行．课堂已有内容和不改变原意的文字更正不加标记．
+- 课外补充是理解课堂内容并不需要的延伸知识．仅当课外补充范围允许时，才可在完整笔记中加入课外补充．用 `::: extra` 开头、`:::` 结尾，起止各占一行．
+- 标记必须配对，不得嵌套．
 """
 
 SYSTEM = (
@@ -113,3 +121,32 @@ def note_scope(mode: str) -> str:
     label = MODE_LABELS.get(mode, MODE_LABELS[NoteMode.DEFAULT])
     scope = _MODE_SCOPES.get(mode, _MODE_SCOPES[NoteMode.DEFAULT])
     return f"## 内容范围：{label}\n\n若其他提示词与本节的内容范围冲突，以本节为准．\n{scope}"
+
+
+class SupplementLevel(StrEnum):
+    NONE = "none"
+    EXTEND = "extend"
+    FULL = "full"
+
+
+SUPPLEMENT_LABELS: dict[str, str] = {
+    SupplementLevel.NONE: "仅课堂内容",
+    SupplementLevel.EXTEND: "适度延伸",
+    SupplementLevel.FULL: "充分延伸",
+}
+
+_SUPPLEMENT_SCOPES: dict[str, str] = {
+    SupplementLevel.NONE: "不得添加课堂内容之外的延伸知识．",
+    SupplementLevel.EXTEND: "可简短补充与本课次核心知识直接相关、能帮助理解的例子或结论．",
+    SupplementLevel.FULL: "可展开与本课次核心知识相关的背景、定理、反例和后续应用，并说明它们与课堂内容的关系．",
+}
+
+
+def supplement_scope(level: str) -> str:
+    label = SUPPLEMENT_LABELS.get(level, SUPPLEMENT_LABELS[SupplementLevel.NONE])
+    scope = _SUPPLEMENT_SCOPES.get(level, _SUPPLEMENT_SCOPES[SupplementLevel.NONE])
+    return (
+        f"## 课外补充范围：{label}\n\n"
+        "本节只限制课堂内容之外的延伸．还原课堂内容所需的缺失步骤必须按笔记生成模式补全，不受本节限制．\n"
+        f"{scope}"
+    )

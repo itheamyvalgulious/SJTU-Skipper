@@ -15,6 +15,8 @@ from urllib.parse import quote, unquote
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import StateBlock
+from markdown_it.rules_inline import StateInline
 from markdown_it.token import Token
 from mdit_py_plugins.anchors import anchors_plugin
 from mdit_py_plugins.footnote import footnote_plugin
@@ -96,6 +98,104 @@ Renderer = Callable[[], Any]
 ActionHandler = Callable[[dict[str, Any]], Any]
 
 
+_NOTE_MARKER_LABELS = {"fill": "课堂内容补充", "extra": "课外补充"}
+_NOTE_MARKER_OPEN = re.compile(r":::[ \t]+(fill|extra)[ \t]*")
+_CODE_FENCE_OPEN = re.compile(r"(`{3,})(?!`)[^`]*|(~{3,}).*")
+
+
+def _note_fill_inline(state: StateInline, silent: bool) -> bool:
+    start = state.pos
+    limit = state.posMax
+    src = state.src
+    if not src.startswith("{+", start, limit):
+        return False
+
+    state.pos = start + 2
+    while state.pos < limit:
+        end = state.pos
+        if src.startswith("+}", end, limit):
+            if not src[start + 2 : end].strip():
+                break
+            if not silent:
+                state.push("note_fill_open", "mark", 1).attrs = {
+                    "class": "md-fill-inline",
+                    "title": _NOTE_MARKER_LABELS["fill"],
+                }
+                state.pos = start + 2
+                state.posMax = end
+                state.md.inline.tokenize(state)
+                state.posMax = limit
+                state.push("note_fill_close", "mark", -1)
+            state.pos = end + 2
+            return True
+        if src.startswith("{+", end, limit):
+            break
+        # Ignore end markers inside code spans, escapes, and links.
+        state.md.inline.skipToken(state)
+
+    state.pos = start
+    return False
+
+
+def _note_marker_block(
+    state: StateBlock, start_line: int, end_line: int, silent: bool
+) -> bool:
+    src = state.src
+    start = state.bMarks[start_line] + state.tShift[start_line]
+    if not src.startswith(":::", start) or state.is_code_block(start_line):
+        return False
+    opening = _NOTE_MARKER_OPEN.fullmatch(src, start, state.eMarks[start_line])
+    if opening is None:
+        return False
+
+    fence = ""
+    for line in range(start_line + 1, end_line):
+        start = state.bMarks[line] + state.tShift[line]
+        end = state.eMarks[line]
+        if start == end:
+            continue
+        if state.sCount[line] < state.blkIndent:
+            return False
+        if state.is_code_block(line):
+            continue
+        if fence:
+            if (
+                src.startswith(fence, start)
+                and state.skipSpaces(state.skipCharsStr(start, fence[0])) >= end
+            ):
+                fence = ""
+            continue
+        if _NOTE_MARKER_OPEN.fullmatch(src, start, end):
+            return False
+        if src.startswith(":::", start) and state.skipSpaces(start + 3) >= end:
+            break
+        if code := _CODE_FENCE_OPEN.fullmatch(src, start, end):
+            fence = code[1] or code[2]
+    else:
+        return False
+
+    if silent:
+        return True
+
+    kind = opening[1]
+    token = state.push("note_marker_open", "div", 1)
+    token.attrSet("class", f"md-note-marker md-{kind}")
+    token.map = [start_line, line + 1]
+    state.push("note_marker_label_open", "p", 1).attrSet(
+        "class", "md-note-marker-label"
+    )
+    state.push("text", "", 0).content = _NOTE_MARKER_LABELS[kind]
+    state.push("note_marker_label_close", "p", -1)
+
+    old_line_max = state.lineMax
+    state.lineMax = line
+    state.md.block.tokenize(state, start_line + 1, line)
+    state.lineMax = old_line_max
+    state.push("note_marker_close", "div", -1)
+    state.line = line + 1
+    return True
+
+
 def _markdown_renderer() -> MarkdownIt:
     # Raw HTML is allowed because plugins use small inline buttons in notes /
     # tables.  LLM-generated markdown is passed through ``_sanitize_html``.
@@ -109,6 +209,10 @@ def _markdown_renderer() -> MarkdownIt:
             pass
     md.use(footnote_plugin)
     md.use(anchors_plugin, max_level=3)
+    md.inline.ruler.before("emphasis", "note_fill", _note_fill_inline)
+    md.block.ruler.before(
+        "fence", "note_marker", _note_marker_block, {"alt": ["paragraph"]}
+    )
     return md
 
 

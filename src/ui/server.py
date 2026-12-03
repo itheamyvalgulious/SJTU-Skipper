@@ -230,7 +230,7 @@ def create_app(runtime: Runtime) -> FastAPI:
             "plugin_order": runtime.plugins.order,
         }
 
-    def prepare_page(page: str, doc: str = "") -> str:
+    def prepare_page(page: str, doc: str = "", *, active: bool = True) -> str | None:
         notes = page.startswith("reader:notes:") and page.endswith(
             (":notes", ":chunk-notes")
         )
@@ -250,12 +250,17 @@ def create_app(runtime: Runtime) -> FastAPI:
                 service = runtime.services.require("notes")
                 if logs:
                     service.open_logs(sid)
-                elif kind == "chunk-notes":
-                    result = service.open_chunk_notes(sid, doc or "knowledge")
-                    if not result.get("ok"):
-                        raise KeyError(result.get("message", "Cannot open chunk notes"))
                 else:
-                    service.open_notes(sid, doc or "knowledge")
+                    open_notes = (
+                        service.open_chunk_notes
+                        if kind == "chunk-notes"
+                        else service.open_notes
+                    )
+                    result = open_notes(sid, doc or "knowledge")
+                    if not result["ok"]:
+                        if not active:
+                            return None
+                        raise KeyError(result["message"])
         if page.startswith("conversation:"):
             service = runtime.services.get("conversation")
             conversation = (
@@ -280,8 +285,10 @@ def create_app(runtime: Runtime) -> FastAPI:
                     navigation.pages.remove(page)
                     if page == navigation.page:
                         navigation.page = ""
-                elif page != navigation.page:
-                    prepare_page(page)
+                elif (
+                    page != navigation.page and prepare_page(page, active=False) is None
+                ):
+                    navigation.pages.remove(page)
             if request.page and not navigation.page:
                 navigation.page = navigation.pages[-1] if navigation.pages else ""
             sid = prepare_page(navigation.page, request.doc)
