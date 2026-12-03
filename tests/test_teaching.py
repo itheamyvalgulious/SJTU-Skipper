@@ -278,3 +278,129 @@ def test_question_interrupts_plan_without_publishing(tmp_path):
         conversation = runtime.services.require("conversation").get(conversation_id)
         assert not (conversation.directory / "plan.md").exists()
         assert conversation.messages()[-1]["text"] == "Reply to question"
+
+
+PRACTICE = [
+    {
+        "topic": "集合",
+        "question": "怎样判断两个集合相等？",
+        "hints": ["先看包含关系．", "检查两个方向．"],
+        "answer": "两个集合互相包含．",
+    },
+    {
+        "topic": "交集",
+        "question": "怎样求两个集合的交集？",
+        "hints": ["检查公共元素．"],
+        "answer": "只保留共有的元素．",
+    },
+]
+
+
+def practice_result():
+    yield {
+        "type": "event",
+        "name": AgentEventType.FILE,
+        "data": {
+            "file": "practice.json",
+            "previous": "",
+            "content": json.dumps(PRACTICE, ensure_ascii=False),
+        },
+    }
+    yield {"type": "result", "result": {"review_passed": True}}
+
+
+def test_guided_practice_resumes_without_revealing_answers(tmp_path):
+    source(tmp_path, "lecture", "集合、包含关系和交集")
+
+    def respond(sdk, params):
+        session = sdk.sessions[params["session_id"]]
+        if session["role"] == "teaching_plan":
+            review = session["meta"]["review"]
+            assert review["targets"] == ["practice.json"]
+            assert review["sources"] == ["source.md"]
+            assert "覆盖核心目标" in review["prompt"]
+            yield from practice_result()
+        elif session["role"] == "teaching_assess":
+            reply = json.loads(params["instruction"])["student_reply"]
+            yield answer(
+                {"不会": "incorrect", "坏的响应": "unexpected", "答对": "correct"}[
+                    reply
+                ]
+            )
+        else:
+            assert "practice.json" not in session["files"]
+            assert PRACTICE[0]["answer"] not in params["instruction"]
+            if "选出理解" in params["instruction"]:
+                yield answer("什么是子集？")
+            else:
+                assert "前置检查题：什么是子集？" in params["instruction"]
+                yield answer("检查每个元素是否属于另一集合．")
+
+    def press(runtime, conversation, action, turn=None):
+        if turn is None:
+            turn = max(
+                (
+                    i
+                    for i, row in enumerate(conversation.messages())
+                    if row["role"] == "assistant"
+                ),
+                default=-1,
+            )
+        with navigation_scope(Navigation(class_id="other")):
+            action_and_wait(
+                runtime,
+                conversation.id,
+                lambda: runtime.ui.dispatch_action(
+                    f"teaching.{action}",
+                    {"conversation_id": conversation.id, "turn": turn},
+                ),
+            )
+
+    def submit(runtime, conversation, text):
+        action_and_wait(
+            runtime, conversation.id, lambda: send(runtime, conversation.id, text)
+        )
+
+    with teaching(tmp_path, TeachingRuntime(respond)) as runtime:
+        conversation_id = start(runtime, "lecture")
+        other_id = start(runtime, "lecture")
+        conversations = runtime.services.require("conversation")
+        conversation = conversations.get(conversation_id)
+        press(runtime, conversation, "practice")
+        assert conversation.messages()[-1]["text"] == PRACTICE[0]["question"]
+        press(runtime, conversation, "hint")
+        assert conversation.messages()[-1]["text"] == PRACTICE[0]["hints"][0]
+        press(runtime, conversation, "hint", turn=0)
+        assert "教学对话已有更新" in conversation.messages()[-1]["text"]
+        submit(runtime, conversation, "不会")
+        assert "继续尝试" in conversation.messages()[-1]["text"]
+        submit(runtime, conversation, "坏的响应")
+        assert "未能评阅答案" in conversation.messages()[-1]["text"]
+        press(runtime, conversation, "prerequisite")
+        assert "什么是子集？" in conversation.messages()[-1]["text"]
+        submit(runtime, conversation, "元素都属于另一集合")
+        assert conversation.messages()[-1]["text"].endswith(PRACTICE[0]["question"])
+        assert all(
+            PRACTICE[0]["answer"] not in row["text"] for row in conversation.messages()
+        )
+        assert conversations.get(other_id).messages() == []
+        press(runtime, conversation, "pause")
+
+    with teaching(tmp_path, TeachingRuntime(respond)) as runtime:
+        conversation = runtime.services.require("conversation").get(conversation_id)
+        press(runtime, conversation, "practice")
+        assert conversation.messages()[-1]["text"] == PRACTICE[0]["question"]
+        press(runtime, conversation, "hint")
+        assert conversation.messages()[-1]["text"] == PRACTICE[0]["hints"][1]
+        press(runtime, conversation, "hint")
+        assert "提示已用完" in conversation.messages()[-1]["text"]
+        press(runtime, conversation, "explain")
+        assert (
+            conversation.messages()[-1]["text"]
+            == f"{PRACTICE[0]['answer']}\n\n{PRACTICE[1]['question']}"
+        )
+        submit(runtime, conversation, "答对")
+        assert "分步练习已完成" in conversation.messages()[-1]["text"]
+        press(runtime, conversation, "practice")
+        press(runtime, conversation, "skip")
+        assert conversation.messages()[-1]["text"].endswith(PRACTICE[1]["question"])

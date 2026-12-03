@@ -1267,6 +1267,22 @@ li:is(:hover, :focus-within) > .queue-actions {
 .conv-system {
   align-self: flex-start;
 }
+.conversation-page:has(.conv-messages[data-kind="teaching"]) {
+  align-self: stretch;
+  max-width: none;
+  margin-inline: 0;
+}
+.conversation-page:has(.conv-messages[data-kind="teaching"]) > .block,
+.conv-messages[data-kind="teaching"] {
+  max-width: none;
+  margin-inline: 0;
+}
+.conv-messages[data-kind="teaching"] .conv-assistant {
+  max-width: 100%;
+}
+.conv-messages[data-kind="teaching"] .conv-user {
+  max-width: 88%;
+}
 .conv-role {
   padding-inline: 8px;
   color: var(--text-muted);

@@ -11,7 +11,7 @@ from typing import Any, Callable, Mapping
 from core.agent_types import AgentToolName
 
 ExtensionHandler = Callable[[dict[str, Any]], Any]
-_RESERVED_TOOLS = frozenset(AgentToolName) | {"review_notes"}
+_RESERVED_TOOLS = frozenset(AgentToolName) | {"request_review"}
 
 
 @dataclass(frozen=True, slots=True)

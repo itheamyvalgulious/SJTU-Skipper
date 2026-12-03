@@ -243,7 +243,7 @@ export class ReviewGate {
   }
   tool(): ToolDefinition {
     return {
-      name: WorkspaceTool.REVIEW_NOTES,
+      name: WorkspaceTool.REQUEST_REVIEW,
       label: "Review saved files",
       approval: "read",
       loadMode: "essential",

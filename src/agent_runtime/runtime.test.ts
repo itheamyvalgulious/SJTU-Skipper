@@ -1033,7 +1033,7 @@ test("writer cannot complete before a passing review", async () => {
       if (writerCalls === 1) return sse(modelText("Premature completion", reportedUsage));
       if (writerCalls === 2) {
         expect(userTexts(body).at(-1)).toContain("The saved files do not have a passing review.");
-        return sse(modelTool("review_notes", {}, "required-review"));
+        return sse(modelTool("request_review", {}, "required-review"));
       }
       return sse(modelText("Reviewed completion", reportedUsage));
     },
@@ -1099,7 +1099,7 @@ test.each([false, undefined])("writer cannot finish without approval (%s)", asyn
       );
     }
     return ++writerCalls === 1
-      ? sse(modelTool("review_notes", {}, "review-rejected"))
+      ? sse(modelTool("request_review", {}, "review-rejected"))
       : sse(modelText("Premature completion"));
   });
   try {
@@ -1175,7 +1175,7 @@ test("an accepted review survives a harmless user message", async () => {
     expect(payload.match(/WRITER_CONTEXT/g)).toHaveLength(1);
     expect(payload).not.toContain("REVIEW_CONTEXT");
     ++writers;
-    if (writers === 1) return sse(modelTool("review_notes", {}, "accepted-review"));
+    if (writers === 1) return sse(modelTool("request_review", {}, "accepted-review"));
     if (writers === 2)
       return new Response(
         new ReadableStream({
@@ -1270,7 +1270,7 @@ test("message admitted during the final review check is delivered", async () => 
       delivered.push(last);
       return sse(modelText("Delivered"));
     }
-    if (writers === 1) return sse(modelTool("review_notes", {}, "late-review"));
+    if (writers === 1) return sse(modelTool("request_review", {}, "late-review"));
     return sse(modelText("Reviewed"));
   });
   try {
@@ -1858,7 +1858,7 @@ test("writer messages preserve acceptance for unchanged files", async () => {
       );
     }
     ++writerCalls;
-    if (writerCalls === 1) return sse(modelTool("review_notes", {}, "review-1"));
+    if (writerCalls === 1) return sse(modelTool("request_review", {}, "review-1"));
     if (writerCalls === 2) correctionStarted.resolve();
     return sse(modelText(writerCalls === 2 ? "Correction applied" : "Final answer"));
   });
@@ -2108,12 +2108,13 @@ test("reviewer retains history and refreshes notes across rounds", async () => {
       return sse(modelText(call === 2 ? firstReport : finalReport));
     }
     ++writers;
-    if (writers === 1) return sse(modelTool("review_notes", {}, "review-first"));
+    if (writers === 1) return sse(modelTool("request_review", {}, "review-first"));
     if (writers === 2)
       return sse(
         modelTool("write", { path: "note_knowledge.md", content: corrected }, "correct-note"),
       );
-    if (writers === 3) return sse(modelTool("review_notes", { message: feedback }, "review-again"));
+    if (writers === 3)
+      return sse(modelTool("request_review", { message: feedback }, "review-again"));
     return sse(modelText("Reviewed correction"));
   });
   try {
@@ -2225,7 +2226,7 @@ test("reviewer messages change only the reviewer turn", async () => {
       );
     }
     return sse(
-      ++writers === 1 ? modelTool("review_notes", {}, "review-target") : modelText("Reviewed"),
+      ++writers === 1 ? modelTool("request_review", {}, "review-target") : modelText("Reviewed"),
     );
   });
   try {
@@ -2297,7 +2298,7 @@ test("explicit stop cancels parent and reviewer without delivery", async () => {
   const lifecycle: Record<string, unknown>[] = [];
   const fixture = await localRuntime((body) => {
     if (!JSON.stringify(body.messages).includes("REVIEW_STOP"))
-      return sse(modelTool("review_notes", {}, "review-stop"));
+      return sse(modelTool("request_review", {}, "review-stop"));
     return new Response(
       new ReadableStream({
         start(controller) {
@@ -2406,7 +2407,7 @@ test("reviewer corrects malformed reports in the same round", async () => {
     return sse(
       body.messages.some((message) => message.role === "tool")
         ? modelText("Complete")
-        : modelTool("review_notes", {}, "invalid-review"),
+        : modelTool("request_review", {}, "invalid-review"),
     );
   });
   try {
@@ -2971,7 +2972,7 @@ test("review extensions enforce tools and ordered hooks", async () => {
       if (!review) {
         expect(JSON.stringify(body)).not.toContain("audit_document");
         return sse(
-          ++writers === 1 ? modelTool("review_notes", {}, "extension-review") : modelText("Done"),
+          ++writers === 1 ? modelTool("request_review", {}, "extension-review") : modelText("Done"),
         );
       }
       expect(JSON.stringify(body.messages)).toContain("Review extension criterion");

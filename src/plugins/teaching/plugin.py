@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import TYPE_CHECKING
+from enum import StrEnum
+from typing import Any
 
 from core.agent_types import AgentEvent, AgentEventType, AgentRunResult, AgentToolName
 from core.class_material import collect_material, render
@@ -21,7 +23,21 @@ from core.plugin import Plugin, PluginContext
 from core.ui import BlockType, Side
 from core.workspace import FileWorkspace
 
+from .practice import (
+    PRACTICE_NAME,
+    Progress,
+    Step,
+    TeachingTurn,
+    Verdict,
+    assessment_input,
+    parse_steps,
+    split_question,
+)
 from .prompts import (
+    ASSESS_PROMPT,
+    PRACTICE_INSTRUCTION,
+    PRACTICE_REVIEW,
+    PREREQUISITE_PROMPT,
     PLAN_INSTRUCTION,
     REVIEW_INSTRUCTION,
     REVIEW_PROMPT,
@@ -34,6 +50,7 @@ if TYPE_CHECKING:
 KIND = "teaching"
 PLAN_ROLE = "teaching_plan"
 REVIEW_ROLE = "teaching_review"
+ASSESS_ROLE = "teaching_assess"
 PLAN_NAME = "plan.md"
 SOURCE_NAME = "source.md"
 HISTORY_NAME = "history.jsonl"
@@ -42,20 +59,26 @@ REVIEW_ROUNDS = 3
 READ_TOOLS = (AgentToolName.READ, AgentToolName.GREP, AgentToolName.GLOB)
 
 
+class TeachingAction(StrEnum):
+    PRACTICE = "teaching.practice"
+    PAUSE = "teaching.pause"
+    HINT = "teaching.hint"
+    EXPLAIN = "teaching.explain"
+    SKIP = "teaching.skip"
+    PREREQUISITE = "teaching.prerequisite"
+
+
 @dataclass(slots=True)
 class ActiveRun:
     session_id: str
-    planning: bool
+    steer: bool
     interrupted: bool = False
 
 
-def _recent_history(conversation: Conversation) -> str:
+def _recent_history(messages: list[dict[str, Any]]) -> str:
     remaining = HISTORY_CHARS
     history = []
-    # Admission adds the current user message before the worker starts.
-    messages = conversation.messages()
-    for index in range(len(messages) - 2, -1, -1):
-        row = messages[index]
+    for row in reversed(messages):
         if row["role"] not in {"user", "assistant"} or not row.get("text"):
             continue
         text = row["text"][-remaining:]
@@ -82,8 +105,9 @@ class TeachingPlugin(Plugin):
         self._stopping = False
         for role, title in (
             (KIND, "交互式教学"),
-            (PLAN_ROLE, "教案写作"),
-            (REVIEW_ROLE, "教案审阅"),
+            (PLAN_ROLE, "教学文稿写作"),
+            (REVIEW_ROLE, "教学文稿审阅"),
+            (ASSESS_ROLE, "练习评阅"),
         ):
             ctx.llm.register_role(self.id, role, title)
         self.conversations.register_provider(
@@ -91,6 +115,10 @@ class TeachingPlugin(Plugin):
         )
         ctx.ui.register_action("teaching.start", self._start, plugin_id=self.id)
         ctx.ui.register_action("teaching.plan", self._plan, plugin_id=self.id)
+        for action in TeachingAction:
+            ctx.ui.register_action(
+                action, partial(self._action, action), plugin_id=self.id
+            )
         ctx.ui.add_tab(Side.RIGHT, KIND, "交互式教学", order=21, plugin_id=self.id)
         ctx.ui.add_toolbox_item(
             KIND, "teaching.entry", "", render=self._entry, plugin_id=self.id
@@ -144,26 +172,60 @@ class TeachingPlugin(Plugin):
         )
         return {"ok": True, "open_page": f"conversation:{conversation_id}"}
 
-    def _controls(self, conversation: Conversation) -> list[dict]:
-        try:
-            plan = (conversation.directory / PLAN_NAME).read_text("utf-8")
-        except FileNotFoundError:
-            plan = ""
-        blocks = [
-            {
-                "type": BlockType.BUTTONS,
-                "id": "teaching.controls",
-                "buttons": [
-                    {
-                        "label": "重写教案" if plan else "生成教案",
-                        "action": "teaching.plan",
-                        "value": {"conversation_id": conversation.id},
-                        "class": "btn-outline theme-primary btn-sm",
-                        "disabled": self.conversations.is_busy(conversation.id),
-                    },
-                ],
+    def _controls(self, conversation: Conversation, messages: list[dict]) -> list[dict]:
+        plan = FileWorkspace({PLAN_NAME: conversation.directory / PLAN_NAME}).text(
+            PLAN_NAME
+        )
+        turn = TeachingTurn.from_messages(messages)
+        progress = turn.progress
+        steps = self._steps(conversation) if progress is not None else []
+        active = (
+            progress is not None and not progress.paused and progress.step < len(steps)
+        )
+        busy = self.conversations.is_busy(conversation.id)
+
+        def button(label, action):
+            return {
+                "label": label,
+                "action": action,
+                "value": {"conversation_id": conversation.id, "turn": turn.index},
+                "class": "btn-outline theme-primary btn-sm",
+                "disabled": busy,
             }
+
+        buttons = [button("重写教案" if plan else "生成教案", "teaching.plan")]
+        if active:
+            buttons += [
+                button("跳过此题", TeachingAction.SKIP),
+                button("暂停练习", TeachingAction.PAUSE),
+            ]
+        else:
+            label = "开始分步练习"
+            if progress is not None:
+                label = "继续练习" if progress.step < len(steps) else "重做练习"
+            buttons.append(button(label, TeachingAction.PRACTICE))
+        if turn.question:
+            buttons.extend(
+                [
+                    button("给提示", TeachingAction.HINT),
+                    button("直接讲解", TeachingAction.EXPLAIN),
+                ]
+            )
+        if turn.index >= 0 and not turn.prerequisite:
+            buttons.append(button("检查前置知识", TeachingAction.PREREQUISITE))
+        blocks = [
+            {"type": BlockType.BUTTONS, "id": "teaching.controls", "buttons": buttons}
         ]
+        if progress is not None:
+            if progress.step >= len(steps):
+                label = "分步练习已完成"
+            elif progress.paused:
+                label = "分步练习已暂停"
+            else:
+                label = f"第 {progress.step + 1}/{len(steps)} 步 · {steps[progress.step].topic}"
+            blocks.insert(
+                0, {"type": BlockType.TEXT, "id": "teaching.progress", "text": label}
+            )
         if plan:
             blocks.append(
                 {
@@ -199,7 +261,15 @@ class TeachingPlugin(Plugin):
 
     @contextmanager
     def _session(
-        self, conversation: Conversation, workspace: FileWorkspace, *, planning: bool
+        self,
+        conversation: Conversation,
+        workspace: FileWorkspace,
+        *,
+        role: str,
+        system: str = "",
+        target: str = "",
+        review: str = "",
+        steer: bool = False,
     ) -> Generator[ActiveRun]:
         with self._lock:
             if self._stopping:
@@ -207,29 +277,33 @@ class TeachingPlugin(Plugin):
         session = self.agent.create_session(
             name=conversation.title,
             class_id=conversation.context["session_id"],
-            role=PLAN_ROLE if planning else KIND,
-            system_prompt=None if planning else TUTOR_PROMPT,
+            role=role,
+            system_prompt=system,
             workspace=workspace,
-            student_source=None
-            if planning
-            else partial(self.conversations.user_messages, conversation.id),
-            tools=[*READ_TOOLS, AgentToolName.WRITE, AgentToolName.EDIT]
-            if planning
-            else list(READ_TOOLS),
+            student_source=partial(self.conversations.user_messages, conversation.id)
+            if role == KIND
+            else None,
+            tools=(
+                [*READ_TOOLS, AgentToolName.WRITE, AgentToolName.EDIT]
+                if target
+                else list(READ_TOOLS)
+                if workspace.names
+                else []
+            ),
             meta={
                 "review": {
                     "role": REVIEW_ROLE,
                     "system": REVIEW_PROMPT,
-                    "prompt": REVIEW_INSTRUCTION,
-                    "targets": [PLAN_NAME],
-                    "sources": [SOURCE_NAME],
+                    "prompt": review,
+                    "targets": [target],
+                    "sources": list(workspace.readonly),
                     "maxRounds": REVIEW_ROUNDS,
                 }
             }
-            if planning
+            if target
             else None,
         )
-        active = ActiveRun(session.id, planning)
+        active = ActiveRun(session.id, steer)
         try:
             with self._lock:
                 if self._stopping:
@@ -255,54 +329,324 @@ class TeachingPlugin(Plugin):
             active = self._active.get(conversation.id)
             if active is None or active.interrupted or self._stopping:
                 return False
-            if active.planning:
+            if not active.steer:
                 active.interrupted = True
-        if active.planning:
-            # Reply to the student instead of passing the question to the plan writer.
+        if not active.steer:
             self.agent.cancel(active.session_id)
             return False
         return self.agent.message(active.session_id, text)["accepted"]
 
+    def _generate_plan(self, conversation: Conversation) -> None:
+        self._write_reviewed(
+            conversation, PLAN_NAME, PLAN_INSTRUCTION, REVIEW_INSTRUCTION
+        )
+
+    def _write_reviewed(
+        self, conversation: Conversation, target: str, instruction: str, review: str
+    ) -> list[Step] | None:
+        kind = "分步练习" if target == PRACTICE_NAME else "教案"
+        with TemporaryDirectory(prefix="skipper-teaching-") as root:
+            directory = Path(root)
+            workspace = self._source(conversation, directory)
+            if target == PRACTICE_NAME:
+                plan = conversation.directory / PLAN_NAME
+                if plan.is_file():
+                    workspace.register(PLAN_NAME, plan, readonly=True)
+            candidate = directory / target
+            candidate.touch()
+            workspace.register(target, candidate)
+            published = FileWorkspace({target: conversation.directory / target})
+            with self._session(
+                conversation, workspace, role=PLAN_ROLE, target=target, review=review
+            ) as active:
+                result = self._run(conversation, active, instruction)
+                with self._lock:
+                    if active.interrupted or self._stopping:
+                        return None
+                    if result.error:
+                        raise RuntimeError(result.error)
+                    if not result.review_passed:
+                        raise RuntimeError(f"{kind}未通过审阅．")
+                    content = candidate.read_text("utf-8")
+                    if not content.strip():
+                        raise RuntimeError(f"{kind}为空．请重新生成．")
+                    steps = parse_steps(content) if target == PRACTICE_NAME else None
+                    published.write(target, content)
+                    return steps
+
     def _reply(self, conversation: Conversation, text: str) -> None:
+        messages = conversation.messages()
+        turn = TeachingTurn.from_messages(messages)
+        active = self._current_step(conversation, turn.progress)
+        if turn.prerequisite:
+            prompt = (
+                "学生正在回答前置检查题．根据答案补充缺少的前置知识，再衔接原来的主题．"
+                f"\n前置检查题：{turn.question}\n学生消息：{text}"
+            )
+            self._tutor(conversation, messages[:-1], prompt, resume=active, steer=False)
+        elif active is not None and turn.progress is not None:
+            self._assess(conversation, messages[:-1], turn.progress, active, text)
+        else:
+            self._tutor(conversation, messages[:-1], text)
+
+    def _tutor(
+        self,
+        conversation: Conversation,
+        messages: list[dict],
+        instruction: str,
+        *,
+        resume: Step | None = None,
+        ask_prerequisite: bool = False,
+        preserve_question: TeachingTurn | None = None,
+        steer: bool = True,
+    ) -> None:
         with TemporaryDirectory(prefix="skipper-teaching-") as root:
             directory = Path(root)
             workspace = self._source(conversation, directory)
             plan = conversation.directory / PLAN_NAME
-            if plan.is_file():
+            if not resume and plan.is_file():
                 workspace.register(PLAN_NAME, plan, readonly=True)
-            history = _recent_history(conversation)
+            history = _recent_history(messages)
             if history:
                 path = directory / HISTORY_NAME
                 path.write_text(history, "utf-8")
                 workspace.register(HISTORY_NAME, path, readonly=True)
-            with self._session(conversation, workspace, planning=False) as active:
-                result = self._run(conversation, active, text)
-            if result.error:
-                raise RuntimeError(result.error)
-            if not result.final_message.strip():
+            system = TUTOR_PROMPT
+            if resume and not ask_prerequisite:
+                system += "\n解释学生卡住的概念，不给出本题答案，不提出新题．"
+            with self._session(
+                conversation, workspace, role=KIND, system=system, steer=steer
+            ) as run:
+                result = self._run(conversation, run, instruction)
+        if run.interrupted:
+            return
+        if result.error:
+            raise RuntimeError(result.error)
+        reply = result.final_message.strip()
+        if not reply:
+            raise RuntimeError("未收到教学回答．请重新发送．")
+        body, question = split_question(reply)
+        if ask_prerequisite:
+            self._say(
+                conversation,
+                "前置知识检查",
+                question=question or body,
+                prerequisite=True,
+            )
+        elif preserve_question is not None:
+            self._say(
+                conversation,
+                body or question,
+                question=preserve_question.question,
+                prerequisite=preserve_question.prerequisite,
+                show_question=False,
+            )
+        elif resume:
+            if not body:
                 raise RuntimeError("未收到教学回答．请重新发送．")
-            self.conversations.append(
-                conversation.id, "assistant", result.final_message
+            self._say(conversation, body, question=resume.question)
+        else:
+            self._say(conversation, body, question=question)
+
+    def _action(self, action: TeachingAction, payload: dict) -> dict:
+        conversation_id = str(payload.get("conversation_id") or "")
+        conversation = self.conversations.get(conversation_id)
+        if conversation is None or conversation.kind != KIND:
+            return {"ok": False, "message": "教学对话已不存在．"}
+        return self.conversations.submit(
+            conversation_id, partial(self._teach, action, payload.get("turn"))
+        )
+
+    def _teach(
+        self, action: TeachingAction, expected: object, conversation: Conversation
+    ) -> None:
+        messages = conversation.messages()
+        turn = TeachingTurn.from_messages(messages)
+        if expected != turn.index:
+            raise ValueError("教学对话已有更新．请重新选择操作．")
+        progress = turn.progress or Progress()
+        steps = self._steps(conversation)
+        active = self._current_step(conversation, turn.progress, steps)
+        if action == TeachingAction.PRACTICE and active is None:
+            if not steps:
+                steps = self._write_reviewed(
+                    conversation, PRACTICE_NAME, PRACTICE_INSTRUCTION, PRACTICE_REVIEW
+                )
+                if steps is None:
+                    return
+            resumed = (
+                replace(progress, paused=False)
+                if progress.step < len(steps)
+                else Progress()
+            )
+            self._show_step(conversation, steps, resumed)
+        elif action == TeachingAction.PAUSE and active:
+            self._say(
+                conversation,
+                "已暂停分步练习．",
+                progress=replace(progress, paused=True),
+            )
+        elif action == TeachingAction.SKIP and active:
+            self._show_step(
+                conversation, steps, Progress(progress.step + 1), "已跳过此题．"
+            )
+        elif (
+            action == TeachingAction.PREREQUISITE
+            and turn.index >= 0
+            and not turn.prerequisite
+        ):
+            self._tutor(
+                conversation,
+                messages,
+                f"{PREREQUISITE_PROMPT}\n当前题目：{turn.question}"
+                if turn.question
+                else PREREQUISITE_PROMPT,
+                ask_prerequisite=True,
+                resume=active,
+                steer=False,
+            )
+        elif turn.question and action in (TeachingAction.HINT, TeachingAction.EXPLAIN):
+            if active and not turn.prerequisite:
+                if action == TeachingAction.EXPLAIN:
+                    self._show_step(
+                        conversation, steps, Progress(progress.step + 1), active.answer
+                    )
+                elif progress.hint < len(active.hints):
+                    self._say(
+                        conversation,
+                        active.hints[progress.hint],
+                        question=active.question,
+                        progress=replace(progress, hint=progress.hint + 1),
+                        show_question=False,
+                    )
+                else:
+                    self._say(
+                        conversation,
+                        "提示已用完．可继续作答或选择「直接讲解」．",
+                        question=active.question,
+                        show_question=False,
+                    )
+            else:
+                direction = (
+                    "给出一个提示，不给答案．"
+                    if action == TeachingAction.HINT
+                    else "直接讲解这道题并说明依据．"
+                )
+                self._tutor(
+                    conversation,
+                    messages,
+                    f"{direction}\n题目：{turn.question}",
+                    resume=active,
+                    preserve_question=turn if action == TeachingAction.HINT else None,
+                    steer=False,
+                )
+        else:
+            raise ValueError("教学对话没有可执行的题目操作．")
+
+    def _assess(
+        self,
+        conversation: Conversation,
+        messages: list[dict],
+        progress: Progress,
+        step: Step,
+        text: str,
+    ) -> None:
+        with self._session(
+            conversation, FileWorkspace(), role=ASSESS_ROLE, system=ASSESS_PROMPT
+        ) as run:
+            result = self._run(conversation, run, assessment_input(step, text))
+        if run.interrupted:
+            return
+        if result.error:
+            raise RuntimeError(result.error)
+        try:
+            verdict = Verdict(result.final_message.strip())
+        except ValueError as exc:
+            raise ValueError("未能评阅答案．请重试．") from exc
+        if verdict == Verdict.CORRECT:
+            self._show_step(
+                conversation,
+                self._steps(conversation),
+                Progress(progress.step + 1),
+                "答对了．",
+            )
+        elif verdict == Verdict.QUESTION:
+            self._tutor(
+                conversation,
+                messages,
+                f"练习题：{step.question}\n学生消息：{text}",
+                resume=step,
+                steer=False,
+            )
+        else:
+            feedback = (
+                "思路正确，请补充依据．"
+                if verdict == Verdict.PARTIAL
+                else "还没有答到关键点．可以继续尝试或请求提示．"
+            )
+            self._say(
+                conversation, feedback, question=step.question, show_question=False
             )
 
-    def _generate_plan(self, conversation: Conversation) -> None:
-        with TemporaryDirectory(prefix="skipper-teaching-") as root:
-            directory = Path(root)
-            workspace = self._source(conversation, directory)
-            candidate = directory / PLAN_NAME
-            candidate.touch()
-            workspace.register(PLAN_NAME, candidate)
-            published = FileWorkspace({PLAN_NAME: conversation.directory / PLAN_NAME})
-            with self._session(conversation, workspace, planning=True) as active:
-                result = self._run(conversation, active, PLAN_INSTRUCTION)
-                with self._lock:
-                    if active.interrupted or self._stopping:
-                        return
-                    if result.error:
-                        raise RuntimeError(result.error)
-                    if not result.review_passed:
-                        raise RuntimeError("教案未通过审阅．")
-                    plan = candidate.read_text("utf-8")
-                    if not plan.strip():
-                        raise RuntimeError("教案为空．请重新生成．")
-                    published.write(PLAN_NAME, plan)
+    @staticmethod
+    def _steps(conversation: Conversation) -> list[Step]:
+        try:
+            return parse_steps(
+                (conversation.directory / PRACTICE_NAME).read_text("utf-8")
+            )
+        except FileNotFoundError:
+            return []
+
+    def _current_step(
+        self,
+        conversation: Conversation,
+        progress: Progress | None,
+        steps: list[Step] | None = None,
+    ) -> Step | None:
+        if progress is None or progress.paused:
+            return None
+        if steps is None:
+            steps = self._steps(conversation)
+        return steps[progress.step] if progress.step < len(steps) else None
+
+    def _show_step(
+        self,
+        conversation: Conversation,
+        steps: list[Step],
+        progress: Progress,
+        message: str = "",
+    ) -> None:
+        if progress.step < len(steps):
+            self._say(
+                conversation,
+                message,
+                question=steps[progress.step].question,
+                progress=progress,
+            )
+        else:
+            text = "\n\n".join(filter(None, (message, "分步练习已完成．")))
+            self._say(conversation, text, progress=progress)
+
+    def _say(
+        self,
+        conversation: Conversation,
+        text: str,
+        *,
+        question: str = "",
+        prerequisite: bool = False,
+        progress: Progress | None = None,
+        show_question: bool = True,
+    ) -> None:
+        data: dict[str, Any] = {}
+        if question:
+            data["question"] = question
+        if prerequisite:
+            data["prerequisite"] = True
+        if progress is not None:
+            data["practice"] = asdict(progress)
+        self.conversations.append(
+            conversation.id,
+            "assistant",
+            "\n\n".join(filter(None, (text, question if show_question else ""))),
+            data=data,
+        )

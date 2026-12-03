@@ -1645,7 +1645,7 @@ class NotesPipeline:
             instruction = messages[0]
         try:
             if messages is None and review_enabled:
-                instruction += "\n保存文稿后调用 review_notes．核对审阅依据后修订，每次修改后必须再次调用，直到审阅通过．"
+                instruction += "\n保存文稿后调用 request_review．核对审阅依据后修订，每次修改后必须再次调用，直到审阅通过．"
             result = self._agent_run(
                 sid,
                 writer.id,

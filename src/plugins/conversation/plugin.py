@@ -59,7 +59,7 @@ class Conversation:
 
 ConversationWork = Callable[[Conversation], None]
 SendHandler = Callable[[Conversation, str], None]
-ControlsHandler = Callable[[Conversation], list[dict[str, Any]]]
+ControlsHandler = Callable[[Conversation, list[dict[str, Any]]], list[dict[str, Any]]]
 InterruptHandler = Callable[[Conversation, str], bool]
 
 
@@ -375,21 +375,25 @@ class _Conversations:
                 row["text"] for row in conversation.messages() if row["role"] == "user"
             )
 
-    def append(self, conversation_id, role, text) -> None:
+    def append(self, conversation_id, role, text, *, data=None) -> None:
         with self._lock:
             conversation = self._items.get(str(conversation_id))
             if conversation is None:
                 return
-            self._write_message(conversation, role, text)
+            self._write_message(conversation, role, text, data=data)
         self.ctx.ui.refresh("conversation")
 
     @staticmethod
-    def _write_message(conversation: Conversation, role: str, text: str) -> None:
+    def _write_message(
+        conversation: Conversation, role: str, text: str, *, data=None
+    ) -> None:
         entry = {
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
             "role": str(role),
             "text": str(text),
         }
+        if data:
+            entry["data"] = data
         with conversation.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -539,13 +543,13 @@ class _Conversations:
             {
                 "type": BlockType.HTML,
                 "id": "conversation.messages",
-                "html": '<div class="markdown prose conv-messages">'
+                "html": f'<div class="markdown prose conv-messages" data-kind="{html.escape(conversation.kind, quote=True)}">'
                 + "".join(bubbles)
                 + "</div>",
             }
         )
         if provider is not None and provider.controls is not None:
-            blocks.extend(provider.controls(conversation))
+            blocks.extend(provider.controls(conversation, entries))
         status = ""
         if queued:
             status = f"正在处理请求（{queued} 条消息等待处理）"

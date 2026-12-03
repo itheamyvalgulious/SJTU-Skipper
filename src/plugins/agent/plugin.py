@@ -134,6 +134,8 @@ class AgentService:
                 )
             context["text"] = arguments["text"]
             context["tool_calls"] = arguments["tool_calls"]
+            if reviewer:
+                context["review_targets"] = tuple(session.meta["review"]["targets"])
             result = hook.handler(context)
             if result is not None and (
                 not isinstance(result, dict)

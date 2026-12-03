@@ -1079,7 +1079,7 @@ export class Runtime {
           ]),
         ];
         const available = new Set([
-          ...Object.values(WorkspaceTool).filter((name) => name !== WorkspaceTool.REVIEW_NOTES),
+          ...Object.values(WorkspaceTool).filter((name) => name !== WorkspaceTool.REQUEST_REVIEW),
           ...customTools.map((tool) => tool.name),
         ]);
         const unique = new Set<string>();
@@ -1087,7 +1087,7 @@ export class Runtime {
           if (
             unique.has(tool.name) ||
             (Object.values(WorkspaceTool).includes(tool.name as WorkspaceTool) &&
-              tool.name !== WorkspaceTool.REVIEW_NOTES)
+              tool.name !== WorkspaceTool.REQUEST_REVIEW)
           )
             throw new Error(`Duplicate tool: ${tool.name}`);
           unique.add(tool.name);
@@ -1397,7 +1397,7 @@ export class Runtime {
             if (conversation.review?.exhausted())
               throw new Error("The saved files did not pass review within the round limit.");
             prompts = [
-              "The saved files do not have a passing review. Call review_notes. Address its findings. Obtain approval for the saved files before you finish.",
+              "The saved files do not have a passing review. Call request_review. Address its findings. Obtain approval for the saved files before you finish.",
             ];
             continue;
           }

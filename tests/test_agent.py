@@ -906,7 +906,7 @@ def test_extensions_reject_tool_collisions(tmp_path):
                     id="second", roles=("default",), tools=(_custom_tool(),)
                 ),
             )
-        for reserved in ("read", "grep", "glob", "edit", "write", "review_notes"):
+        for reserved in ("read", "grep", "glob", "edit", "write", "request_review"):
             with pytest.raises(ValueError, match="reserved tool"):
                 agent.register_extension(
                     "reserved",
@@ -1025,6 +1025,7 @@ def test_hook_order_and_reviewer_snapshot(tmp_path):
                 "workspace": {"extra.md": str(extra)},
                 "text": "report",
                 "tool_calls": calls,
+                "review_targets": ("extra.md",),
             }
             for context in seen
         )

@@ -469,7 +469,7 @@ ctx.llm.unregister_roles(ctx.plugin_id)
 
 插件通过 `AgentExtension.roles` 选择扩展生效的角色，可追加提示词、工具和结束钩子．角色 ID 必须已注册．
 
-内置 `note_check_stc` 插件使用此接口向 `note_chunk`、`note_writer`、`note_review` 追加共用表达规则，并只向 `note_review` 注册 `note_check_stc` 工具和结束钩子．设置 `note_check_stc.enabled` 默认为 `true`，关闭或卸载后不影响普通笔记流程；已创建会话保留原快照．工具接受 `{"path": "note_knowledge.md"}`，只读解析授权文件，返回 `file`、`errors`、`warnings` 和含位置、规则、原文、原因与建议的 `issues`．结束钩子要求本轮至少成功检查一份受审笔记，文件读取失败和检查来源文件不计入；诊断不直接决定审阅通过与否．
+`document_stc` 为分段笔记、完整笔记、教案及分步练习的文稿写作与审阅提供 STC 规则．`check_stc` 只供审阅角色使用．工具按工作区逻辑文件名读取 Markdown 或 JSON 文稿，返回含位置的 JSON 报告．审阅前必须检查全部审阅目标；诊断不直接决定审阅结论．
 
 ```python
 from core.agent_extensions import AgentExtension, AgentExtensionTool, AgentCompletionHook
@@ -529,7 +529,7 @@ agent.register_extension(ctx.plugin_id, AgentExtension(
 注册约束如下：
 
 - `(owner, id)` 扩展键不得重复．
-- 角色重叠的扩展不得使用相同工具名．`read`、`grep`、`glob`、`edit`、`write` 和 `review_notes` 为保留名称．
+- 角色重叠的扩展不得使用相同工具名．`read`、`grep`、`glob`、`edit`、`write` 和 `request_review` 为保留名称．
 - 同一所有者在重叠角色中的钩子 ID 不得重复．所有者和钩子 ID 不得包含 `/`．
 - 不同角色可使用相同工具名或钩子 ID．
 
@@ -542,6 +542,7 @@ agent.register_extension(ctx.plugin_id, AgentExtension(
 - 公共字段：`session_id: str`、`role: str` 和 `workspace: dict[str, str]`．
 - 工具字段：`parameters`，内容为模型提交的参数．
 - 钩子字段：`text: str` 和 `tool_calls: list[dict]`．
+- 审阅结束钩子还接收 `review_targets: tuple[str, ...]`，列出本轮需要审阅的逻辑文件名．
 - 每条工具调用包含 `name`、`arguments` 和 `result`．`tool_calls` 覆盖本次运行及钩子要求的继续执行，下次运行前清空．
 
 `workspace` 将授权逻辑文件名映射到运行时路径，可能指向临时文件或审阅快照．回调期间必须使用这些路径，不得保留到回调结束之后．处理函数运行在回调工作线程，而非 IPC 读取线程；不同会话的处理函数可能并发执行．
@@ -574,7 +575,7 @@ meta = {
 }
 ```
 
-目标和来源使用工作区逻辑文件名，每个文件都必须已获工作区授权．审阅快照、内容摘要和报告路径校验包含全部目标．目标或来源变化会使原审阅批准失效．笔记流水线以全部 `NOTE_HEADERS` 文件为目标，以 `SOURCE_FILENAME` 为来源；写作 Agent 通过 `review_notes` 请求审阅．
+写作 Agent 使用 `request_review` 审阅工作区中的文稿．目标和来源使用已获授权的逻辑文件名．审阅快照、内容摘要和报告路径校验包含全部目标．目标或来源变化会使原审阅批准失效．
 
 创建和重开请求使用 `role` 选择角色，并包含以下 `extensions` 对象：
 

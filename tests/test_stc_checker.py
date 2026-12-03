@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from plugins.note_check_stc.checker import check_file
+from plugins.document_stc.checker import check_file
 
 DEFAULT_AVOID = json.loads(
-    (Path(__file__).parents[1] / "src/plugins/note_check_stc/avoid.json").read_text(
+    (Path(__file__).parents[1] / "src/plugins/document_stc/avoid.json").read_text(
         encoding="utf-8"
     )
 )
@@ -139,3 +139,15 @@ def test_missing_file_raises(tmp_path):
         check_file(
             tmp_path / "missing.md", name="notes/missing.md", avoid=DEFAULT_AVOID
         )
+
+
+def test_json_checks_text_values_and_reports_source_line(tmp_path):
+    path = tmp_path / "practice.json"
+    path.write_text(
+        '{\n  "显著。": ["显著。", "普通文本．"],\n  "answer": "结果\\u3002"\n}\n',
+        "utf-8",
+    )
+    report = check_file(path, name=path.name, avoid=DEFAULT_AVOID)
+    assert [
+        (issue["line"], issue["col"], issue["match"]) for issue in report["issues"]
+    ] == [(2, 11, "显著"), (2, 11, "。"), (3, 13, "。")]

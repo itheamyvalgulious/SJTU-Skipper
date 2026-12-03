@@ -60,7 +60,7 @@ export enum WorkspaceTool {
   GLOB = "glob",
   EDIT = "edit",
   WRITE = "write",
-  REVIEW_NOTES = "review_notes",
+  REQUEST_REVIEW = "request_review",
 }
 
 export enum ReasoningMode {

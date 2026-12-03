@@ -1,5 +1,6 @@
 """Find STC review candidates without changing source text."""
 
+import json
 import re
 from pathlib import Path
 
@@ -31,6 +32,7 @@ _PROTECTED = re.compile(
     r"「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|\"[^\"\n]*\"|'[^'\n]*'",
     re.DOTALL,
 )
+_JSON_STRING = re.compile(r'"(?:\\.|[^"\\])*"(?P<key>\s*:)?')
 _ANTI_ECHO = (
     (
         re.compile(
@@ -134,7 +136,31 @@ def _mask_source(text):
 def check_file(path: Path, *, name: str, avoid: list) -> dict:
     """Return heuristic review candidates with one-based source positions."""
     text = path.read_text(encoding="utf-8")
+    if Path(name).suffix.lower() == ".json":
+        return _check_json(text, name, avoid)
+    return _report(name, _issues(text, _entries(avoid)))
+
+
+def _check_json(text, name, avoid):
+    json.loads(text)
     entries = _entries(avoid)
+    issues = []
+    line, previous = 1, 0
+    for token in _JSON_STRING.finditer(text):
+        if token["key"]:
+            continue
+        start = token.start()
+        line += text.count("\n", previous, start)
+        previous = start
+        value = json.loads(token[0])
+        for issue in _issues(value, entries):
+            issue["line"] = line
+            issue["col"] = start - text.rfind("\n", 0, start)
+            issues.append(issue)
+    return _report(name, issues)
+
+
+def _issues(text, entries):
     masked, quote_issues = _mask_source(text)
     lines = text.splitlines()
     issues = []
@@ -238,6 +264,10 @@ def check_file(path: Path, *, name: str, avoid: list) -> dict:
         offset += len(row)
 
     issues.sort(key=lambda issue: (issue["line"], issue["col"]))
+    return issues
+
+
+def _report(name, issues):
     return {
         "file": name,
         "errors": sum(issue["level"] == "error" for issue in issues),

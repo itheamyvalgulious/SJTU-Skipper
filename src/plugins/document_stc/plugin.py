@@ -17,12 +17,12 @@ from core.settings_spec import SettingType, SettingsSpec
 from .checker import check_file
 from .prompts import CHUNK, COMMON, REVIEW, WRITER
 
-TOOL_NAME = "note_check_stc"
-ENABLED_KEY = "note_check_stc.enabled"
-AVOID_KEY = "note_check_stc.avoid"
+TOOL_NAME = "check_stc"
+ENABLED_KEY = "document_stc.enabled"
+AVOID_KEY = "document_stc.avoid"
 
 
-def check_note(context, *, settings):
+def check_document(context, *, settings):
     name = context["parameters"].get("path")
     workspace = context["workspace"]
     if not isinstance(name, str) or name not in workspace:
@@ -46,7 +46,8 @@ def check_note(context, *, settings):
     }
 
 
-def require_check(context, *, targets):
+def require_check(context):
+    pending = set(context.get("review_targets", ()))
     for call in context["tool_calls"]:
         if call.get("name") != TOOL_NAME:
             continue
@@ -54,41 +55,31 @@ def require_check(context, *, targets):
         if not isinstance(result, dict) or result.get("isError"):
             continue
         report = result.get("details")
-        if (
-            isinstance(report, dict)
-            and "error" not in report
-            and isinstance(report.get("issues"), list)
-            and report.get("file") in targets
-            and report.get("file") in context["workspace"]
-        ):
-            return None
-    return {
-        "continue": "本轮尚未成功调用 note_check_stc．使用工作区逻辑文件名检查受审笔记后再返回报告．"
-    }
+        if isinstance(report, dict) and isinstance(report.get("issues"), list):
+            pending.discard(report.get("file"))
+    if pending:
+        paths = "、".join(sorted(pending))
+        return {"continue": f"使用 check_stc 检查以下受审文件后再提交报告：{paths}．"}
 
 
-class NoteCheckSTCPlugin(Plugin):
-    id = "note_check_stc"
-    requires = ("settings", "agent", "notes")
+class DocumentSTCPlugin(Plugin):
+    id = "document_stc"
+    requires = ("settings", "agent")
+    optional_requires = ("notes", "teaching")
 
     def setup(self, ctx: PluginContext) -> None:
         self.ctx = ctx
         self.agent = ctx.require("agent")
         self.settings = ctx.require("settings")
-        self.targets = tuple(
-            name for name, _ in ctx.require("notes").note_files().values()
-        )
         self._lock = threading.RLock()
         self._enabled = False
         self.settings.register(
             SettingsSpec(
                 key=ENABLED_KEY,
-                label="启用 STC 笔记检查",
+                label="启用 STC 文稿检查",
                 type=SettingType.BOOL,
                 default=True,
-                group="笔记",
-                section="审阅",
-                description="关闭后，新建或重开的笔记会话不再附加 STC 规则和检查工具．",
+                group="文稿检查",
                 order=120,
             ),
             plugin_id=self.id,
@@ -101,8 +92,7 @@ class NoteCheckSTCPlugin(Plugin):
                 default=json.loads(
                     Path(__file__).with_name("avoid.json").read_text(encoding="utf-8")
                 ),
-                group="笔记",
-                section="审阅",
+                group="文稿检查",
                 description="JSON 数组，每项包含 avoid、type、why、use．保存后下次检查生效．",
                 order=121,
             ),
@@ -117,33 +107,50 @@ class NoteCheckSTCPlugin(Plugin):
 
     def _sync_enabled(self) -> None:
         with self._lock:
-            enabled = self.settings.get(ENABLED_KEY)
+            enabled = bool(self.settings.get(ENABLED_KEY))
             if enabled == self._enabled:
                 return
             if enabled:
-                self.agent.register_extension(
-                    self.id,
-                    AgentExtension(
-                        id="rules",
-                        roles=("note_chunk", "note_writer", "note_review"),
-                        prompt=COMMON,
-                    ),
+                registered = {role["id"] for role in self.agent.list_roles()}
+                writers = tuple(
+                    role
+                    for role in ("note_chunk", "note_writer", "teaching_plan")
+                    if role in registered
                 )
+                reviewers = tuple(
+                    role
+                    for role in ("note_review", "teaching_review")
+                    if role in registered
+                )
+                if writers or reviewers:
+                    self.agent.register_extension(
+                        self.id,
+                        AgentExtension(
+                            id="rules",
+                            roles=(*writers, *reviewers),
+                            prompt=COMMON,
+                        ),
+                    )
                 for role, prompt in (("note_chunk", CHUNK), ("note_writer", WRITER)):
+                    if role not in registered:
+                        continue
                     self.agent.register_extension(
                         self.id, AgentExtension(id=role, roles=(role,), prompt=prompt)
                     )
+                if not reviewers:
+                    self._enabled = enabled
+                    return
                 self.agent.register_extension(
                     self.id,
                     AgentExtension(
                         id="review",
-                        roles=("note_review",),
+                        roles=reviewers,
                         prompt=REVIEW,
                         tools=(
                             AgentExtensionTool(
                                 name=TOOL_NAME,
-                                label="STC 笔记检查",
-                                description="只读检查一个授权 Markdown 笔记文件，返回含位置、规则和建议的 JSON 诊断．",
+                                label="STC 文稿检查",
+                                description="只读检查一个授权 Markdown 文件或 JSON 文稿中的文本值，返回含位置、规则和建议的 JSON 报告．",
                                 parameters={
                                     "type": "object",
                                     "properties": {
@@ -152,13 +159,13 @@ class NoteCheckSTCPlugin(Plugin):
                                     "required": ["path"],
                                     "additionalProperties": False,
                                 },
-                                handler=partial(check_note, settings=self.settings),
+                                handler=partial(check_document, settings=self.settings),
                             ),
                         ),
                         completion_hooks=(
                             AgentCompletionHook(
                                 id="check",
-                                handler=partial(require_check, targets=self.targets),
+                                handler=require_check,
                             ),
                         ),
                     ),

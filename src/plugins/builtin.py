@@ -23,7 +23,7 @@ def builtin_plugins(config: AppConfig) -> list["Plugin"]:
     from .llm_core.plugin import LLMPlugin
     from .notes import NotesPlugin
     from .preference.plugin import PreferencePlugin
-    from .note_check_stc import NoteCheckSTCPlugin
+    from .document_stc import DocumentSTCPlugin
     from .reader.plugin import ReaderPlugin
     from .settings.plugin import SettingsPlugin
     from .teaching.plugin import TeachingPlugin
@@ -46,8 +46,8 @@ def builtin_plugins(config: AppConfig) -> list["Plugin"]:
         plugins.append(VLMPlugin())
     if config.enable_notes:
         plugins.append(NotesPlugin())
-        plugins.append(NoteCheckSTCPlugin())
     plugins.append(PreferencePlugin())
     plugins.append(LearningPlugin())
     plugins.append(TeachingPlugin())
+    plugins.append(DocumentSTCPlugin())
     return plugins

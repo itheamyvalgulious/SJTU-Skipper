@@ -5,11 +5,13 @@ import pytest
 from config import load_config
 from core.runtime import build_runtime
 from plugins.agent import AgentPlugin
-from plugins.note_check_stc import NoteCheckSTCPlugin
-from plugins.note_check_stc.plugin import AVOID_KEY, ENABLED_KEY, TOOL_NAME
+from plugins.conversation import ConversationPlugin
+from plugins.document_stc import DocumentSTCPlugin
+from plugins.document_stc.plugin import AVOID_KEY, ENABLED_KEY, TOOL_NAME
 from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin
+from plugins.teaching import TeachingPlugin
 from test_agent import CallbackRuntime, StubLLMPlugin
 
 
@@ -25,7 +27,9 @@ def stc_runtime(tmp_path):
             AgentPlugin(),
             ReaderPlugin(),
             NotesPlugin(),
-            NoteCheckSTCPlugin(),
+            ConversationPlugin(),
+            TeachingPlugin(),
+            DocumentSTCPlugin(),
         ],
     )
     runtime.start()
@@ -59,7 +63,7 @@ def callback(sdk, session, workspace, kind, name, **arguments):
     return sdk.callback_handler(
         {
             "session_id": session.id + "-review",
-            "role": "note_review",
+            "role": sdk.sessions[session.id]["meta"]["review"]["role"],
             "kind": kind,
             "name": name,
             "arguments": {"workspace": workspace, **arguments},
@@ -75,7 +79,7 @@ def test_check_gate_requires_success_on_note(stc_runtime, tmp_path):
         session,
         workspace,
         "completion_hook",
-        "note_check_stc/check",
+        "document_stc/check",
         text="{}",
         tool_calls=calls,
     )
@@ -119,7 +123,7 @@ def test_disable_preserves_live_callback(stc_runtime, tmp_path):
     assert [
         tool["name"] for tool in sdk.sessions[restored.id]["extensions"]["tools"]
     ] == [TOOL_NAME]
-    runtime.plugins.unload("note_check_stc")
+    runtime.plugins.unload("document_stc")
     plain = agent.create_session("unloaded", role="note_review")
     assert sdk.sessions[plain.id]["extensions"]["tools"] == []
 
@@ -194,3 +198,64 @@ def test_invalid_dictionary_reports_tool_error(stc_runtime, tmp_path, entries):
     )
     assert result["isError"]
     assert "avoid、type、why 和 use" in result["details"]["error"]
+
+
+def test_teaching_review_checks_targets_not_sources(stc_runtime, tmp_path):
+    _, agent, sdk = stc_runtime
+    files = {
+        "plan.md": "先复习集合。",
+        "practice.json": '[{"question":"求交集。"}]',
+        "source.md": "课堂来源．",
+    }
+    workspace = {}
+    for name, text in files.items():
+        path = tmp_path / name
+        path.write_text(text, "utf-8")
+        workspace[name] = str(path)
+    session = agent.create_session(
+        "teacher",
+        role="teaching_plan",
+        files=workspace,
+        meta={
+            "review": {
+                "role": "teaching_review",
+                "targets": ["plan.md", "practice.json"],
+                "sources": ["source.md"],
+            }
+        },
+    )
+    extensions = sdk.sessions[session.id]["extensions"]
+    assert any("STC 表达规则" in prompt for prompt in extensions["prompts"])
+    assert not extensions["tools"]
+    assert [tool["name"] for tool in extensions["reviewer"]["tools"]] == [TOOL_NAME]
+
+    def check(path):
+        return {
+            "name": TOOL_NAME,
+            "result": callback(
+                sdk, session, workspace, "tool", TOOL_NAME, parameters={"path": path}
+            ),
+        }
+
+    def finish(calls):
+        return callback(
+            sdk,
+            session,
+            workspace,
+            "completion_hook",
+            "document_stc/check",
+            text="{}",
+            tool_calls=calls,
+        )
+
+    plan = check("plan.md")
+    assert "practice.json" in finish([plan, check("source.md")])["continue"]
+    practice = check("practice.json")
+    assert [issue["match"] for issue in practice["result"]["details"]["issues"]] == [
+        "。"
+    ]
+    assert finish([plan, practice]) is None
+    tutor = agent.create_session("tutor", role="teaching")
+    assert not sdk.sessions[tutor.id]["extensions"]["prompts"]
+    assert not sdk.sessions[tutor.id]["extensions"]["tools"]
+    assert not sdk.sessions[tutor.id]["extensions"]["completion_hooks"]
