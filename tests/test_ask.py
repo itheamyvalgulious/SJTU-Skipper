@@ -402,4 +402,4 @@ def test_chunk_question_depends_on_its_prepare_source_not_final_notes(
         },
     )
     phase = next(p for p in ctx.scheduler.snapshot().phases if p.phase == "ask")
-    assert phase.depends_on == ["prepare"]
+    assert [(d.key.phase, d.mode) for d in phase.depends_on] == [("prepare", "hard")]

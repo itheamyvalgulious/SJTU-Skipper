@@ -32,6 +32,7 @@ class STTEventType(StrEnum):
 
 RETRY_STATUSES = frozenset((429, 502, 503, 504))
 DEFAULT_MAX_ATTEMPTS = 5
+DEFAULT_SERVER_URL = "http://127.0.0.1:8766"
 CANCELLED = "The STT request was cancelled."
 _TEMPORARY_ERRNOS = frozenset(
     (
@@ -178,7 +179,7 @@ class STTStream:
 
 
 class STTClient:
-    """Compatible HTTP/WebSocket STT service adapter.
+    """Compatible HTTP/WebSocket STT service adapter with custom base_url & API Key support.
 
     Reuse one HTTP pool for concurrent uploads and track active streams.
     """
@@ -192,21 +193,35 @@ class STTClient:
         self,
         server_url: str,
         *,
+        api_key: str = "",
         timeout: float = 60.0,
         language: str = "Chinese",
         context: str = "",
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         transport: httpx2.BaseTransport | None = None,
     ) -> None:
-        self.server_url = server_url.rstrip("/")
+        self.server_url = server_url.strip().rstrip("/")
+        self.api_key = str(api_key or "").strip()
         self.timeout = timeout
         self._language = language
         self._context = context
         self._max_attempts = max_attempts
-        self._http = httpx2.Client(timeout=timeout, transport=transport)
+        self._http = httpx2.Client(
+            timeout=timeout,
+            transport=transport,
+            headers=self.auth_headers(),
+        )
         self._cancel = threading.Event()
         self._lock = threading.Lock()
         self._streams: set[STTStream] = set()
+
+    def auth_headers(self) -> dict[str, str]:
+        if not self.api_key:
+            return {}
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "X-API-Key": self.api_key,
+        }
 
     @staticmethod
     def configured(get: Any) -> bool:
@@ -218,6 +233,7 @@ class STTClient:
             "endpoint": str(get("stt.server_url") or ""),
             "model": "",
             "language": str(get("stt.language") or ""),
+            "has_api_key": bool(str(get("stt.api_key") or "").strip()),
             "missing": "兼容 STT 服务地址为空",
         }
 
@@ -227,6 +243,7 @@ class STTClient:
     ) -> STTClient:
         return cls(
             str(get("stt.server_url") or ""),
+            api_key=str(get("stt.api_key") or ""),
             timeout=timeout,
             language=str(get("stt.language")),
             max_attempts=attempt_limit(get),
@@ -266,7 +283,9 @@ class STTClient:
     ) -> dict[str, Any]:
         try:
             response = self._http.post(
-                self.server_url + "/v1/transcriptions", files=files
+                self.server_url + "/v1/transcriptions",
+                files=files,
+                headers=self.auth_headers(),
             )
         except httpx2.HTTPError as exc:
             raise STTError(
@@ -303,14 +322,17 @@ class STTClient:
                 "",
             )
         )
+        headers = self.auth_headers()
+        connect_kwargs: dict[str, Any] = {
+            "open_timeout": self.timeout,
+            "close_timeout": 1,
+            "max_size": 1024 * 1024,
+            "max_queue": 16,
+        }
+        if headers:
+            connect_kwargs["additional_headers"] = headers
         try:
-            socket = connect(
-                url,
-                open_timeout=self.timeout,
-                close_timeout=1,
-                max_size=1024 * 1024,
-                max_queue=16,
-            )
+            socket = connect(url, **connect_kwargs)
         except InvalidStatus as exc:
             raise STTError(str(exc), status_code=exc.response.status_code) from exc
         except InvalidMessage as exc:

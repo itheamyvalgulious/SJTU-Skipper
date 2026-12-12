@@ -183,6 +183,8 @@ export const generateInputSchema = type({
   "+": "reject",
   messages: systemMessageSchema.or(conversationMessageSchema).array().atLeastLength(1),
   "role?": agentRoleSchema,
+  "selector?": nonemptyString,
+  "user_id?": nonemptyString,
   "class_id?": nonemptyString,
   "session_id?": "string | null",
   "system_prompt?": "string",
@@ -344,6 +346,8 @@ export type SessionExtensions = typeof extensionsSchema.infer;
 export interface CreateSessionInput {
   id: string;
   role?: string;
+  selector?: string;
+  user_id?: string;
   class_id?: string;
   extensions?: SessionExtensions;
   prompt?: string;

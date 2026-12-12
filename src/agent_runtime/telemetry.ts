@@ -119,15 +119,20 @@ export function createSessionTelemetry(options: {
   sessionId: string;
   role: string;
   classId: string | null;
+  userId?: string | null;
   hasPricing: (providerId: string, modelId: string) => boolean;
 }): AgentTelemetryConfig {
-  const attributes = {
+  const metricBaseAttributes = {
     "sjtu_skipper.role": options.role,
     ...(options.classId ? { "sjtu_skipper.class_id": options.classId } : {}),
   };
+  const spanAttributes = {
+    ...metricBaseAttributes,
+    ...(options.userId ? { "sjtu_skipper.user_id": options.userId } : {}),
+  };
   return {
     captureMessageContent: false,
-    attributes,
+    attributes: spanAttributes,
     agent: { id: options.sessionId, name: options.role },
     conversationId: options.sessionId,
     costEstimator: (input) =>
@@ -137,7 +142,7 @@ export function createSessionTelemetry(options: {
     onChatUsage: (event) => {
       const meter = metrics.getMeter("sjtu-skipper");
       const metricAttributes = {
-        ...attributes,
+        ...metricBaseAttributes,
         "gen_ai.operation.name": event.operation,
         "gen_ai.provider.name": event.provider,
         "gen_ai.request.model": event.model,
@@ -165,6 +170,7 @@ export function recordModelCall(options: {
   operation: string;
   role: string;
   classId: string | null;
+  userId?: string | null;
   requestedModel: string;
   message: AssistantMessage;
   durationMs: number;
@@ -190,6 +196,7 @@ export function recordModelCall(options: {
     startTime: endTime - options.durationMs,
     attributes: {
       ...baseAttrs,
+      ...(options.userId ? { "sjtu_skipper.user_id": options.userId } : {}),
       "gen_ai.response.model": message.model,
       "gen_ai.response.finish_reasons": [message.stopReason],
       "gen_ai.usage.input_tokens": message.usage.input,

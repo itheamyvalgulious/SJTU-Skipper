@@ -2,7 +2,8 @@
 
 The bus dispatches events on one dedicated thread, preserving order.  Producers
 (ffmpeg readers, workers, HTTP requests) only enqueue and never block on
-handlers.
+handlers.  Active ``user_id`` context is captured on ``emit`` and restored around
+each handler on the dispatcher thread.
 """
 
 from __future__ import annotations
@@ -12,9 +13,12 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
+
+from .context import get_current_user_id, user_context
 
 logger = logging.getLogger("lecture_agent.events")
 
@@ -141,13 +145,6 @@ class EventBus:
             self._purge_locked(lambda sub: sub.plugin_id == plugin_id)
 
     def _purge_locked(self, predicate: Callable[[Subscription], bool]) -> int:
-        """Remove matching subscriptions from the dispatch lists.
-
-        Deactivating alone leaked a reference (and the closure it captured) for
-        the lifetime of the bus, which matters because plugins are unloaded and
-        hot-reloaded at runtime.
-        """
-
         removed = 0
         for name in list(self._handlers):
             kept: list[Subscription] = []
@@ -183,20 +180,20 @@ class EventBus:
 
     def emit(self, event_type: str | EventType, **payload: Any) -> Event:
         name = str(event_type)
+        data = dict(payload)
+        if name not in (CLOCK_TICK, EVENT_ERROR) and "user_id" not in data:
+            uid = get_current_user_id(default=None)
+            if uid is not None:
+                data["user_id"] = uid
         with self._lock:
             self._event_id += 1
             event = Event(
                 type=name,
-                payload=MappingProxyType(dict(payload)),
+                payload=MappingProxyType(data),
                 ts=time.time(),
                 event_id=self._event_id,
             )
             self._pending += 1
-            if not self._running:
-                # Not started yet: keep the event queued for start(), but make
-                # synchronous flush possible for tests.
-                self._queue.put(event)
-                return event
             self._queue.put(event)
             return event
 
@@ -207,7 +204,6 @@ class EventBus:
         with self._pending_cv:
             while self._pending > 0:
                 if not self._running:
-                    # Drain synchronously when the bus was never started.
                     self._pending_cv.release()
                     try:
                         self._drain_sync()
@@ -263,42 +259,48 @@ class EventBus:
             if event is None:
                 break
             self._dispatch(event)
-        # Drain anything left behind after the sentinel.
         self._drain_sync()
 
     def _dispatch(self, event: Event) -> None:
+        uid = event.payload.get("user_id")
+        ctx_mgr = (
+            user_context(str(uid))
+            if isinstance(uid, str) and uid
+            else nullcontext()
+        )
         try:
             with self._lock:
                 specific = list(self._handlers.get(event.type, ()))
                 wildcard = list(self._any)
             merged = sorted(specific + wildcard, key=lambda s: (-s.priority, s.seq))
             seen: set[int] = set()
-            for sub in merged:
-                if id(sub) in seen:
-                    continue
-                seen.add(id(sub))
-                if not sub.active:
-                    continue
-                if sub.once:
-                    sub.active = False
-                    with self._lock:
-                        self._purge_locked(lambda item, _sub=sub: item is _sub)
-                try:
-                    sub.handler(event)
-                except Exception:
-                    self._logger.exception(
-                        "event handler failed: type=%s plugin=%s",
-                        event.type,
-                        sub.plugin_id or "<anonymous>",
-                    )
-                    if event.type != EVENT_ERROR:
-                        self.emit(
-                            EVENT_ERROR,
-                            source_event=event.type,
-                            plugin_id=sub.plugin_id,
-                            error="handler failed",
-                            event_id=event.event_id,
+            with ctx_mgr:
+                for sub in merged:
+                    if id(sub) in seen:
+                        continue
+                    seen.add(id(sub))
+                    if not sub.active:
+                        continue
+                    if sub.once:
+                        sub.active = False
+                        with self._lock:
+                            self._purge_locked(lambda item, _sub=sub: item is _sub)
+                    try:
+                        sub.handler(event)
+                    except Exception:
+                        self._logger.exception(
+                            "event handler failed: type=%s plugin=%s",
+                            event.type,
+                            sub.plugin_id or "<anonymous>",
                         )
+                        if event.type != EVENT_ERROR:
+                            self.emit(
+                                EVENT_ERROR,
+                                source_event=event.type,
+                                plugin_id=sub.plugin_id,
+                                error="handler failed",
+                                event_id=event.event_id,
+                            )
         finally:
             with self._pending_cv:
                 self._pending = max(0, self._pending - 1)

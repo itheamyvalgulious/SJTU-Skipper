@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, TypedDict
 
 from core.agent_extensions import AgentExtension, AgentExtensionTool
+from core.context import require_user_id
 from core.plugin import Plugin, PluginContext
 
 from .store import Operation, Preference, PreferenceStore, Scope
@@ -14,6 +16,10 @@ ROLE_SCOPES = {
     "note_chunk": Scope.NOTES,
     "note_writer": Scope.NOTES,
     "note_review": Scope.NOTES,
+    "supplement_assess": Scope.NOTES,
+    "supplement_write": Scope.NOTES,
+    "semester_writer": Scope.NOTES,
+    "semester_review": Scope.NOTES,
 }
 
 
@@ -38,10 +44,12 @@ class PreferenceList(TypedDict):
 
 
 class PreferenceService:
-    def __init__(self, store: PreferenceStore) -> None:
-        self._store = store
+    def __init__(self, plugin: PreferencePlugin) -> None:
+        self._plugin = plugin
 
     def list_all(self) -> PreferenceList:
+        store = self._plugin.store
+
         def value(item: Preference | None) -> PreferenceValue | None:
             return (
                 {"text": item.text, "scopes": sorted(item.scopes)}
@@ -52,7 +60,7 @@ class PreferenceService:
         return {
             "confirmed": [
                 {"id": key, "text": item.text, "scopes": sorted(item.scopes)}
-                for key, item in self._store.items()
+                for key, item in store.items()
             ],
             "pending": [
                 {
@@ -60,34 +68,34 @@ class PreferenceService:
                     "before": value(item.before),
                     "after": value(item.after),
                 }
-                for item in self._store.suggestions()
+                for item in store.suggestions()
             ],
         }
 
     def create(self, *, text: str, scope: str) -> dict[str, bool]:
-        self._store.save(Preference(text, frozenset({Scope(scope)})))
+        self._plugin.store.save(Preference(text, frozenset({Scope(scope)})))
         return {"ok": True}
 
     def resolve(self, pref_id: str, accept: bool) -> dict[str, bool]:
-        self._store.resolve(pref_id, accept=accept)
+        self._plugin.store.resolve(pref_id, accept=accept)
         return {"ok": True}
 
     def delete(self, pref_id: str) -> dict[str, bool]:
-        self._store.remove(pref_id)
+        self._plugin.store.remove(pref_id)
         return {"ok": True}
 
 
 class PreferencePlugin(Plugin):
     id = "preference"
     requires = ("agent",)
-    optional_requires = ("ask", "notes")
+    optional_requires = ("ask", "notes", "semester")
     provides = ("preference",)
 
     def setup(self, ctx: PluginContext) -> None:
-        self.store = PreferenceStore(
-            ctx.data_dir / "preference" / "preferences.sqlite3"
-        )
-        ctx.register_service("preference", PreferenceService(self.store))
+        self.ctx = ctx
+        self._stores_lock = threading.RLock()
+        self._stores: dict[str, PreferenceStore] = {}
+        ctx.register_service("preference", PreferenceService(self))
         agent = ctx.require("agent")
         registered = {item["id"] for item in agent.list_roles()}
         context_roles = tuple(role for role in ROLE_SCOPES if role in registered)
@@ -108,6 +116,27 @@ class PreferencePlugin(Plugin):
                     id="suggest", roles=proposal_roles, tools=(self._tool(),)
                 ),
             )
+
+    @property
+    def store(self) -> PreferenceStore:
+        uid = require_user_id()
+        with self._stores_lock:
+            existing = self._stores.get(uid)
+            if existing is None:
+                existing = PreferenceStore(
+                    self.ctx.user_dir(uid) / "preference" / "preferences.sqlite3"
+                )
+                self._stores[uid] = existing
+            return existing
+
+    def teardown(self) -> None:
+        with self._stores_lock:
+            stores = list(self._stores.values())
+            self._stores.clear()
+        for store in stores:
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()
 
     def _context(self, role: str) -> str:
         scope = ROLE_SCOPES[role]

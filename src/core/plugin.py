@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .context import user_classes_dir, user_courses_dir, user_root_dir
 from .events import EventBus
 from .meta import MetaRegistry
 from .services import ServiceRegistry
@@ -193,13 +194,35 @@ class PluginContext:
         extra = " ".join(f"{k}={v!r}" for k, v in fields.items())
         self.logger.log(level, f"{message} {extra}".rstrip())
 
-    def class_dir(self, class_id: str) -> Path:
-        path = self.data_dir / "classes" / class_id
+    def user_dir(self, user_id: str | None = None) -> Path:
+        path = user_root_dir(self.data_dir, user_id)
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def phase_dir(self, class_id: str, phase: str) -> Path:
-        path = self.class_dir(class_id) / "phases" / phase
+    def class_dir(self, class_id: str, *, user_id: str | None = None) -> Path:
+        path = user_classes_dir(self.data_dir, user_id) / class_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def course_dir(self, course_id: str, *, user_id: str | None = None) -> Path:
+        path = user_courses_dir(self.data_dir, user_id) / course_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def phase_dir(
+        self,
+        class_id: str,
+        phase: str,
+        *,
+        scope_kind: str = "class",
+        user_id: str | None = None,
+    ) -> Path:
+        base = (
+            self.course_dir(class_id, user_id=user_id)
+            if scope_kind == "course"
+            else self.class_dir(class_id, user_id=user_id)
+        )
+        path = base / "phases" / phase
         path.mkdir(parents=True, exist_ok=True)
         return path
 

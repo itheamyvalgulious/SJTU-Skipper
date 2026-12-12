@@ -70,6 +70,7 @@ const pluginLoaders: Record<string, () => Promise<{ default: FrontendPlugin }>> 
   scheduler: () => import("../plugins/scheduler"),
   input: () => import("../plugins/input"),
   notes: () => import("../plugins/notes"),
+  semester: () => import("../plugins/semester"),
   reader: () => import("../plugins/reader"),
   ask: () => import("../plugins/ask"),
   agent: () => import("../plugins/agent"),

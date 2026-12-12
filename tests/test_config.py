@@ -18,8 +18,9 @@ def isolate_config(tmp_path: Path, monkeypatch) -> None:
 def test_load_config_defaults_and_dirs(tmp_path: Path) -> None:
     cfg = load_config(data_dir=tmp_path / "agent")
     assert cfg.data_dir == (tmp_path / "agent").resolve()
-    assert cfg.settings_path == cfg.data_dir / "settings.json"
-    assert cfg.classes_dir.exists()
+    assert cfg.settings_path == cfg.data_dir / "users" / "default" / "settings.json"
+    assert cfg.users_dir.exists()
+    assert cfg.runtime_dir.exists()
     assert cfg.cache_dir.exists()
 
 

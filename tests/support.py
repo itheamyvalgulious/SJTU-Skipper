@@ -160,3 +160,48 @@ def plugin_context(tmp_path, plugin_id, *, services=None, llm=None):
         logger=logging.getLogger(f"test.{plugin_id}"),
         scheduler=SchedulerEngine(tmp_path),
     )
+
+
+TEST_MASTER_KEY = "skipper-test-master-key-32-bytes!!"
+
+
+def seed_authenticated_client(
+    runtime: Any,
+    client: Any,
+    *,
+    user_id: str = "u-test-1",
+    canvas_user_id: str = "10001",
+    login_id: str = "student1",
+    display_name: str = "Test Student",
+    canvas_token: str = "test-canvas-token",
+    is_admin: bool = False,
+) -> str:
+    """Seed a user & session in central_db and attach the session cookie to TestClient."""
+    import secrets
+
+    from core.auth import SESSION_COOKIE_NAME, hash_session_token
+
+    auth = runtime.require_auth()
+    encrypted = (
+        auth.secret_box.encrypt(canvas_token, aad=f"canvas:{canvas_user_id}")
+        if canvas_token
+        else ""
+    )
+    user = runtime.central_db.upsert_canvas_user(
+        canvas_user_id,
+        login_id=login_id,
+        display_name=display_name,
+        encrypted_token=encrypted,
+        initial_stt=runtime.config.initial_stt_credits,
+        initial_llm=runtime.config.initial_llm_credits,
+        is_admin=is_admin,
+        explicit_user_id=user_id,
+    )
+    raw_session = secrets.token_urlsafe(32)
+    runtime.central_db.create_session(
+        hash_session_token(raw_session),
+        user["id"],
+        ttl_seconds=auth.session_ttl_seconds,
+    )
+    client.cookies.set(SESSION_COOKIE_NAME, raw_session)
+    return str(user["id"])

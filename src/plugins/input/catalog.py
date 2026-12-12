@@ -1,6 +1,6 @@
 """Catalog abstraction: resolve courses → recordings → stream URLs.
 
-Wraps ``SJTUCatalog`` with settings-driven configuration and caching.
+Wraps ``SJTUCatalog`` with per-user token/settings resolution and caching.
 """
 
 from __future__ import annotations
@@ -28,21 +28,28 @@ class CatalogOperation(StrEnum):
 
 
 class Catalog:
-    """Lazy catalog that reads token/base-url from a settings service."""
+    """Lazy catalog that resolves token/base-url per user."""
 
     def __init__(
         self,
         *,
         settings: Any,
+        token_getter: Callable[[], str] | None = None,
     ) -> None:
         self._settings = settings
+        self._token_getter = token_getter
         self._sjt_cat: SJTUCatalog | None = None
         self._cache: dict[tuple[Any, ...], tuple[float, Any]] = {}
-        # ``_load_tree`` fans out across courses, so lazy client creation and
-        # the TTL cache are touched from several threads.
         self._lock = threading.RLock()
         self._users: dict[SJTUCatalog, int] = {}
         self._retired: set[SJTUCatalog] = set()
+
+    def _resolve_token(self) -> str:
+        if self._token_getter is not None:
+            token = str(self._token_getter() or "").strip()
+            if token:
+                return token
+        return str(self._settings.get("input.canvas_token") or "").strip()
 
     def _cached(
         self, key: tuple[Any, ...], ttl: float, loader: Callable[[SJTUCatalog], T]
@@ -76,15 +83,13 @@ class Catalog:
     def _cat(self) -> SJTUCatalog:
         with self._lock:
             if self._sjt_cat is None:
-                token = str(self._settings.get("input.canvas_token") or "")
+                token = self._resolve_token()
                 base_url = str(self._settings.get("input.canvas_base_url"))
-                # The settings service is the single source of truth; do not fall
-                # back to a hidden environment read here.
                 self._sjt_cat = SJTUCatalog(token=token, base_url=base_url)
             return self._sjt_cat
 
     def has_token(self) -> bool:
-        return bool(self._settings.get("input.canvas_token"))
+        return bool(self._resolve_token())
 
     def list_courses(self) -> list[dict[str, Any]]:
         return self._cached(
@@ -106,8 +111,6 @@ class Catalog:
         )
 
     def get_recording_streams(self, course_id: str, video_id: str) -> dict[str, str]:
-        """Per-view URLs (``"1"``=课堂, ``"2"``=屏幕)."""
-
         return self._cached(
             (CatalogOperation.RECORDING_STREAMS, str(course_id), str(video_id)),
             60.0,

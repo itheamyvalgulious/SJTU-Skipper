@@ -1,6 +1,18 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { Monitor, Moon, PanelLeft, PanelRight, SquareTerminal, Sun } from "@lucide/vue";
+import {
+  Coins,
+  LogOut,
+  Mic,
+  Monitor,
+  Moon,
+  PanelLeft,
+  PanelRight,
+  Sparkles,
+  SquareTerminal,
+  Sun,
+  UserRound,
+} from "@lucide/vue";
 import AppDropdown from "./AppDropdown.vue";
 import AppSelect from "./AppSelect.vue";
 import {
@@ -13,6 +25,15 @@ import { appStore } from "../stores/app";
 const emit = defineEmits<{ togglePanel: [side: "left" | "right"] }>();
 
 const theme = computed(() => appStore.state.themeMode);
+const user = computed(() => appStore.state.user);
+const credits = computed(() => appStore.state.credits);
+const sttMinutesLabel = computed(() => {
+  const sec = Math.max(0, credits.value.stt);
+  const mins = Math.floor(sec / 60);
+  return `${mins} 分 (${sec}s)`;
+});
+const llmCreditsLabel = computed(() => credits.value.llm.toLocaleString());
+
 const themeOptions = [
   { value: "system", label: "系统", icon: Monitor },
   { value: "light", label: "浅色", icon: Sun },
@@ -33,6 +54,9 @@ async function runCommand(command: CommandRegistration): Promise<void> {
   } catch (error) {
     appStore.toast(error instanceof Error ? error.message : String(error), "error");
   }
+}
+async function handleLogout(): Promise<void> {
+  await appStore.logout();
 }
 </script>
 
@@ -83,6 +107,50 @@ async function runCommand(command: CommandRegistration): Promise<void> {
       </AppDropdown>
     </nav>
     <span class="spacer"></span>
+
+    <div
+      v-if="user"
+      class="quota-pills"
+      aria-label="账户额度余额"
+      data-testid="navbar-quota-bar"
+    >
+      <span
+        class="quota-pill"
+        :class="{ exhausted: credits.stt <= 0 }"
+        :title="`语音转写剩余额度：${credits.stt} 秒`"
+        data-testid="quota-stt"
+      >
+        <Mic :size="13" aria-hidden="true" />
+        STT {{ sttMinutesLabel }}
+      </span>
+      <span
+        class="quota-pill"
+        :class="{ exhausted: credits.llm <= 0 }"
+        :title="`LLM/VLM 剩余额度：${credits.llm} credits`"
+        data-testid="quota-llm"
+      >
+        <Sparkles :size="13" aria-hidden="true" />
+        LLM {{ llmCreditsLabel }}
+      </span>
+    </div>
+
+    <AppDropdown
+      v-if="user"
+      :title="user.display_name || user.login_id || `用户 #${user.id}`"
+      :icon="UserRound"
+      compact
+    >
+      <div class="user-summary" data-testid="user-menu-summary">
+        <strong>{{ user.display_name || user.login_id }}</strong>
+        <small>Canvas ID: {{ user.canvas_user_id }}<template v-if="user.is_admin"> · 管理员</template></small>
+        <small class="menu-quota"><Coins :size="12" aria-hidden="true" /> STT {{ credits.stt }}s / LLM {{ llmCreditsLabel }}</small>
+      </div>
+      <button type="button" data-testid="logout-button" @click="handleLogout">
+        <LogOut :size="16" aria-hidden="true" />
+        退出登录
+      </button>
+    </AppDropdown>
+
     <AppSelect
       :model-value="theme"
       :options="themeOptions"
@@ -128,6 +196,44 @@ async function runCommand(command: CommandRegistration): Promise<void> {
   flex-wrap: wrap;
   gap: 2px;
 }
+.quota-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.quota-pill.exhausted {
+  border-color: var(--error);
+  color: var(--error);
+}
+.user-summary {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.user-summary small {
+  color: var(--muted);
+}
+.menu-quota {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
 button {
   display: inline-flex;
   align-items: center;
@@ -156,6 +262,11 @@ button:hover {
     display: flex;
   }
   .page-menu {
+    display: none;
+  }
+}
+@media (max-width: 680px) {
+  .quota-pills {
     display: none;
   }
 }

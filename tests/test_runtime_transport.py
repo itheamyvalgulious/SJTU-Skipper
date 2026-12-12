@@ -149,7 +149,7 @@ def test_close_unblocks_pending_callback(client):
 
 
 def test_role_bootstrap_preserves_saved_selectors(tmp_path):
-    store = SettingsStore(tmp_path / "settings.json")
+    store = SettingsStore(tmp_path / "users" / "default" / "settings.json")
     saved = {
         "default": "lecture/model",
         "first": "lecture/first",
@@ -172,7 +172,7 @@ def test_role_bootstrap_preserves_saved_selectors(tmp_path):
     runtime._persist({"settings": {"roles": normalized}})
     runtime.register_role("two", "second", "Second", input=("text", "image"))
     assert runtime._bootstrap()["roles"]["second"] == "lecture/second"
-    assert "obsolete" not in SettingsStore(tmp_path / "settings.json").get("llm.roles")
+    assert "obsolete" not in SettingsStore(tmp_path / "users" / "default" / "settings.json").get("llm.roles")
 
 
 def test_role_sync_without_deadlock(client):
@@ -191,11 +191,11 @@ def test_role_sync_without_deadlock(client):
     worker.join(3)
     assert not worker.is_alive()
     assert (
-        SettingsStore(client.data_dir / "settings.json").get("llm.roles")["custom"]
+        SettingsStore(client.data_dir / "users" / "default" / "settings.json").get("llm.roles")["custom"]
         == "@default"
     )
     client.unregister_roles("plugin")
-    assert "custom" not in SettingsStore(client.data_dir / "settings.json").get(
+    assert "custom" not in SettingsStore(client.data_dir / "users" / "default" / "settings.json").get(
         "llm.roles"
     )
 
@@ -209,7 +209,7 @@ def test_role_sync_restores_later_registration(client):
     client.register_role("one", "first", "First")
     assert client._saved_role_selectors["first"] == "@second"
     client.register_role("two", "second", "Second")
-    persisted = SettingsStore(client.data_dir / "settings.json").get("llm.roles")
+    persisted = SettingsStore(client.data_dir / "users" / "default" / "settings.json").get("llm.roles")
     assert persisted["first"] == "@second"
     assert persisted["second"] == "lecture/second"
     client._persist({"settings": {"roles": {**persisted, "first": "lecture/updated"}}})
@@ -319,7 +319,7 @@ def test_user_update_replaces_deferred_selector(client):
     )
     client.register_role("two", "second", "Second")
     assert (
-        SettingsStore(client.data_dir / "settings.json").get("llm.roles")["first"]
+        SettingsStore(client.data_dir / "users" / "default" / "settings.json").get("llm.roles")["first"]
         == "lecture/updated"
     )
 

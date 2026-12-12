@@ -21,7 +21,7 @@ class SourceSpec:
 
 def _decode(command: list[str], ctx: StepContext, *, video=False):
     process = subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
 
     def stop():
@@ -38,13 +38,23 @@ def _decode(command: list[str], ctx: StepContext, *, video=False):
                 if not data:
                     break
                 yield data
+        stderr_pipe = getattr(process, "stderr", None)
+        err_bytes = stderr_pipe.read() if stderr_pipe is not None else b""
         code = process.wait()
         if code and not ctx.is_cancelled():
+            err_text = err_bytes.decode("utf-8", "replace")
+            if not video and "does not contain any stream" in err_text:
+                return
             raise OSError(f"Media decoder exited with status {code}")
     finally:
         stop()
         process.wait()
-        process.stdout.close()
+        stdout_pipe = getattr(process, "stdout", None)
+        if stdout_pipe is not None:
+            stdout_pipe.close()
+        stderr_pipe = getattr(process, "stderr", None)
+        if stderr_pipe is not None:
+            stderr_pipe.close()
         remove()
 
 

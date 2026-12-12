@@ -13,6 +13,7 @@ from integrations.manim import web
 from integrations.manim.lecture_video.llm import Client, TransientAPIError
 from integrations.manim.lecture_video.progress import report_stage
 from integrations.manim.model import MANIM_ROLE, configured_model
+from tests.support import TEST_MASTER_KEY, seed_authenticated_client
 
 
 def catalog(inputs=("text", "image")):
@@ -29,16 +30,17 @@ def test_published_notes_api_uses_saved_model_and_publishes_subtitles(tmp_path, 
     for key in ("DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL"):
         monkeypatch.delenv(key, raising=False)
 
-    current = tmp_path / "classes" / "current" / "phases" / "note"
+    user_root = tmp_path / "users" / "u-manim"
+    current = user_root / "classes" / "current" / "phases" / "note"
     current.mkdir(parents=True)
     notes = current / "note_knowledge.md"
     notes.write_text("# 已发布讲义", encoding="utf-8")
-    legacy = tmp_path / "sessions" / "old"
+    legacy = user_root / "sessions" / "old"
     (legacy / "notes").mkdir(parents=True)
     (legacy / "notes" / "note_knowledge.md").write_text("# 旧版讲义", encoding="utf-8")
     (legacy / "manim").mkdir()
     (legacy / "manim" / "video.mp4").write_bytes(b"legacy video")
-    unfinished = tmp_path / "classes" / "draft" / "phases" / "note"
+    unfinished = user_root / "classes" / "draft" / "phases" / "note"
     unfinished.mkdir(parents=True)
     (unfinished / "chunk_note_knowledge.md").write_text("# 分段笔记", encoding="utf-8")
 
@@ -51,7 +53,7 @@ def test_published_notes_api_uses_saved_model_and_publishes_subtitles(tmp_path, 
 
     def generate(input_path, output_root, *, settings, transport):
         assert input_path == notes
-        assert output_root == tmp_path / "manim-runs" / "classes" / "current" / "concise"
+        assert output_root == user_root / "manim-runs" / "classes" / "current" / "concise"
         assert settings.model == "saved/v1"
         assert settings.workers == "all"
         report_stage("分镜并行处理（7 路），已完成 3/7 个镜头")
@@ -76,10 +78,11 @@ def test_published_notes_api_uses_saved_model_and_publishes_subtitles(tmp_path, 
             ctx.register_service("llm", llm)
 
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path),
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
         plugins=[MockLLMPlugin(), web.ManimVideoPlugin()],
     )
     with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-manim", canvas_user_id="99100")
         llm.register_role.assert_called_once_with("manim-video", MANIM_ROLE, "Manim 视频")
         entries = client.get("/api/manim").json()["lectures"]
         assert {item["id"] for item in entries} == {"class:current", "session:old"}

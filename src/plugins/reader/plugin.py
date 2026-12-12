@@ -1,4 +1,4 @@
-"""Read published notes, completed chunks, and active drafts."""
+"""Read published notes, completed chunks, and active drafts across user class & course scopes."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core.context import require_user_id, user_scope_dir
 from core.file_access import path_lock, publication_lock
 from core.plugin import Plugin, PluginContext
 from core.scheduler.models import PhaseRecord
@@ -13,15 +14,17 @@ from core.scheduler.workspace import normalize_rel_path
 
 
 class ReaderService:
-    """Expose class documents and their content."""
+    """Expose class and course documents and their content."""
 
     __slots__ = ("_plugin",)
 
     def __init__(self, plugin: ReaderPlugin) -> None:
         self._plugin = plugin
 
-    def list_documents(self, class_id: str) -> dict[str, list[dict[str, Any]]]:
-        return self._plugin.list_documents(class_id)
+    def list_documents(
+        self, class_id: str, *, scope_kind: str = "class"
+    ) -> dict[str, Any]:
+        return self._plugin.list_documents(class_id, scope_kind=scope_kind)
 
     def get_content(
         self,
@@ -31,9 +34,15 @@ class ReaderService:
         path: str,
         *,
         step_id: str | None = None,
+        scope_kind: str = "class",
     ) -> dict[str, Any]:
         return self._plugin.get_content(
-            class_id, source_kind, phase, path, step_id=step_id
+            class_id,
+            source_kind,
+            phase,
+            path,
+            step_id=step_id,
+            scope_kind=scope_kind,
         )
 
 
@@ -44,28 +53,72 @@ class ReaderPlugin(Plugin):
 
     def setup(self, ctx: PluginContext) -> None:
         self.ctx = ctx
-
         ctx.register_service("reader", ReaderService(self))
 
-    def list_documents(self, class_id: str) -> dict[str, list[dict[str, Any]]]:
-        class_id = normalize_rel_path(class_id)
-        result: dict[str, list[dict[str, Any]]] = {
+    def _matching_phases(
+        self, uid: str, scope_kind: str, scope_id: str
+    ) -> dict[str, PhaseRecord]:
+        snap = self.ctx.scheduler.snapshot()
+        matched: dict[str, PhaseRecord] = {}
+        for phase in snap.phases:
+            p_uid = getattr(phase, "user_id", uid)
+            p_scope = getattr(phase, "scope", None)
+            if p_scope is not None:
+                if p_uid == uid and p_scope.kind == scope_kind and p_scope.id == scope_id:
+                    matched[phase.phase] = phase
+            elif scope_kind == "class" and phase.class_id == scope_id:
+                matched[phase.phase] = phase
+        return matched
+
+    def _detect_visual_only(self, scope_root: Path) -> tuple[bool, str]:
+        for candidate in (
+            scope_root / "phases" / "note" / "source_meta.json",
+            scope_root / "phases" / "prepare" / "stream_status.json",
+        ):
+            if candidate.is_file():
+                try:
+                    data = json.loads(candidate.read_text("utf-8"))
+                    if isinstance(data, dict) and data.get("visual_only"):
+                        return True, str(data.get("reason") or "stt_unavailable")
+                except (OSError, ValueError):
+                    continue
+        prep = scope_root / "phases" / "prepare"
+        visual_file = prep / "visual.jsonl"
+        transcript_file = prep / "transcript.jsonl"
+        if visual_file.is_file() and visual_file.stat().st_size > 0:
+            if not transcript_file.is_file() or transcript_file.stat().st_size == 0:
+                return True, "no_transcript"
+        return False, ""
+
+    def list_documents(
+        self, class_id: str, *, scope_kind: str = "class"
+    ) -> dict[str, Any]:
+        scope_id = normalize_rel_path(class_id)
+        if scope_kind not in {"class", "course"}:
+            raise ValueError(f"Unsupported scope_kind: {scope_kind!r}")
+        uid = require_user_id()
+        visual_only, visual_reason = (False, "")
+        scope_root = user_scope_dir(self.ctx.data_dir, scope_kind, scope_id, uid)
+        if scope_kind == "class":
+            visual_only, visual_reason = self._detect_visual_only(scope_root)
+
+        result: dict[str, Any] = {
             "published": [],
             "chunks": [],
             "drafts": [],
+            "visual_only": visual_only,
+            "visual_only_reason": visual_reason,
         }
-        phases = {
-            phase.phase: phase
-            for phase in self.ctx.scheduler.snapshot().phases
-            if phase.class_id == class_id
-        }
-        root = self.ctx.data_dir / "classes" / class_id / "phases"
+        phases = self._matching_phases(uid, scope_kind, scope_id)
+        root = scope_root / "phases"
         for phase_root in sorted(root.iterdir()) if root.is_dir() else []:
             if not phase_root.is_dir():
                 continue
             for path in sorted(phase_root.rglob("*.md")):
                 relative = path.relative_to(phase_root).as_posix()
                 if not path.name.startswith(("note_", "chunk_note_")):
+                    continue
+                if relative.startswith("_staging/"):
                     continue
                 kind = (
                     "chunk"
@@ -77,7 +130,8 @@ class ReaderPlugin(Plugin):
                 if kind == "chunk":
                     self._document_timing(item, path, phases.get(phase_root.name))
                 result["chunks" if kind == "chunk" else "published"].append(item)
-        drafts = self.ctx.data_dir / "tmp" / class_id
+
+        drafts = self.ctx.data_dir / "tmp" / uid / scope_kind / scope_id
         for phase_root in sorted(drafts.iterdir()) if drafts.is_dir() else []:
             if not phase_root.is_dir():
                 continue
@@ -88,7 +142,7 @@ class ReaderPlugin(Plugin):
                     relative = path.relative_to(step_root).as_posix()
                     if not path.name.startswith(("note_", "chunk_note_")):
                         continue
-                    if relative.startswith("_deps/"):
+                    if relative.startswith(("_deps/", "_scopes/", "_staging/")):
                         continue
                     item = self._document_item(relative, phase_root.name, "draft")
                     if (
@@ -159,13 +213,20 @@ class ReaderPlugin(Plugin):
         path: str,
         *,
         step_id: str | None = None,
+        scope_kind: str = "class",
     ) -> dict[str, Any]:
-        class_id = normalize_rel_path(class_id)
-        documents = self.list_documents(class_id)
+        scope_id = normalize_rel_path(class_id)
+        uid = require_user_id()
+        documents = self.list_documents(scope_id, scope_kind=scope_kind)
+        doc_lists = (
+            documents["published"],
+            documents["chunks"],
+            documents["drafts"],
+        )
         document = next(
             (
                 item
-                for group in documents.values()
+                for group in doc_lists
                 for item in group
                 if item["path"] == path
                 and item["phase"] == phase
@@ -176,17 +237,16 @@ class ReaderPlugin(Plugin):
         )
         if document is None:
             raise ValueError("Unknown reader document")
+        scope_root = user_scope_dir(self.ctx.data_dir, scope_kind, scope_id, uid)
         if source_kind == "draft":
-            resolved = self.ctx.data_dir / "tmp" / class_id / phase / path
-        else:
             resolved = (
-                self.ctx.data_dir / "classes" / class_id / "phases" / phase / path
+                self.ctx.data_dir / "tmp" / uid / scope_kind / scope_id / phase / path
             )
+        else:
+            resolved = scope_root / "phases" / phase / path
         with publication_lock(resolved.parent), path_lock(resolved):
             content = resolved.read_text("utf-8")
-        qa_path = (
-            self.ctx.data_dir / "classes" / class_id / "phases" / "ask" / "qa.json"
-        )
+        qa_path = scope_root / "phases" / "ask" / "qa.json"
         qa_items = []
         if qa_path.is_file():
             with path_lock(qa_path):

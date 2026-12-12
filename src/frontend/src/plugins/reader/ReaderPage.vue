@@ -17,7 +17,7 @@ import {
   documentTitle,
   groupDocuments,
 } from "./documents";
-const props = defineProps<{ pageId: string; classId?: string; activeKey?: string }>();
+const props = defineProps<{ pageId: string; classId?: string; courseId?: string; scopeKind?: "class" | "course"; activeKey?: string }>();
 const currentToc = ref<TocEntry[]>([]);
 const isActive = computed(() => appStore.state.activePageId === props.pageId);
 const documentRoot = ref<HTMLElement | null>(null);
@@ -30,7 +30,9 @@ const selectedBlock = shallowRef<Element | null>(null);
 const editorTarget = shallowRef<HTMLElement | null>(null);
 
 type DocumentItem = DocEntry;
-const classId = computed(() => props.classId ?? appStore.state.selectedClassId);
+const effectiveScopeKind = computed<"class" | "course">(() => props.scopeKind === "course" || (!props.classId && Boolean(props.courseId)) ? "course" : "class");
+const classId = computed(() => (effectiveScopeKind.value === "course" ? props.courseId || props.classId || "" : props.classId ?? appStore.state.selectedClassId));
+const visualOnly = ref(false);
 const documents = ref<DocumentItem[]>([]);
 const selectedPath = ref("");
 const content = ref<DocumentContentResponse>({
@@ -79,10 +81,11 @@ async function loadDocuments(): Promise<void> {
   try {
     const response = await requestJson<ClassDocumentsResponse>(
       "GET",
-      `/api/reader/documents/${encodeURIComponent(classId.value)}`,
+      `/api/reader/documents/${encodeURIComponent(classId.value)}${effectiveScopeKind.value === "course" ? "?scope_kind=course" : ""}`,
     );
     if (requestedClassId !== classId.value) return;
     documents.value = [...response.published, ...response.chunks, ...response.drafts];
+    visualOnly.value = Boolean(response.visual_only);
     if (!documents.value.some((item) => item.key === selectedPath.value))
       selectedPath.value =
         documents.value.find((item) => item.key === props.activeKey)?.key ??
@@ -110,6 +113,7 @@ async function loadContent(): Promise<void> {
       path: doc.path,
     });
     if (doc.step_id) params.set("step_id", doc.step_id);
+    if (effectiveScopeKind.value === "course") params.set("scope_kind", "course");
     const result = await requestJson<DocumentContentResponse>(
       "GET",
       `/api/reader/content?${params}`,
@@ -218,7 +222,7 @@ const headingPrefix = computed(
 const baseUrl = computed(() => {
   const doc = selectedDoc.value;
   if (!doc?.phase || doc.source_kind === "draft") return undefined;
-  return `/api/files/${encodeURIComponent(classId.value)}/${encodeURIComponent(doc.phase)}/${doc.path.split("/").map(encodeURIComponent).join("/")}`;
+  return `/api/files/${encodeURIComponent(classId.value)}/${encodeURIComponent(doc.phase)}/${doc.path.split("/").map(encodeURIComponent).join("/")}${effectiveScopeKind.value === "course" ? "?scope_kind=course" : ""}`;
 });
 function publishToc(): void {
   if (!isActive.value) return;
@@ -299,6 +303,7 @@ onUnmounted(() => {
         :disabled="!selectedGroup"
         aria-label="选择笔记类别"
       />
+      <span v-if="visualOnly" class="visual-only-chip" data-testid="reader-visual-only">仅画面（STT 额度不足/未启用）</span>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="loading && !markdown">正在加载…</p>
@@ -418,5 +423,14 @@ textarea {
 }
 [role="alert"] {
   color: var(--error);
+}
+.visual-only-chip {
+  padding: 0.25rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 35%, var(--border));
 }
 </style>

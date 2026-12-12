@@ -11,8 +11,10 @@ from enum import StrEnum
 from typing import Any
 
 from agent_runtime.client import RuntimeClient
-from core.agent_types import IPCMethod
+from core.agent_types import IPCMethod, RuntimeFrameType
+from core.context import get_current_user_id
 from core.plugin import Plugin, PluginContext
+from .byok import assert_provider_id_allowed, assert_selector_allowed, namespace_provider_id
 from integrations.opencode_go import (
     OpenCodeGoError,
     poll_device_token,
@@ -50,6 +52,8 @@ class LoginFlow:
 
 
 class LLMService:
+    _handles_quota = True
+
     def __init__(self, plugin: LLMPlugin) -> None:
         self._plugin = plugin
 
@@ -63,7 +67,7 @@ class LLMService:
         return self._plugin._call(method, **params)
 
     def stream(self, method: IPCMethod, **params: Any):
-        return self._runtime().stream(method, **params)
+        return self._plugin._stream(method, **params)
 
     def register_role(self, owner, role, title, *, input=("text",)):
         self._runtime().register_role(owner, role, title, input=input)
@@ -138,8 +142,11 @@ class LLMPlugin(Plugin):
         self._login_lock = threading.RLock()
         self._login: LoginFlow | None = None
         self._login_status = ""
+        self._ctx: PluginContext | None = None
+        self._session_byok: dict[str, bool] = {}
 
     def setup(self, ctx: PluginContext) -> None:
+        self._ctx = ctx
         self._settings = ctx.require("settings")
         ctx.scheduler.register_pool(self.id, "llm", "LLM", default_limit=32)
         self._telemetry = ctx.service("telemetry")
@@ -163,6 +170,8 @@ class LLMPlugin(Plugin):
         return result
 
     def discover(self, provider: str) -> dict[str, Any]:
+        uid = get_current_user_id() or "default"
+        assert_provider_id_allowed(uid, provider)
         return self._call(IPCMethod.DISCOVER, provider=provider)
 
     def named_provider(self, provider: str) -> dict[str, Any]:
@@ -173,6 +182,8 @@ class LLMPlugin(Plugin):
         )
 
     def set_provider(self, provider: str, **definition: Any) -> dict[str, Any]:
+        uid = get_current_user_id() or "default"
+        assert_provider_id_allowed(uid, provider)
         if "base_url" in definition:
             definition["baseUrl"] = definition.pop("base_url").strip().rstrip("/")
         if set(definition) <= {"baseUrl", "api", "auth"}:
@@ -186,17 +197,25 @@ class LLMPlugin(Plugin):
         )
 
     def remove_provider(self, provider: str) -> dict[str, Any]:
+        uid = get_current_user_id() or "default"
+        assert_provider_id_allowed(uid, provider)
         return self._call(IPCMethod.PROVIDER_REMOVE, provider=provider)
 
     def set_models(
         self, provider: str, models: list[Mapping[str, Any]]
     ) -> dict[str, Any]:
+        uid = get_current_user_id() or "default"
+        assert_provider_id_allowed(uid, provider)
         return self._call(IPCMethod.MODELS_SET, provider=provider, models=models)
 
     def set_role(self, role: str, selector: str) -> dict[str, Any]:
+        uid = get_current_user_id() or "default"
+        assert_selector_allowed(uid, selector)
         return self._call(IPCMethod.ROLE_SET, role=role, selector=selector)
 
     def set_credentials(self, provider: str, key: str) -> dict[str, Any]:
+        uid = get_current_user_id() or "default"
+        assert_provider_id_allowed(uid, provider)
         return (
             self._call(IPCMethod.CREDENTIALS, provider=provider, key=key)
             if key.strip()
@@ -204,6 +223,8 @@ class LLMPlugin(Plugin):
         )
 
     def delete_credentials(self, provider: str) -> dict[str, Any]:
+        uid = get_current_user_id() or "default"
+        assert_provider_id_allowed(uid, provider)
         return self._call(IPCMethod.LOGOUT, provider=provider)
 
     def opencode_login(self, provider: str, *, force: bool = False) -> dict[str, Any]:
@@ -235,10 +256,107 @@ class LLMPlugin(Plugin):
             self._runtime.close()
         self._runtime = None
 
+    def _quota(self) -> Any:
+        return self._ctx.service("quota") if self._ctx is not None else None
+
+    def _is_byok_for_user(self, uid: str, *, role: str = "", provider_or_model: str = "") -> bool:
+        target = str(provider_or_model or "").strip()
+        if target.startswith(f"u{uid}_"):
+            return True
+        if "/" in target:
+            prov = target.split("/", 1)[0]
+            if prov.startswith(f"u{uid}_"):
+                return True
+        if self._settings is not None:
+            models_cfg = self._settings.get("llm.models") or {}
+            user_providers = set((models_cfg.get("providers") or {}).keys()) if isinstance(models_cfg, Mapping) else set()
+            if target and (target in user_providers or target.split("/", 1)[0] in user_providers):
+                return True
+            if role:
+                roles_cfg = self._settings.get("llm.roles") or {}
+                if isinstance(roles_cfg, Mapping):
+                    sel = str(roles_cfg.get(role) or roles_cfg.get("default") or "").strip()
+                    if sel.startswith("@"):
+                        sel = str(roles_cfg.get(sel[1:].split(":", 1)[0]) or "").strip()
+                    prov = sel.split("/", 1)[0] if "/" in sel else ""
+                    if prov:
+                        if prov.startswith(f"u{uid}_") or prov in user_providers:
+                            return True
+                        load_creds = getattr(self._runtime, "_load_saved_credentials", None)
+                        if callable(load_creds) and namespace_provider_id(uid, prov) in load_creds():
+                            return True
+        return False
+
+    def _stream(self, method: IPCMethod, **params: Any):
+        if self._runtime is None:
+            raise RuntimeError("The LLM runtime is unavailable")
+        uid = str(params.get("user_id") or get_current_user_id() or "default")
+        quota = self._quota()
+        byok_guess = False
+        if method == IPCMethod.GENERATE:
+            byok_guess = self._is_byok_for_user(uid, role=str(params.get("role") or "default"))
+            if quota is not None:
+                quota.precheck_llm(user_id=uid, is_byok=byok_guess)
+        elif method == IPCMethod.CREATE_SESSION:
+            byok_guess = self._is_byok_for_user(uid, role=str(params.get("role") or "default"))
+            if quota is not None:
+                quota.precheck_llm(user_id=uid, is_byok=byok_guess)
+        elif method == IPCMethod.RUN:
+            sid = str(params.get("session_id") or "")
+            byok_guess = self._session_byok.get(sid, False)
+            if quota is not None:
+                quota.precheck_llm(user_id=uid, is_byok=byok_guess)
+
+        stream_fn = getattr(self._runtime, "stream", None)
+        frames = (
+            stream_fn(method, **params)
+            if callable(stream_fn)
+            else [{"type": RuntimeFrameType.RESULT, "result": self._runtime.call(method, **params)}]
+        )
+        for frame in frames:
+            if frame.get("type") == RuntimeFrameType.RESULT:
+                res = frame.get("result") or {}
+                if method == IPCMethod.CREATE_SESSION:
+                    sid = str(params.get("id") or res.get("id") or "")
+                    model_str = str(res.get("model") or "")
+                    self._session_byok[sid] = byok_guess or self._is_byok_for_user(uid, provider_or_model=model_str)
+                elif method == IPCMethod.CLOSE_SESSION:
+                    self._session_byok.pop(str(params.get("session_id") or ""), None)
+                elif method == IPCMethod.GENERATE and quota is not None and not res.get("error"):
+                    prov = str(res.get("provider") or res.get("model") or "")
+                    is_byok = byok_guess or self._is_byok_for_user(uid, provider_or_model=prov)
+                    usage = res.get("usage") or {}
+                    quota.charge_llm_usage(
+                        user_id=uid,
+                        is_byok=is_byok,
+                        input_tokens=int(usage.get("input") or usage.get("input_tokens") or 0),
+                        output_tokens=int(usage.get("output") or usage.get("output_tokens") or 0),
+                        total_tokens=int(usage.get("totalTokens") or usage.get("total_tokens") or 0),
+                        reason=f"llm_generate:{params.get('role') or 'default'}",
+                        ref_key=str(params.get("session_id") or ""),
+                    )
+                elif method == IPCMethod.RUN and quota is not None and not res.get("error"):
+                    sid = str(params.get("session_id") or "")
+                    is_byok = self._session_byok.get(sid, byok_guess)
+                    quota.charge_llm_usage(
+                        user_id=uid,
+                        is_byok=is_byok,
+                        input_tokens=int(res.get("input_tokens") or 0),
+                        output_tokens=int(res.get("output_tokens") or 0),
+                        total_tokens=int(res.get("total_tokens") or 0),
+                        reason="agent_run",
+                        ref_key=sid,
+                    )
+            yield frame
+
     def _call(self, method: IPCMethod, **params: Any) -> dict[str, Any]:
         if self._runtime is None:
             raise RuntimeError("The LLM runtime is unavailable")
-        result = self._runtime.call(method, **params)
+        result: dict[str, Any] = {}
+        for message in self._stream(method, **params):
+            if message["type"] == RuntimeFrameType.RESULT:
+                result = message["result"]
+                break
         if method == IPCMethod.INFO:
             result["roles"] = {
                 role: resolved for role, resolved in result.get("roles", {}).items()

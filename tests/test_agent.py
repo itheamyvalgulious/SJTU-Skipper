@@ -459,21 +459,23 @@ def test_runtime_json_survives_restart(tmp_path):
             },
         )
         client.call(IPCMethod.ROLE_SET, role="ask_instant", selector="@default")
-        saved = json.loads((tmp_path / "settings.json").read_text())
+        saved = json.loads((tmp_path / "users" / "default" / "settings.json").read_text())
         assert saved["llm.roles"]["ask_instant"] == "@default"
-        credentials = json.loads((tmp_path / "auth.json").read_text())
+        auth_file = tmp_path / "runtime" / "auth.json"
+        credentials = json.loads(auth_file.read_text())
         assert credentials["llm"]["deepseek"]["key"] == "test-key"
-        assert (tmp_path / "auth.json").stat().st_mode & 0o777 == 0o600
+        assert auth_file.stat().st_mode & 0o777 == 0o600
+        assert directory.stat().st_mode & 0o777 == 0o700
     finally:
         client.close()
-    assert not directory.exists()
+    assert directory.is_dir()
     replacement = RuntimeClient(tmp_path)
     replacement.register_role("ask", "ask_instant", "快速问答")
     try:
         restored = replacement.call(IPCMethod.INFO)
-        assert replacement.runtime_dir != directory
+        assert replacement.runtime_dir == directory
         assert (
-            json.loads((tmp_path / "settings.json").read_text())["llm.models"]
+            json.loads((tmp_path / "users" / "default" / "settings.json").read_text())["llm.models"]
             == saved["llm.models"]
         )
         assert restored["roles"]["ask_instant"] == restored["roles"]["default"]
@@ -485,7 +487,7 @@ def test_runtime_json_survives_restart(tmp_path):
         )
         replacement.call(IPCMethod.LOGOUT, provider="opencode-go")
         assert (
-            "opencode-go" not in json.loads((tmp_path / "auth.json").read_text())["llm"]
+            "opencode-go" not in json.loads(auth_file.read_text())["llm"]
         )
     finally:
         replacement.close()
@@ -505,8 +507,8 @@ def test_runtime_replaces_directory_after_child_exit(tmp_path):
         client._process.terminate()
         client._process.wait(timeout=5)
         client.call(IPCMethod.INFO)
-        assert client.runtime_dir != directory
-        assert not directory.exists()
+        assert client.runtime_dir == directory
+        assert not (directory / "workspaces" / "writer").exists()
         with pytest.raises(RuntimeError):
             client.call(IPCMethod.RUN, session_id="writer", instruction="Continue")
     finally:

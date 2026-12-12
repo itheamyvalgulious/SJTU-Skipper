@@ -26,6 +26,7 @@ def builtin_plugins(config: AppConfig) -> list[Plugin]:
     from .notes import NotesPlugin
     from .preference.plugin import PreferencePlugin
     from .reader.plugin import ReaderPlugin
+    from .semester import SemesterPlugin
     from .settings.plugin import SettingsPlugin
     from .stt import STTPlugin
     from .telemetry import TelemetryPlugin
@@ -48,6 +49,7 @@ def builtin_plugins(config: AppConfig) -> list[Plugin]:
         plugins.append(VLMPlugin())
     if config.enable_notes:
         plugins.append(NotesPlugin())
+        plugins.append(SemesterPlugin())
     plugins.append(PreferencePlugin())
     plugins.append(LearningPlugin())
     plugins.append(DocumentSTCPlugin())

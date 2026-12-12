@@ -9,6 +9,7 @@ from typing import Any
 
 from core.agent_extensions import ExtensionSnapshot
 from core.agent_types import AgentRole, AgentSessionInfo
+from core.context import DEFAULT_USER_ID
 from core.workspace import FileWorkspace
 
 
@@ -33,6 +34,8 @@ class AgentSession:
     compaction: dict[str, Any] = field(default_factory=dict)
     student_source: Callable[[], Sequence[str]] | None = None
     class_id: str | None = None
+    scope_kind: str = "class"
+    user_id: str = DEFAULT_USER_ID
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -40,6 +43,7 @@ class AgentSession:
             "name": self.name,
             "role": self.role,
             "model": self.model,
+            "user_id": self.user_id,
             "created_at": self.created_at,
         }
 

@@ -37,7 +37,7 @@ def test_agent_step_log_exists_only_until_close(tmp_path):
         yield {"type": "result", "result": {"final_message": "Final answer"}}
 
     runtime, agent, _sdk, _settings = _make_agent_runtime(tmp_path, script)
-    files_before = set(tmp_path.rglob("*"))
+    files_before = {f for f in tmp_path.rglob("*") if not f.name.endswith(("-wal", "-shm"))}
     try:
         session = agent.create_session(
             "writer", class_id="class", meta={"phase": "note", "step_id": "write"}
@@ -62,7 +62,7 @@ def test_agent_step_log_exists_only_until_close(tmp_path):
             agent.get_log("class", "note", "write")
         with pytest.raises(KeyError):
             agent.send_message("class", "note", "write", "Change it")
-        assert set(tmp_path.rglob("*")) == files_before
+        assert {f for f in tmp_path.rglob("*") if not f.name.endswith(("-wal", "-shm"))} == files_before
     finally:
         runtime.stop()
 
@@ -84,7 +84,7 @@ def test_new_session_replaces_previous_step_log(tmp_path):
         yield {"type": "result", "result": {"final_message": params["instruction"]}}
 
     runtime, agent, _, _ = _make_agent_runtime(tmp_path, script)
-    files_before = set(tmp_path.rglob("*"))
+    files_before = {f for f in tmp_path.rglob("*") if not f.name.endswith(("-wal", "-shm"))}
     instructions = ["Original", "Revised"]
     try:
         first = agent.create_session(
@@ -111,6 +111,6 @@ def test_new_session_replaces_previous_step_log(tmp_path):
         restarted = AgentService(agent._ctx)
         with pytest.raises(KeyError):
             restarted.get_log("class", "note", "write")
-        assert set(tmp_path.rglob("*")) == files_before
+        assert {f for f in tmp_path.rglob("*") if not f.name.endswith(("-wal", "-shm"))} == files_before
     finally:
         runtime.stop()

@@ -363,7 +363,7 @@ def test_setting_persists_across_runtime_restart(tmp_path: Path) -> None:
             SettingsSpec(key="llm.model", label="模型", default="deepseek-flash")
         )
         assert service.get("llm.model") == "qwen"
-        assert stat.S_IMODE((tmp_path / "settings.json").stat().st_mode) == 0o600
+        assert stat.S_IMODE((tmp_path / "users" / "default" / "settings.json").stat().st_mode) == 0o600
     finally:
         runtime.stop()
 
