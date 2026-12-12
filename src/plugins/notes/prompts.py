@@ -11,6 +11,16 @@ NOTE_HEADERS = {
     f"note_{kind}.md": f"# 完整笔记：{LABELS[kind]}\n\n" for kind in NoteKind
 }
 
+VISUAL_ONLY_BANNER = "仅画面（STT 额度不足/未启用）"
+
+VISUAL_ONLY_NOTICE = """## 纯画面模式（无语音转写流）
+
+- 当前课次**无语音转写记录**（STT 额度已耗尽、未启用语音转写或原视频无音轨），输入材料仅包含课堂板书或课件画面增量．
+- 全程仅凭画面文字、公式、图表与学科逻辑整理完整笔记，**严禁假定、虚构或引用任何“课堂口头原话”或“教师口述说明”**．
+- 对画面增量之间的推导跳步，按标准定义、定理与独立演算予以补全，并用 `{+…+}` 或 `::: fill` 明确标记．
+- 若画面未出现闲聊或课程通知，`note_gossip.md` 与 `note_notice.md` 仅保留文档标题，不得臆造．
+"""
+
 
 STRUCTURE = r"""## 分类、结构与细节
 
@@ -116,6 +126,18 @@ _MODE_SCOPES = {
 }
 
 CHUNK_SYSTEM = f"{SYSTEM}\n## 内容范围\n\n{_MODE_SCOPES[NoteMode.DEFAULT]}"
+
+
+def adapt_prompt_for_visual_only(prompt: str, visual_only: bool) -> str:
+    """Switch note system/reviewer prompts to pure-visual wording when no transcript exists."""
+    if not visual_only:
+        return prompt
+    adapted = (
+        prompt.replace("课堂语音转写与板书增量", "课堂板书与课件画面增量")
+        .replace("对照转写和前后板书", "对照前后板书与课件画面")
+        .replace("孤立转写词", "孤立画面残词")
+    )
+    return f"{adapted.rstrip()}\n\n{VISUAL_ONLY_NOTICE}"
 
 
 def note_scope(mode: str) -> str:

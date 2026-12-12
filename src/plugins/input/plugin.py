@@ -6,10 +6,13 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 from core.class_material import read_log
+from core.context import require_user_id, user_classes_dir, user_context
 from core.lecture import source_id
 from core.media import SourceKind
 from core.plugin import Plugin, PluginContext
@@ -18,6 +21,7 @@ from core.scheduler import (
     StepGroupSpec,
     StepSpec,
 )
+from core.services import ServiceRegistry
 from core.settings_spec import SettingsSpec, SettingType
 from integrations.sjtu_canvas import InputError
 
@@ -43,6 +47,19 @@ def overlaps(left, right):
     return left[0] < right[1] and right[0] < left[1]
 
 
+@dataclass
+class _UserInputState:
+    catalog: Catalog
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    directory_lock: threading.Lock = field(default_factory=threading.Lock)
+    course_locks: dict[str, threading.Lock] = field(default_factory=dict)
+    courses: dict[str, dict[str, Any]] = field(default_factory=dict)
+    tree: list[dict[str, Any]] = field(default_factory=list)
+    tree_loaded: bool = False
+    tree_errors: list[str] = field(default_factory=list)
+    classes: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
 class InputService:
     def __init__(self, plugin: InputPlugin) -> None:
         self._plugin = plugin
@@ -62,8 +79,17 @@ class InputService:
     def start_class(self, class_id: str, auto_note: bool = True):
         return self._plugin.start_class(class_id, auto_note)
 
-    def create_manual(self, title, source, kind="recording", auto_note=True):
-        return self._plugin.create_manual(title, source, kind, auto_note)
+    def create_manual(
+        self,
+        title,
+        source,
+        kind="recording",
+        auto_note=True,
+        course_id: str = "",
+    ):
+        return self._plugin.create_manual(
+            title, source, kind, auto_note, course_id=course_id
+        )
 
     def get_class(self, class_id, resolve_media=True):
         return self._plugin.get_class(class_id, resolve_media=resolve_media)
@@ -75,22 +101,20 @@ class InputPlugin(Plugin):
     optional_requires = ("stt", "vlm", "notes", "telemetry")
     provides = ("input",)
 
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._user_states: dict[str, _UserInputState] = {}
+        self._catalog_override: Any = None
+
     def setup(self, ctx: PluginContext) -> None:
         self._ctx = ctx
         self._settings = ctx.require("settings")
         self._lock = threading.RLock()
-        self._directory_lock = threading.Lock()
-        self._course_locks: dict[str, threading.Lock] = {}
-        self._courses: dict[str, dict] = {}
-        self._tree: list[dict] = []
-        self._tree_loaded = False
-        self._tree_errors: list[str] = []
-        self._classes: dict[str, dict] = {}
+        self._user_states: dict[str, _UserInputState] = {}
         self._sources: list[FFmpegSource] = []
         self._closed = False
         for spec in _INPUT_SETTINGS:
             self._settings.register(spec)
-        self._catalog = Catalog(settings=self._settings)
         ctx.scheduler.register_pool(self.id, "download", "下载录像", default_limit=64)
         ctx.scheduler.register_pool(self.id, "ffmpeg", "媒体处理", default_limit=16)
         ctx.scheduler.register_phase_factory(
@@ -102,31 +126,99 @@ class InputPlugin(Plugin):
         ctx.events.on("settings.changed", self._settings_changed)
         ctx.register_service("input", InputService(self))
 
+    def _resolve_user_token(self, uid: str) -> str:
+        auth = ServiceRegistry.get(self._ctx.services, "auth")
+        if auth is not None:
+            try:
+                decrypted = auth.get_decrypted_canvas_token(uid)
+                if decrypted:
+                    return decrypted
+            except Exception:
+                self._ctx.logger.debug(
+                    "Could not read central encrypted token for %s", uid, exc_info=True
+                )
+        with user_context(uid):
+            return str(self._settings.get("input.canvas_token") or "")
+
+    def _register_scope(
+        self,
+        uid: str,
+        scope_kind: str,
+        scope_id: str,
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        if not scope_id:
+            return
+        db = ServiceRegistry.get(self._ctx.services, "central_db")
+        if db is not None:
+            try:
+                db.register_scope(uid, scope_kind, scope_id, meta)
+            except Exception:
+                self._ctx.logger.debug(
+                    "Scope registration skipped for %s/%s:%s",
+                    uid,
+                    scope_kind,
+                    scope_id,
+                    exc_info=True,
+                )
+
+    def _state(self, user_id: str | None = None) -> _UserInputState:
+        uid = user_id or require_user_id()
+        with self._lock:
+            state = self._user_states.get(uid)
+            if state is None:
+                catalog = self._catalog_override or Catalog(
+                    settings=self._settings,
+                    token_getter=lambda target_uid=uid: self._resolve_user_token(
+                        target_uid
+                    ),
+                )
+                state = _UserInputState(catalog=catalog)
+                self._user_states[uid] = state
+            return state
+
+    @property
+    def _catalog(self) -> Catalog:
+        override = getattr(self, "_catalog_override", None)
+        if override is not None:
+            return override
+        return self._state().catalog
+
+    @_catalog.setter
+    def _catalog(self, value: Any) -> None:
+        self._catalog_override = value
+
     def teardown(self) -> None:
         with self._lock:
             self._closed = True
             sources = tuple(self._sources)
+            states = list(self._user_states.values())
+            self._user_states.clear()
         for source in sources:
             source.stop()
-        self._catalog.close()
+        for st in states:
+            st.catalog.close()
 
     def _settings_changed(self, event):
         if event.get("key") in {"input.canvas_token", "input.canvas_base_url"}:
-            with self._directory_lock:
-                self._catalog.reset()
-                with self._lock:
-                    self._tree_loaded = False
-                    self._tree = [{**node, "loaded": False} for node in self._tree]
+            uid = event.get("user_id") or require_user_id()
+            st = self._state(uid)
+            with st.directory_lock:
+                st.catalog.reset()
+                with st.lock:
+                    st.tree_loaded = False
+                    st.tree = [{**node, "loaded": False} for node in st.tree]
 
     def _prepare_phase(self, record, ctx):
         ctx.set_stage("resolve")
         meta = record.meta
+        cid = record.class_id or record.scope.id
         if (
             not meta.get("sources")
             and not meta.get("videos")
             and not meta.get("live_id")
         ):
-            meta = {**self._class_metadata(record.class_id), **meta}
+            meta = {**self._class_metadata(cid), **meta}
             record.meta = meta
         resolved = self._resolve_media(dict(meta), ctx)
         meta.update(resolved)
@@ -140,17 +232,19 @@ class InputPlugin(Plugin):
         if ctx.is_cancelled():
             return
         ctx.set_stage("materialize")
-        root = self._ctx.class_dir(record.class_id)
+        root = self._ctx.class_dir(cid, user_id=record.user_id)
         (root / "meta.json").write_text(
             json.dumps(meta, ensure_ascii=False), encoding="utf-8"
         )
 
     def _initialized_phase(self, record):
+        cid = record.class_id or record.scope.id
         if (
             record.meta.get("auto_note", True)
             and self._ctx.service("notes") is not None
         ):
-            self._ctx.require("notes").generate(record.class_id)
+            with user_context(record.user_id):
+                self._ctx.require("notes").generate(cid)
 
     def _restore_phase(self, record):
         stt = self._ctx.require("stt") if "stt" in record.meta["services"] else None
@@ -166,19 +260,32 @@ class InputPlugin(Plugin):
         return self._tree_response()
 
     def _tree_response(self, nodes=None, errors=None):
-        with self._lock:
-            tree = list(self._tree) if nodes is None else nodes
-            errors = list(self._tree_errors) if errors is None else errors
+        st = self._state()
+        with st.lock:
+            tree = list(st.tree) if nodes is None else nodes
+            errors = list(st.tree_errors) if errors is None else errors
         return {"tree": tree, "classes": self.get_classes(), "errors": errors}
 
     def get_classes(self):
-        with self._lock:
-            classes = dict(self._classes)
-        for path in sorted((self._ctx.data_dir / "classes").glob("*/meta.json")):
-            item = json.loads(path.read_text("utf-8"))
-            classes[item["class_id"]] = item
+        uid = require_user_id()
+        st = self._state(uid)
+        with st.lock:
+            classes = dict(st.classes)
+        classes_root = user_classes_dir(self._ctx.data_dir, uid)
+        if classes_root.is_dir():
+            for path in sorted(classes_root.glob("*/meta.json")):
+                try:
+                    item = json.loads(path.read_text("utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(item, dict) and item.get("class_id"):
+                    classes[item["class_id"]] = item
         return [
-            {"class_id": class_id, "title": item.get("title", "")}
+            {
+                "class_id": class_id,
+                "title": item.get("title", ""),
+                "course_id": str(item.get("course_id") or ""),
+            }
             for class_id, item in classes.items()
         ]
 
@@ -187,59 +294,104 @@ class InputPlugin(Plugin):
         return self._tree_response()
 
     def _load_directory(self, *, refresh=False):
-        with self._directory_lock:
-            with self._lock:
-                if self._tree_loaded and not refresh:
+        uid = require_user_id()
+        st = self._state(uid)
+        with st.directory_lock:
+            with st.lock:
+                if st.tree_loaded and not refresh:
                     return
-                previous = {node["course_id"]: node for node in self._tree}
-                self._tree = [{**node, "loaded": False} for node in self._tree]
-            self._catalog.reset()
+                previous = {node["course_id"]: node for node in st.tree}
+                st.tree = [{**node, "loaded": False} for node in st.tree]
+            st.catalog.reset()
             try:
                 courses = (
-                    self._catalog.list_courses() if self._catalog.has_token() else []
+                    st.catalog.list_courses() if st.catalog.has_token() else []
                 )
             except InputError as exc:
-                with self._lock:
-                    self._tree_loaded = True
-                    self._tree_errors = [str(exc)]
+                with st.lock:
+                    st.tree_loaded = True
+                    st.tree_errors = [str(exc)]
                 return
             nodes = build_tree(courses, {})
             for course, node in zip(courses, nodes):
                 course_id = str(course["id"])
                 node.update(course_id=course_id, loaded=False)
+                self._register_scope(
+                    uid, "course", course_id, {"name": course.get("name", "")}
+                )
                 if course_id in previous:
                     node["children"] = previous[course_id]["children"]
                     node["live"] = previous[course_id].get("live", False)
-            with self._lock:
-                self._courses = {str(course["id"]): course for course in courses}
-                self._tree = nodes
-                self._tree_loaded = True
-                self._tree_errors = []
+            with st.lock:
+                st.courses = {str(course["id"]): course for course in courses}
+                st.tree = nodes
+                st.tree_loaded = True
+                st.tree_errors = []
 
     def get_course_classes(self, course_id):
+        uid = require_user_id()
+        st = self._state(uid)
         course_id = str(course_id)
         self._load_directory()
-        with self._lock:
-            if course_id not in self._courses:
-                raise KeyError("Course not found")
-            course_lock = self._course_locks.get(course_id)
+        with st.lock:
+            if course_id not in st.courses:
+                # Allow saved/manual courses that have local class records for this user
+                local_classes = [
+                    c for c in self.get_classes() if c.get("course_id") == course_id
+                ]
+                if not local_classes:
+                    raise KeyError("Course not found")
+                synthetic_children = [
+                    {
+                        "id": c["class_id"],
+                        "label": c["title"] or c["class_id"],
+                        "subtitle": "",
+                        "live": False,
+                        "action": {
+                            "action": "input.open_class",
+                            "value": {
+                                "id": c["class_id"],
+                                "kind": "recording",
+                                "course": course_id,
+                                "name": c["title"] or c["class_id"],
+                                "label": c["title"] or c["class_id"],
+                                "videos": [],
+                                "live_id": None,
+                            },
+                        },
+                    }
+                    for c in local_classes
+                ]
+                return self._tree_response(
+                    [
+                        {
+                            "id": f"course:{course_id}",
+                            "course_id": course_id,
+                            "loaded": True,
+                            "label": f"课程 {course_id}",
+                            "children": synthetic_children,
+                        }
+                    ],
+                    [],
+                )
+            course_lock = st.course_locks.get(course_id)
             if course_lock is None:
                 course_lock = threading.Lock()
-                self._course_locks[course_id] = course_lock
+                st.course_locks[course_id] = course_lock
         with course_lock:
-            with self._lock:
+            with st.lock:
                 node = next(
-                    (n for n in self._tree if n["course_id"] == course_id), None
+                    (n for n in st.tree if n["course_id"] == course_id), None
                 )
                 if node is None:
                     raise KeyError("Course not found")
-                courses = list(self._courses.values())
+                courses = list(st.courses.values())
             if node["loaded"]:
                 return self._tree_response([node], [])
             try:
-                recordings = self._catalog.list_recordings(course_id)
+                recordings = st.catalog.list_recordings(course_id)
                 date = datetime.now()
-                lives = self._catalog.list_lives(
+                lives = st.catalog.list_lives(
                     (date - timedelta(days=1)).strftime("%Y-%m-%d"),
                     (date + timedelta(days=1)).strftime("%Y-%m-%d"),
                 )
@@ -261,33 +413,41 @@ class InputPlugin(Plugin):
                     source_kind=value["kind"],
                 )
                 classes[child["id"]] = value
-            with self._lock:
-                for index, current in enumerate(self._tree):
+                self._register_scope(
+                    uid,
+                    "class",
+                    child["id"],
+                    {"course_id": course_id, "title": value["title"]},
+                )
+            with st.lock:
+                for index, current in enumerate(st.tree):
                     if current is node:
-                        self._tree[index] = loaded
-                        self._classes.update(classes)
+                        st.tree[index] = loaded
+                        st.classes.update(classes)
                         return self._tree_response([loaded], [])
                     if current["course_id"] == course_id:
                         return self._tree_response([current], [])
             raise KeyError("Course not found")
 
     def _class_metadata(self, class_id, *, load=True):
-        with self._lock:
-            meta = self._classes.get(class_id)
-        path = self._ctx.data_dir / "classes" / class_id / "meta.json"
+        uid = require_user_id()
+        st = self._state(uid)
+        with st.lock:
+            meta = st.classes.get(class_id)
+        path = user_classes_dir(self._ctx.data_dir, uid) / class_id / "meta.json"
         if path.is_file():
             meta = json.loads(path.read_text("utf-8"))
         if meta is None and load:
             self._load_directory()
             course_id = class_id.rsplit("-", 2)[0]
-            with self._lock:
-                known_course = course_id in self._courses
+            with st.lock:
+                known_course = course_id in st.courses
             if known_course:
                 result = self.get_course_classes(course_id)
                 if result["errors"]:
                     raise InputError(result["errors"][0])
-            with self._lock:
-                meta = self._classes.get(class_id)
+            with st.lock:
+                meta = st.classes.get(class_id)
         if meta is None and not load:
             return {"class_id": class_id}
         if meta is None:
@@ -301,6 +461,7 @@ class InputPlugin(Plugin):
         return self._resolve_media(meta) if resolve_media else meta
 
     def _resolve_media(self, meta, ctx=None):
+        st = self._state()
         class_id = meta["class_id"]
         live = meta.get("kind", meta.get("source_kind")) == SourceKind.LIVE
         meta.setdefault("sources", [])
@@ -309,7 +470,7 @@ class InputPlugin(Plugin):
         stream_parts = []
         streams = {}
         if live and meta.get("live_id"):
-            devices = self._catalog.get_live_devices(str(meta["live_id"]))
+            devices = st.catalog.get_live_devices(str(meta["live_id"]))
             urls = [str(device["url"]) for device in devices if device.get("url")]
             if urls:
                 index = int(self._settings.get("input.live_device"))
@@ -326,7 +487,7 @@ class InputPlugin(Plugin):
                         return meta
                     ctx.report_progress(index, len(meta["videos"]), "sources")
                 resolved.append(
-                    self._catalog.get_recording_streams(
+                    st.catalog.get_recording_streams(
                         str(meta["course_id"]), str(video)
                     )
                 )
@@ -355,14 +516,30 @@ class InputPlugin(Plugin):
         return meta
 
     def start_class(self, class_id: str, auto_note: bool = True):
+        uid = require_user_id()
         meta = self._class_metadata(class_id, load=False)
         meta["auto_note"] = auto_note
+        self._register_scope(
+            uid, "class", class_id, {"title": meta.get("title", "")}
+        )
+        if meta.get("course_id"):
+            self._register_scope(uid, "course", str(meta["course_id"]))
         return self._schedule(meta)
 
-    def create_manual(self, title, source, kind="recording", auto_note=True):
+    def create_manual(
+        self,
+        title,
+        source,
+        kind="recording",
+        auto_note=True,
+        *,
+        course_id: str = "",
+    ):
+        uid = require_user_id()
+        st = self._state(uid)
         kind = SourceKind(kind)
         class_id = source_id(source)
-        meta = {
+        meta: dict[str, Any] = {
             "class_id": class_id,
             "title": title,
             "source_kind": kind,
@@ -370,11 +547,16 @@ class InputPlugin(Plugin):
             "mode": "live" if kind == SourceKind.LIVE else "recording",
             "auto_note": auto_note,
         }
-        with self._lock:
-            self._classes[class_id] = meta
+        if course_id:
+            meta["course_id"] = str(course_id)
+            self._register_scope(uid, "course", str(course_id))
+        self._register_scope(uid, "class", class_id, {"title": title})
+        with st.lock:
+            st.classes[class_id] = meta
         return self._schedule(meta)
 
     def _schedule(self, meta):
+        uid = require_user_id()
         class_id = meta["class_id"]
         with self._lock:
             if self._closed:
@@ -384,8 +566,10 @@ class InputPlugin(Plugin):
             for name in ("stt", "vlm")
             if self._ctx.service(name) is not None and self._ctx.service(name).enabled()
         ]
-        meta["chunks_enabled"] = self._ctx.service("notes") is not None and bool(
-            self._settings.get("notes.chunks_enabled")
+        meta["chunks_enabled"] = (
+            bool(meta.get("auto_note", True))
+            and self._ctx.service("notes") is not None
+            and bool(self._settings.get("notes.chunks_enabled"))
         )
         if "vlm" in meta["services"]:
             meta["vlm_window_seconds"] = max(
@@ -396,7 +580,11 @@ class InputPlugin(Plugin):
             meta["stt_chunk_seconds"] = float(self._settings.get("stt.chunk_seconds"))
         meta["video_fps"] = float(self._settings.get("input.video_fps"))
         record = self._ctx.scheduler.create_phase(
-            class_id, "prepare", meta=meta, replace_completed=True
+            class_id,
+            "prepare",
+            user_id=uid,
+            meta=meta,
+            replace_completed=True,
         )
         return {
             "ok": True,
@@ -459,12 +647,12 @@ class InputPlugin(Plugin):
             steps.append(notes.live_step(meta, stt, vlm))
         return [StepGroupSpec("live_stream", tuple(steps))]
 
-    def _recording_path(self, meta, index, url):
+    def _recording_path(self, meta, index, url, *, user_id: str | None = None):
+        uid = user_id or require_user_id()
         videos = meta.get("videos", [])
         identity = str(videos[index]) if index < len(videos) else url
         return (
-            self._ctx.data_dir
-            / "classes"
+            user_classes_dir(self._ctx.data_dir, uid)
             / meta["class_id"]
             / "phases"
             / "prepare"
@@ -480,7 +668,9 @@ class InputPlugin(Plugin):
             ctx.report_progress(index, len(meta["sources"]), "sources")
             probe_url = url
             if url.startswith(("http://", "https://")):
-                cached = self._recording_path(meta, index, url)
+                cached = self._recording_path(
+                    meta, index, url, user_id=ctx.user_id
+                )
                 if cached.is_file():
                     probe_url = str(cached)
             result = ctx.run_process(
@@ -553,7 +743,7 @@ class InputPlugin(Plugin):
             part["url"].startswith(("http://", "https://")) for part in meta["parts"]
         )
 
-        def report_download(index, completed, total):
+        def report_download(uid, index, completed, total):
             nonlocal last_progress
             with progress_lock:
                 download_progress[index] = (completed, total)
@@ -576,18 +766,22 @@ class InputPlugin(Plugin):
                         value[1] for value in download_progress.values()
                     )
                 self._ctx.scheduler.report_phase_progress(
-                    meta["class_id"], "prepare", "download", progress
+                    meta["class_id"],
+                    "prepare",
+                    "download",
+                    progress,
+                    user_id=uid,
                 )
 
         @contextmanager
-        def cache_resource(resources, part):
-            path = self._recording_path(meta, part["index"], part["url"])
+        def cache_resource(resources, part, uid):
+            path = self._recording_path(meta, part["index"], part["url"], user_id=uid)
             handle = downloader.start(
                 part["url"],
                 path,
                 stop_event=resources.cancel_event,
                 on_progress=lambda completed, total: report_download(
-                    part["index"], completed, total
+                    uid, part["index"], completed, total
                 ),
             )
             remove_cancel = resources.cancel_event.on_cancel(handle.close)
@@ -606,7 +800,7 @@ class InputPlugin(Plugin):
                 return part["url"]
             return ctx.resources.acquire(
                 ("input.recording", part["index"]),
-                lambda: cache_resource(ctx.resources, part),
+                lambda: cache_resource(ctx.resources, part, ctx.user_id),
             ).input_url
 
         for index, (start, end) in enumerate(meta["download_intervals"]):
@@ -711,6 +905,7 @@ class InputPlugin(Plugin):
             )
             downloads.append((step_id, (start, end), manifest_name, media_names))
 
+        stt_status_files: list[str] = []
         for kind, service in (("stt", stt), ("vlm", vlm)):
             if service is None or kind not in meta["services"]:
                 continue
@@ -736,18 +931,28 @@ class InputPlugin(Plugin):
                 audio_name = f"audio/{step_id}.pcm"
 
                 def recognition_quota(ctx, kind=kind):
-                    return {"stt" if kind == "stt" else "llm": 1}
+                    if kind == "stt":
+                        checker = getattr(service, "quota_available", None)
+                        if callable(checker) and not checker(ctx):
+                            return {}
+                        return {"stt": 1}
+                    return {"llm": 1}
 
                 if kind == "stt":
                     decode_id = f"audio_{index:04d}"
 
                     def decode_audio(
-                        ctx, inputs=inputs, start=start, end=end, name=audio_name
+                        ctx, inputs=inputs, start=start, end=end, name=audio_name, service=service
                     ):
                         from .sources import read_audio
 
                         target = ctx.workspace.path(name)
                         target.parent.mkdir(parents=True, exist_ok=True)
+                        checker = getattr(service, "quota_available", None)
+                        if callable(checker) and not checker(ctx):
+                            target.write_bytes(b"")
+                            ctx.report_progress(end - start, end - start, "seconds")
+                            return
                         completed = 0.0
                         ctx.report_progress(0, end - start, "seconds")
                         with target.open("wb") as output:
@@ -847,7 +1052,12 @@ class InputPlugin(Plugin):
                     def recognize(ctx, start=start, end=media_end, runner=runner):
                         runner(ctx, start, end)
 
-                writes = (f"{kind}/{step_id}.jsonl",)
+                if kind == "stt":
+                    status_name = f"stt/{step_id}.status.json"
+                    writes = (f"{kind}/{step_id}.jsonl", status_name)
+                    stt_status_files.append(status_name)
+                else:
+                    writes = (f"{kind}/{step_id}.jsonl",)
                 groups.append(
                     StepGroupSpec(
                         step_id,
@@ -888,6 +1098,7 @@ class InputPlugin(Plugin):
                 )
 
         def merge(ctx):
+            counts: dict[str, int] = {}
             for kind, filename in (
                 ("stt", "transcript.jsonl"),
                 ("vlm", "visual.jsonl"),
@@ -901,11 +1112,50 @@ class InputPlugin(Plugin):
                 records.sort(key=lambda item: float(item.get("start") or 0))
                 if kind == "vlm" and vlm is not None:
                     records = vlm.merge_records(records)
+                counts[kind] = len(records)
                 with ctx.workspace.path(filename).open("w", encoding="utf-8") as handle:
                     for item in records:
                         handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+            degraded_reasons = []
+            for sfile in stt_status_files:
+                spath = ctx.workspace.path(sfile)
+                if spath.is_file():
+                    try:
+                        sdata = json.loads(spath.read_text("utf-8"))
+                        if sdata.get("degraded") and sdata.get("reason"):
+                            degraded_reasons.append(str(sdata["reason"]))
+                    except (OSError, ValueError):
+                        continue
+            stt_enabled = "stt" in meta.get("services", [])
+            has_transcript = counts.get("stt", 0) > 0
+            has_visual = counts.get("vlm", 0) > 0
+            visual_only = not has_transcript and has_visual
+            reason = (
+                degraded_reasons[0]
+                if degraded_reasons
+                else ("stt_disabled" if not stt_enabled else ("no_speech" if visual_only else ""))
+            )
+            ctx.workspace.path("stream_status.json").write_text(
+                json.dumps(
+                    {
+                        "has_transcript": has_transcript,
+                        "has_visual": has_visual,
+                        "visual_only": visual_only,
+                        "stt_degraded": bool(degraded_reasons) or not stt_enabled,
+                        "reason": reason,
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
             self._ctx.events.emit("reader.updated", class_id=ctx.class_id)
 
+        merge_reads = tuple(
+            FileSpec(phase="prepare", path=item[2]) for item in recognition
+        ) + tuple(
+            FileSpec(phase="prepare", path=sname) for sname in stt_status_files
+        )
         groups.append(
             StepGroupSpec(
                 "merge",
@@ -913,18 +1163,18 @@ class InputPlugin(Plugin):
                     StepSpec(
                         "merge",
                         merge,
-                        reads=tuple(
-                            FileSpec(phase="prepare", path=item[2])
-                            for item in recognition
+                        reads=merge_reads,
+                        writes=(
+                            "transcript.jsonl",
+                            "visual.jsonl",
+                            "stream_status.json",
                         ),
-                        writes=("transcript.jsonl", "visual.jsonl"),
                     ),
                 ),
                 depends_on=tuple(item[0] for item in recognition)
                 or tuple(item[0] for item in downloads),
             )
         )
-        # Release early recognition work before later downloads consume its slots.
         return sorted(
             groups,
             key=lambda group: max(
@@ -950,6 +1200,7 @@ _INPUT_SETTINGS = [
         group="Canvas",
         env=("CANVAS_TOKEN",),
         order=10,
+        secret=True,
     ),
     SettingsSpec(
         key="input.canvas_base_url",

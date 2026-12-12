@@ -13,6 +13,7 @@ from threading import Lock, Thread
 from time import monotonic
 from urllib.parse import quote
 
+from core.context import require_user_id, user_context, validate_user_id
 from core.plugin import Plugin, PluginContext
 
 from .lecture_video.progress import observe_stages
@@ -40,41 +41,50 @@ class ManimVideoService:
         self.data_dir = data_dir.resolve()
         self.llm = llm
         self.lock = Lock()
-        self.active = None
-        self.started_at = 0.0
-        self.status = {}
+        self._active_by_user = {}
+        self._started_by_user = {}
+        self._status_by_user = {}
 
-    def lecture(self, lecture_id):
+    def _root(self, uid: str | None = None) -> Path:
+        cur_uid = uid or require_user_id()
+        return (self.data_dir / 'users' / validate_user_id(cur_uid)).resolve()
+
+    def lecture(self, lecture_id, uid: str | None = None):
+        cur_uid = uid or require_user_id()
+        base = self._root(cur_uid)
         source, _, sid = lecture_id.partition(":")
         if source not in _SOURCES or not re.fullmatch(r"[A-Za-z0-9_.-]+", sid) or sid in {".", ".."}:
             raise ValueError("讲义编号无效。")
         storage, notes_path = _SOURCES[source]
-        folder = self.data_dir / storage / sid
+        folder = base / storage / sid
         notes = (folder / notes_path / "note_knowledge.md").resolve()
         output = (folder / ("phases/manim" if source == "class" else "manim")).resolve()
         if not notes.is_relative_to(folder) or not output.is_relative_to(folder):
             raise ValueError("讲义路径无效。")
         if not notes.is_file() or not notes.stat().st_size:
             raise KeyError("该课次还没有发布知识讲义。")
-        runs = self.data_dir / "manim-runs"
+        runs = base / "manim-runs"
         if source == "class":
             runs /= "classes"
         return PublishedLecture(lecture_id, notes, output, runs / sid / "concise")
 
     def list_lectures(self):
+        cur_uid = require_user_id()
+        base = self._root(cur_uid)
         with self.lock:
-            active = self.active
-            statuses = self.status.copy()
-            elapsed = int(monotonic() - self.started_at) if active else None
+            active = self._active_by_user.get(cur_uid)
+            statuses = dict(self._status_by_user.get(cur_uid, {}))
+            started_at = self._started_by_user.get(cur_uid, 0.0)
+            elapsed = int(monotonic() - started_at) if active else None
 
         entries = []
         for source, (storage, notes_path) in _SOURCES.items():
-            root = self.data_dir / storage
+            root = base / storage
             for path in root.glob(f"*/{notes_path}/note_knowledge.md"):
                 folder = path.parents[len(Path(notes_path).parts)]
                 lecture_id = f"{source}:{folder.name}"
                 try:
-                    lecture = self.lecture(lecture_id)
+                    lecture = self.lecture(lecture_id, uid=cur_uid)
                     stamp = lecture.notes.stat().st_mtime
                 except (KeyError, ValueError, OSError):
                     continue
@@ -112,34 +122,37 @@ class ManimVideoService:
         return path
 
     def start(self, lecture_id):
-        lecture = self.lecture(lecture_id)
+        cur_uid = require_user_id()
+        lecture = self.lecture(lecture_id, uid=cur_uid)
         with self.lock:
-            if self.active is not None:
+            if self._active_by_user.get(cur_uid) is not None:
                 raise RuntimeError("已有 Manim 任务正在生成。")
-            self.active = lecture.id
-            self.started_at = monotonic()
-            self.status[lecture.id] = "正在检查模型和渲染环境"
-        Thread(target=self.generate, args=(lecture,), name="manim-video", daemon=True).start()
+            self._active_by_user[cur_uid] = lecture.id
+            self._started_by_user[cur_uid] = monotonic()
+            self._status_by_user.setdefault(cur_uid, {})[lecture.id] = "正在检查模型和渲染环境"
+        Thread(target=self.generate, args=(lecture, cur_uid), name="manim-video", daemon=True).start()
         return {"ok": True}
 
-    def update_stage(self, sid, stage):
+    def update_stage(self, uid, sid, stage):
         with self.lock:
-            self.status[sid] = stage
+            self._status_by_user.setdefault(uid, {})[sid] = stage
 
-    def generate(self, lecture):
+    def generate(self, lecture, uid: str | None = None):
+        cur_uid = uid or require_user_id()
         sid = lecture.id
         message = "视频生成中断。"
         try:
-            settings, transport = configured_model(self.llm)
-            with observe_stages(lambda stage: self.update_stage(sid, stage)):
-                result = generate_concise(
-                    lecture.notes, lecture.run_dir,
-                    settings=replace(settings, workers="all"), transport=transport,
-                )
+            with user_context(cur_uid):
+                settings, transport = configured_model(self.llm)
+                with observe_stages(lambda stage: self.update_stage(cur_uid, sid, stage)):
+                    result = generate_concise(
+                        lecture.notes, lecture.run_dir,
+                        settings=replace(settings, workers="all"), transport=transport,
+                    )
             if result["status"] == "failed":
                 message = result["error"]
             else:
-                self.update_stage(sid, "发布成片与字幕")
+                self.update_stage(cur_uid, sid, "发布成片与字幕")
                 public = lecture.output
                 public.mkdir(parents=True, exist_ok=True)
                 with TemporaryDirectory(dir=public) as directory:
@@ -165,8 +178,8 @@ class ManimVideoService:
             message = "视频生成失败，请查看服务日志。"
         finally:
             with self.lock:
-                self.status[sid] = message
-                self.active = None
+                self._status_by_user.setdefault(cur_uid, {})[sid] = message
+                self._active_by_user[cur_uid] = None
 
 
 class ManimVideoPlugin(Plugin):

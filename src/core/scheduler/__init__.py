@@ -1,28 +1,41 @@
 from .channel import EOF, BoundedChannel, GroupChannel
 from .engine import SchedulerEngine
 from .models import (
+    CancellationEvent,
     FileSpec,
+    PhaseDep,
     PhaseKey,
     PhaseRecord,
     PhaseResources,
     PoolDefinition,
     PreparationContext,
+    SchedulerProgress,
     SchedulerStateSnapshot,
+    Scope,
     StepContext,
     StepGroupRecord,
     StepGroupSpec,
     StepRecord,
     StepSpec,
     TaskState,
+    UserSchedulerSnapshot,
 )
-from .workspace import FICLONE, PhaseWorkspace, StepWorkspace, normalize_rel_path
+from .workspace import (
+    FICLONE,
+    PhaseWorkspace,
+    StepWorkspace,
+    coerce_scope,
+    normalize_rel_path,
+)
 
 __all__ = [
+    "CancellationEvent",
     "EOF",
     "FICLONE",
     "BoundedChannel",
     "FileSpec",
     "GroupChannel",
+    "PhaseDep",
     "PhaseKey",
     "PhaseRecord",
     "PhaseResources",
@@ -30,7 +43,9 @@ __all__ = [
     "PoolDefinition",
     "PreparationContext",
     "SchedulerEngine",
+    "SchedulerProgress",
     "SchedulerStateSnapshot",
+    "Scope",
     "StepContext",
     "StepGroupRecord",
     "StepGroupSpec",
@@ -38,5 +53,7 @@ __all__ = [
     "StepSpec",
     "StepWorkspace",
     "TaskState",
+    "UserSchedulerSnapshot",
+    "coerce_scope",
     "normalize_rel_path",
 ]

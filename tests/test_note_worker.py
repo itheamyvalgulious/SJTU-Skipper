@@ -67,7 +67,7 @@ def test_writer_publishes_only_declared_notes(note_env, tmp_path):
         generated = {name: workspace.path(name).read_bytes() for name in NOTE_HEADERS}
     for name in NOTE_HEADERS:
         assert (
-            tmp_path / "classes/lecture/phases/note" / name
+            tmp_path / "users/default/classes/lecture/phases/note" / name
         ).read_bytes() == generated[name]
     assert not (tmp_path / "classes/lecture/phases/note/lecture_source.md").exists()
     assert agent.closed == [session.id]

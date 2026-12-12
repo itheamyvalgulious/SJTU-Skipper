@@ -64,7 +64,7 @@ def test_notes_scheduler_publishes_readable_notes_and_preserves_revisions(tmp_pa
         documents = reader.list_documents("lecture")
         assert {item["path"] for item in documents["published"]} == set(NOTE_HEADERS)
         for name in NOTE_HEADERS:
-            published = runtime.data_dir / "classes/lecture/phases/note" / name
+            published = runtime.data_dir / "users/default/classes/lecture/phases/note" / name
             assert (
                 reader.get_content("lecture", "published", "note", name)["markdown"]
                 == published.read_text()
@@ -74,7 +74,7 @@ def test_notes_scheduler_publishes_readable_notes_and_preserves_revisions(tmp_pa
         notes.generate("lecture", instruction="Revise the proof")
         assert completed.wait(3), "Note revision did not complete"
         for name in NOTE_HEADERS:
-            published = runtime.data_dir / "classes/lecture/phases/note" / name
+            published = runtime.data_dir / "users/default/classes/lecture/phases/note" / name
             assert (
                 reader.get_content("lecture", "published", "note", name)["markdown"]
                 == published.read_text()

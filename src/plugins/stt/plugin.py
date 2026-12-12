@@ -16,100 +16,235 @@ from core.scheduler import EOF, PhaseWorkspace, StepContext
 from core.settings_spec import SettingsSpec, SettingType
 
 from . import providers
-from .client import DEFAULT_MAX_ATTEMPTS, STTEventType
+from .aliyun_bailian import (
+    DEFAULT_BASE_URL as ALIYUN_DEFAULT_BASE_URL,
+    DEFAULT_MODEL as ALIYUN_DEFAULT_MODEL,
+    MODEL_OPTIONS as ALIYUN_MODEL_OPTIONS,
+)
+from .client import DEFAULT_MAX_ATTEMPTS, DEFAULT_SERVER_URL, STTEventType
 from .errors import STTError
 from .google_cloud import DEFAULT_LOCATION, DEFAULT_MODEL, MODEL_OPTIONS
+from .tencent_cloud import (
+    DEFAULT_ENDPOINT as TENCENT_DEFAULT_ENDPOINT,
+    DEFAULT_ENGINE_MODEL_TYPE as TENCENT_DEFAULT_MODEL,
+    DEFAULT_POLL_INTERVAL as TENCENT_DEFAULT_POLL_INTERVAL,
+    ENGINE_MODEL_OPTIONS as TENCENT_MODEL_OPTIONS,
+)
 
-_SETTING_SPECS = [
+_SETTING_SPECS: list[SettingsSpec] = [
     SettingsSpec(
-        key=f"stt.{key}",
-        label=label,
-        type=kind,
-        default=default,
+        key="stt.enabled",
+        label="启用语音转写",
+        type=SettingType.BOOL,
+        default=True,
         group="STT",
-        options=(
-            providers.PROVIDER_OPTIONS
-            if key == "provider"
-            else MODEL_OPTIONS
-            if key == "google.model"
-            else ()
-        ),
-        section=section,
-        order=order,
-    )
-    for key, label, kind, default, section, order in [
-        ("enabled", "启用语音转写", SettingType.BOOL, True, "STT 提供方", 0),
-        (
-            "provider",
-            "STT 提供方",
-            SettingType.SELECT,
-            "compatible",
-            "STT 提供方",
-            10,
-        ),
-        (
-            "server_url",
-            "服务地址",
-            SettingType.STRING,
-            "http://127.0.0.1:8766",
-            "STT 提供方",
-            20,
-        ),
-        (
-            "google.credentials_json",
-            "Google 凭据 JSON",
-            SettingType.STRING,
-            "",
-            "STT 提供方",
-            30,
-        ),
-        (
-            "google.credentials_file",
-            "凭据文件路径",
-            SettingType.STRING,
-            "",
-            "STT 提供方",
-            40,
-        ),
-        ("google.project_id", "项目 ID", SettingType.STRING, "", "STT 提供方", 50),
-        (
-            "google.location",
-            "识别区域",
-            SettingType.STRING,
-            DEFAULT_LOCATION,
-            "STT 提供方",
-            60,
-        ),
-        ("chunk_seconds", "分片时长（秒）", SettingType.INT, 30, "语音转写", 100),
-        (
-            "google.model",
-            "转写模型",
-            SettingType.SELECT,
-            DEFAULT_MODEL,
-            "语音转写",
-            110,
-        ),
-        ("language", "转写语言", SettingType.STRING, "Chinese", "语音转写", 120),
-        (
-            "google.language_code",
-            "语言代码",
-            SettingType.STRING,
-            "cmn-Hans-CN",
-            "语音转写",
-            130,
-        ),
-        (
-            "google.enable_punctuation",
-            "自动标点",
-            SettingType.BOOL,
-            True,
-            "语音转写",
-            140,
-        ),
-        ("timeout", "请求超时（秒）", SettingType.FLOAT, 60.0, "请求限制", 200),
-    ]
-]
-_SETTING_SPECS.append(
+        section="STT 提供方",
+        order=0,
+    ),
+    SettingsSpec(
+        key="stt.provider",
+        label="STT 提供方",
+        type=SettingType.SELECT,
+        default="compatible",
+        group="STT",
+        options=providers.PROVIDER_OPTIONS,
+        section="STT 提供方",
+        order=10,
+    ),
+    SettingsSpec(
+        key="stt.server_url",
+        label="服务地址",
+        type=SettingType.STRING,
+        default=DEFAULT_SERVER_URL,
+        group="STT",
+        section="STT 提供方",
+        order=20,
+        visible_when=("stt.provider", ("compatible",)),
+    ),
+    SettingsSpec(
+        key="stt.api_key",
+        label="服务 API Key（选填，填写后作为自建 BYOK 免扣平台额度）",
+        type=SettingType.STRING,
+        default="",
+        group="STT",
+        section="STT 提供方",
+        order=25,
+        secret=True,
+        visible_when=("stt.provider", ("compatible",)),
+    ),
+    SettingsSpec(
+        key="stt.google.credentials_json",
+        label="Google 凭据 JSON",
+        type=SettingType.STRING,
+        default="",
+        group="STT",
+        section="STT 提供方",
+        order=30,
+        secret=True,
+        visible_when=("stt.provider", ("google",)),
+    ),
+    SettingsSpec(
+        key="stt.google.credentials_file",
+        label="凭据文件路径",
+        type=SettingType.STRING,
+        default="",
+        group="STT",
+        section="STT 提供方",
+        order=40,
+        visible_when=("stt.provider", ("google",)),
+    ),
+    SettingsSpec(
+        key="stt.google.project_id",
+        label="项目 ID",
+        type=SettingType.STRING,
+        default="",
+        group="STT",
+        section="STT 提供方",
+        order=50,
+        visible_when=("stt.provider", ("google",)),
+    ),
+    SettingsSpec(
+        key="stt.google.location",
+        label="识别区域",
+        type=SettingType.STRING,
+        default=DEFAULT_LOCATION,
+        group="STT",
+        section="STT 提供方",
+        order=60,
+        visible_when=("stt.provider", ("google",)),
+    ),
+    SettingsSpec(
+        key="stt.aliyun.api_key",
+        label="阿里百炼 DashScope API Key",
+        type=SettingType.STRING,
+        default="",
+        group="STT",
+        section="STT 提供方",
+        order=70,
+        secret=True,
+        visible_when=("stt.provider", ("aliyun_paraformer",)),
+    ),
+    SettingsSpec(
+        key="stt.aliyun.base_url",
+        label="阿里百炼服务地址",
+        type=SettingType.STRING,
+        default=ALIYUN_DEFAULT_BASE_URL,
+        group="STT",
+        section="STT 提供方",
+        order=75,
+        visible_when=("stt.provider", ("aliyun_paraformer",)),
+    ),
+    SettingsSpec(
+        key="stt.tencent.secret_id",
+        label="腾讯云 SecretId",
+        type=SettingType.STRING,
+        default="",
+        group="STT",
+        section="STT 提供方",
+        order=80,
+        visible_when=("stt.provider", ("tencent_asr",)),
+    ),
+    SettingsSpec(
+        key="stt.tencent.secret_key",
+        label="腾讯云 SecretKey",
+        type=SettingType.STRING,
+        default="",
+        group="STT",
+        section="STT 提供方",
+        order=85,
+        secret=True,
+        visible_when=("stt.provider", ("tencent_asr",)),
+    ),
+    SettingsSpec(
+        key="stt.tencent.endpoint",
+        label="腾讯云 ASR 接入地址",
+        type=SettingType.STRING,
+        default=TENCENT_DEFAULT_ENDPOINT,
+        group="STT",
+        section="STT 提供方",
+        order=90,
+        visible_when=("stt.provider", ("tencent_asr",)),
+    ),
+    SettingsSpec(
+        key="stt.chunk_seconds",
+        label="分片时长（秒）",
+        type=SettingType.INT,
+        default=30,
+        group="STT",
+        section="语音转写",
+        order=100,
+    ),
+    SettingsSpec(
+        key="stt.google.model",
+        label="转写模型",
+        type=SettingType.SELECT,
+        default=DEFAULT_MODEL,
+        group="STT",
+        options=MODEL_OPTIONS,
+        section="语音转写",
+        order=110,
+        visible_when=("stt.provider", ("google",)),
+    ),
+    SettingsSpec(
+        key="stt.aliyun.model",
+        label="百炼 Paraformer 模型",
+        type=SettingType.SELECT,
+        default=ALIYUN_DEFAULT_MODEL,
+        group="STT",
+        options=ALIYUN_MODEL_OPTIONS,
+        section="语音转写",
+        order=115,
+        visible_when=("stt.provider", ("aliyun_paraformer",)),
+    ),
+    SettingsSpec(
+        key="stt.tencent.engine_model_type",
+        label="腾讯云引擎模型类型",
+        type=SettingType.SELECT,
+        default=TENCENT_DEFAULT_MODEL,
+        group="STT",
+        options=TENCENT_MODEL_OPTIONS,
+        section="语音转写",
+        order=118,
+        visible_when=("stt.provider", ("tencent_asr",)),
+    ),
+    SettingsSpec(
+        key="stt.language",
+        label="转写语言",
+        type=SettingType.STRING,
+        default="Chinese",
+        group="STT",
+        section="语音转写",
+        order=120,
+    ),
+    SettingsSpec(
+        key="stt.google.language_code",
+        label="语言代码",
+        type=SettingType.STRING,
+        default="cmn-Hans-CN",
+        group="STT",
+        section="语音转写",
+        order=130,
+        visible_when=("stt.provider", ("google",)),
+    ),
+    SettingsSpec(
+        key="stt.google.enable_punctuation",
+        label="自动标点",
+        type=SettingType.BOOL,
+        default=True,
+        group="STT",
+        section="语音转写",
+        order=140,
+        visible_when=("stt.provider", ("google",)),
+    ),
+    SettingsSpec(
+        key="stt.timeout",
+        label="请求超时（秒）",
+        type=SettingType.FLOAT,
+        default=60.0,
+        group="STT",
+        section="请求限制",
+        order=200,
+    ),
     SettingsSpec(
         key="stt.max_attempts",
         label="请求尝试上限（次）",
@@ -118,8 +253,18 @@ _SETTING_SPECS.append(
         group="STT",
         section="请求限制",
         order=210,
-    )
-)
+    ),
+    SettingsSpec(
+        key="stt.tencent.poll_interval",
+        label="腾讯云任务轮询间隔（秒）",
+        type=SettingType.FLOAT,
+        default=TENCENT_DEFAULT_POLL_INTERVAL,
+        group="STT",
+        section="请求限制",
+        order=220,
+        visible_when=("stt.provider", ("tencent_asr",)),
+    ),
+]
 
 
 class STTService:
@@ -128,6 +273,9 @@ class STTService:
 
     def enabled(self) -> bool:
         return self._plugin.enabled()
+
+    def is_byok(self) -> bool:
+        return self._plugin.is_byok()
 
     def run_stt_chunk(self, ctx: StepContext, start: float, end: float) -> None:
         self._plugin.run_stt_chunk(ctx, start, end)
@@ -164,6 +312,20 @@ class STTPlugin(Plugin):
 
     def enabled(self) -> bool:
         return bool(self._setting("stt.enabled"))
+
+    def is_byok(self) -> bool:
+        """Return True when the active user supplies their own STT endpoint or cloud BYOK key."""
+        provider_name = str(self._setting("stt.provider") or "compatible").strip()
+        if provider_name != "compatible":
+            return True
+        api_key = str(self._setting("stt.api_key") or "").strip()
+        if api_key:
+            return True
+        server_url = str(self._setting("stt.server_url") or DEFAULT_SERVER_URL).strip().rstrip("/")
+        return bool(server_url) and server_url != DEFAULT_SERVER_URL.rstrip("/")
+
+    def _quota(self) -> Any:
+        return self._ctx.service("quota")
 
     def _register_settings(self) -> None:
         settings = self._ctx.require("settings")
@@ -375,20 +537,53 @@ class STTPlugin(Plugin):
             if receiver is not None:
                 receiver.join()
 
+    def _write_status(
+        self, ctx: StepContext, *, degraded: bool, reason: str = ""
+    ) -> None:
+        if ctx.workspace is None:
+            return
+        status_path = ctx.workspace.path(f"stt/{ctx.step_id}.status.json")
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        status_path.write_text(
+            json.dumps(
+                {"degraded": degraded, "reason": reason},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
     def run_stt_chunk(self, ctx: StepContext, start: float, end: float) -> None:
-        duration = end - start
+        duration = max(0.0, end - start)
+        quota = self._quota()
+        byok = self.is_byok()
+
+        ctx.report_progress(0, duration, "seconds")
+        if quota is not None and not quota.check_stt_available(
+            user_id=ctx.user_id, is_byok=byok, min_seconds=1
+        ):
+            # Pure-visual degradation: skip STT cleanly without failing the phase
+            self._write_status(ctx, degraded=True, reason="stt_quota_exhausted")
+            self._write(ctx, f"stt/{ctx.step_id}.jsonl", [])
+            ctx.report_progress(duration, duration, "seconds")
+            return
+
+        pcm_path = ctx.workspace.path(f"audio/{ctx.step_id}.pcm")
+        if not pcm_path.is_file() or pcm_path.stat().st_size == 0:
+            self._write_status(ctx, degraded=True, reason="no_audio_stream")
+            self._write(ctx, f"stt/{ctx.step_id}.jsonl", [])
+            ctx.report_progress(duration, duration, "seconds")
+            return
 
         def progress(processed):
             ctx.report_progress(processed - start, duration, "seconds")
-
-        ctx.report_progress(0, duration, "seconds")
 
         def blocks():
             with ctx.workspace.path(f"audio/{ctx.step_id}.pcm").open("rb") as source:
                 while not ctx.is_cancelled() and (block := source.read(65536)):
                     yield block
 
-        records = []
+        records: list[dict[str, Any]] = []
+        succeeded = False
         try:
             with closing(blocks()) as audio, self._provider(ctx) as provider:
                 if provider.supports_stream:
@@ -406,6 +601,8 @@ class STTPlugin(Plugin):
                     records = self._batch(
                         ctx, provider, audio, start, 16000, progress=progress
                     )
+            if not ctx.is_cancelled():
+                succeeded = True
         except (RuntimeError, OSError, WebSocketException) as exc:
             if ctx.is_cancelled():
                 return
@@ -415,6 +612,15 @@ class STTPlugin(Plugin):
                 "toast", level="error", message=f"{ctx.step_id}：{exc}"
             )
             ctx.report_progress(duration, duration, "seconds")
+
+        if succeeded and quota is not None and duration > 0:
+            quota.charge_stt_seconds(
+                duration,
+                user_id=ctx.user_id,
+                is_byok=byok,
+                ref_key=f"{ctx.class_id}:{ctx.step_id}",
+            )
+        self._write_status(ctx, degraded=False)
         self._write(ctx, f"stt/{ctx.step_id}.jsonl", records)
 
     def _write(
@@ -431,11 +637,30 @@ class STTPlugin(Plugin):
     def run_stt_live(self, ctx: StepContext) -> None:
         ctx.workspace.path("transcript.jsonl").write_text("", encoding="utf-8")
         channel = ctx.channel.channel("audio", maxsize=2)
+        quota = self._quota()
+        byok = self.is_byok()
         end = 0.0
+        billed = 0.0
         received = 0.0
         reported = 0.0
         progress_lock = threading.Lock()
         ctx.report_progress(0, 0, "seconds")
+
+        if quota is not None and not quota.check_stt_available(
+            user_id=ctx.user_id, is_byok=byok, min_seconds=1
+        ):
+            # Drain live audio channel so media producer & VLM live stream never block
+            while not ctx.is_cancelled():
+                item = channel.get(ctx.cancel_event)
+                if item is EOF:
+                    break
+                received += len(item["pcm"]) / 32000
+            if not ctx.is_cancelled():
+                ctx.workspace.commit(("transcript.jsonl",))
+                self._ctx.events.emit(
+                    "stt.updated", class_id=ctx.class_id, end=0.0, final=True
+                )
+            return
 
         def blocks():
             nonlocal received, reported
@@ -453,10 +678,22 @@ class STTPlugin(Plugin):
                 yield item["pcm"]
 
         def progress(processed):
-            nonlocal end
+            nonlocal end, billed
+            delta_to_bill = 0.0
             with progress_lock:
-                end = max(end, processed)
+                if processed > end:
+                    delta_to_bill = processed - billed
+                    end = processed
                 ctx.report_progress(end, received, "seconds")
+            if quota is not None and delta_to_bill >= 1.0:
+                charged = quota.charge_stt_seconds(
+                    int(delta_to_bill),
+                    user_id=ctx.user_id,
+                    is_byok=byok,
+                    ref_key=f"{ctx.class_id}:live",
+                )
+                with progress_lock:
+                    billed += charged
             ctx.workspace.commit(("transcript.jsonl",))
             self._ctx.events.emit(
                 "stt.updated", class_id=ctx.class_id, end=end, final=False
@@ -499,6 +736,13 @@ class STTPlugin(Plugin):
                     break
                 progress(received)
         if not ctx.is_cancelled():
+            if quota is not None and end > billed:
+                quota.charge_stt_seconds(
+                    end - billed,
+                    user_id=ctx.user_id,
+                    is_byok=byok,
+                    ref_key=f"{ctx.class_id}:live_tail",
+                )
             ctx.workspace.commit(("transcript.jsonl",))
             self._ctx.events.emit(
                 "stt.updated", class_id=ctx.class_id, end=end, final=True

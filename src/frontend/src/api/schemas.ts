@@ -4,10 +4,19 @@ export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
 export type TaskState = "pending" | "running" | "completed";
+export type PipelineNodeState = "pending" | "running" | "completed" | "skipped" | "failed";
+
+export interface ScopeInfo {
+  kind: "class" | "course";
+  id: string;
+}
+
 export interface FileSpec {
+  scope?: ScopeInfo | null;
   phase: string;
   path: string;
 }
+
 export type SettingType =
   | "string"
   | "text"
@@ -17,6 +26,26 @@ export type SettingType =
   | "select"
   | "json"
   | "action";
+
+export interface UserInfo {
+  id: string;
+  canvas_user_id: string;
+  login_id: string;
+  display_name: string;
+  is_admin: boolean;
+  status: string;
+}
+
+export interface CreditBalances {
+  stt: number;
+  llm: number;
+}
+
+export interface AuthSessionResponse {
+  ok: boolean;
+  user: UserInfo;
+  credits: CreditBalances;
+}
 
 export interface PoolInfo {
   id: string;
@@ -29,7 +58,10 @@ export interface PoolInfo {
 export type PoolStatus = PoolInfo;
 
 export interface PhaseKey {
-  class_id: string;
+  user_id?: string;
+  scope?: ScopeInfo;
+  class_id?: string | null;
+  course_id?: string | null;
   phase: string;
 }
 
@@ -38,23 +70,56 @@ export interface ProgressValue {
   total?: number | null;
   unit?: string;
 }
-export type SchedulerProgress = PhaseKey & { progress: ProgressValue } & (
+
+export type SchedulerProgress = PhaseKey & {
+  course_id?: string | null;
+  progress: ProgressValue;
+} & (
     | { target: "step"; group_id: string; step_id: string }
     | { target: "phase"; name: string }
     | { target: "initialization" }
   );
+
+export interface PipelineStepIssue {
+  file?: string;
+  location?: string;
+  severity?: string;
+  description: string;
+  fix_instruction?: string;
+}
+
+export interface PipelineNodeStatus {
+  id: string;
+  label: string;
+  state: PipelineNodeState;
+  completed?: number;
+  total?: number | null;
+  detail?: string;
+  summary?: string;
+  issues?: PipelineStepIssue[];
+}
+
 export interface StepMetadata {
+  skipped?: boolean;
   start?: number;
   end?: number | null;
   progress?: ProgressValue;
   agent?: boolean;
   type?: string;
   title?: string;
+  status?: PipelineNodeState;
+  issues?: PipelineStepIssue[];
+  detail?: string;
 }
+
 export interface PhaseMetadata {
   title?: string;
   mode?: "live" | "recording";
   cancelled?: boolean;
+  error?: string;
+  visual_only?: boolean;
+  visual_only_reason?: string;
+  pipeline?: PipelineNodeStatus[];
   initialization?: { state: TaskState; stage?: string; progress?: ProgressValue; error?: string };
   progress?: Record<string, ProgressValue>;
 }
@@ -62,6 +127,7 @@ export interface PhaseMetadata {
 export interface ClassSummary {
   class_id: string;
   title: string;
+  course_id?: string;
 }
 
 export interface StepDetail {
@@ -82,10 +148,13 @@ export interface StepGroupDetail {
 }
 
 export interface PhaseDetail {
-  class_id: string;
+  user_id?: string;
+  scope?: ScopeInfo;
+  class_id: string | null;
+  course_id?: string | null;
   phase: string;
   state: TaskState;
-  depends_on: string[];
+  depends_on: (string | PhaseKey | { key: PhaseKey; mode?: "hard" | "await" })[];
   groups: StepGroupDetail[];
   meta: PhaseMetadata;
 }
@@ -100,6 +169,8 @@ export interface BootstrapResponse {
   plugins: string[];
   classes: ClassSummary[];
   scheduler: SchedulerState;
+  user?: UserInfo | null;
+  credits?: CreditBalances | null;
 }
 
 export interface ReorderPhasesRequest {
@@ -150,6 +221,35 @@ export interface ManualSourceRequest {
   source: string;
   kind: "live" | "recording";
   auto_note: boolean;
+  course_id?: string;
+}
+
+export interface CourseMaterialItem {
+  id: string;
+  name?: string;
+  filename: string;
+  size_bytes?: number;
+  size?: number;
+  char_count?: number;
+  sha256?: string;
+  kind?: string;
+  pages?: number | null;
+  created_at?: number;
+  uploaded_at?: number;
+}
+
+export interface CourseMaterialsResponse {
+  course_id: string;
+  materials: CourseMaterialItem[];
+}
+
+export interface SemesterReviewStatusResponse {
+  course_id: string;
+  generation_state: "not_started" | "generating" | "finished";
+  has_document: boolean;
+  document_path?: string | null;
+  phase?: PhaseDetail | null;
+  materials: CourseMaterialItem[];
 }
 
 export interface DocumentVideoRange {
@@ -173,6 +273,8 @@ export interface ClassDocumentsResponse {
   published: DocEntry[];
   chunks: DocEntry[];
   drafts: DocEntry[];
+  visual_only?: boolean;
+  visual_only_reason?: string;
 }
 
 export interface DocumentContentResponse {
@@ -255,6 +357,7 @@ export interface SettingDefinition {
   placeholder: string;
   hidden: boolean;
   readonly: boolean;
+  secret?: boolean;
   visible_when?: { key: string; values: JsonValue[] } | null;
 }
 
@@ -450,18 +553,25 @@ export type WsEventType =
   | "stt.updated"
   | "vlm.updated"
   | "settings.updated"
+  | "quota.updated"
   | "toast";
 
 interface ViewEventPayload {
   class_id?: string;
+  course_id?: string;
+  scope_kind?: "class" | "course";
   phase?: string;
   step_id?: string;
 }
 export type WsEvent =
   | { type: "scheduler.updated"; payload: SchedulerState & ViewEventPayload }
   | { type: "scheduler.progress"; payload: SchedulerProgress & ViewEventPayload }
+  | { type: "quota.updated"; payload: { credits: CreditBalances } & ViewEventPayload }
   | { type: "toast"; payload: ViewEventPayload & { message: string; level?: "info" | "error" } }
   | {
-      type: Exclude<WsEventType, "scheduler.updated" | "scheduler.progress" | "toast">;
+      type: Exclude<
+        WsEventType,
+        "scheduler.updated" | "scheduler.progress" | "quota.updated" | "toast"
+      >;
       payload: ViewEventPayload;
     };

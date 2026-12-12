@@ -115,9 +115,9 @@ const html = computed(() => {
       {
         name: "noteSupplement",
         level: "block",
-        start: (src) => src.search(/^:::[ \t]*(?:fill|extra)[ \t]*$/m),
+        start: (src) => src.search(/^:::[ \t]*(?:fill|extra)(?:[ \t]+[^\n]*)?$/m),
         tokenizer(src) {
-          const opening = /^:::[ \t]*(fill|extra)[ \t]*\n/.exec(src);
+          const opening = /^:::[ \t]*(fill|extra)(?:[ \t]+([^\n]*?))?[ \t]*\n/.exec(src);
           if (!opening) return;
           let offset = opening[0].length;
           let fence = "";
@@ -133,6 +133,7 @@ const html = computed(() => {
                 type: "noteSupplement",
                 raw: src.slice(0, offset + line.length),
                 kind: opening[1],
+                title: (opening[2] ?? "").trim(),
                 tokens: this.lexer.blockTokens(text),
               };
             }
@@ -141,7 +142,10 @@ const html = computed(() => {
         },
         renderer(token) {
           const kind = token.kind === "extra" ? "extra" : "fill";
-          return `<aside class="md-note-marker md-${kind}"><p class="md-note-marker-label">${kind === "fill" ? "课堂内容补充" : "课外补充"}</p>${this.parser.parse(token.tokens ?? [])}</aside>`;
+          const baseLabel = kind === "fill" ? "课堂内容补充" : "课外补充";
+          const customTitle = String(token.title ?? "").trim();
+          const label = customTitle ? `${baseLabel} · ${customTitle}` : baseLabel;
+          return `<aside class="md-note-marker md-${kind}"><p class="md-note-marker-label">${label}</p>${this.parser.parse(token.tokens ?? [])}</aside>`;
         },
       },
       {

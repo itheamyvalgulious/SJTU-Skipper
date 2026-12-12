@@ -33,7 +33,7 @@ function applyDirectory(result: CourseTreeResponse): void {
           value: {
             id: item.class_id,
             name: item.title,
-            course: "",
+            course: item.course_id ?? "",
             kind: "recording",
             label: item.title,
             videos: [],
@@ -86,6 +86,7 @@ async function loadCourse(course: CourseNode): Promise<string[]> {
   return request;
 }
 async function toggle(course: CourseNode): Promise<void> {
+  if (course.course_id) appStore.selectCourse(course.course_id);
   if (expanded.value.has(course.id)) {
     expanded.value.delete(course.id);
     return;
@@ -115,9 +116,11 @@ async function refresh(force = true): Promise<void> {
     loading.value = false;
   }
 }
-function select(node: CourseClassNode): void {
+function select(node: CourseClassNode, course?: CourseNode): void {
   const value = node.action.value;
   appStore.selectClass(value.id);
+  const cid = course?.course_id || value.course;
+  if (cid) appStore.selectCourse(cid);
   appStore.openPage({
     id: `class:${value.id}`,
     title: value.name === node.label ? node.label : `${value.name} ${node.label}`.trim(),
@@ -194,7 +197,7 @@ onUnmounted(() => window.removeEventListener("input:refresh", refreshRequested))
           type="button"
           class="class-row"
           :aria-current="selectedId === item.id ? 'page' : undefined"
-          @click="select(item)"
+          @click="select(item, course)"
         >
           <span class="tree-copy"
             ><span>{{ item.label }}</span

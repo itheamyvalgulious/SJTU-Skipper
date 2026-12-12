@@ -8,9 +8,10 @@ import uuid
 from pathlib import Path
 from typing import Self
 
+from core.context import require_user_id, user_scope_dir, validate_user_id
 from core.file_access import path_lock
 
-from .models import FileSpec, PhaseKey
+from .models import FileSpec, PhaseKey, Scope
 
 FICLONE = 0x40049409
 
@@ -24,10 +25,39 @@ def normalize_rel_path(path: str) -> str:
     return normalized
 
 
+def coerce_scope(
+    target: Scope | str, *, scope_kind: str = "class"
+) -> Scope:
+    if isinstance(target, Scope):
+        return target
+    if scope_kind not in {"class", "course"}:
+        raise ValueError(f"Unsupported scope_kind: {scope_kind!r}")
+    return Scope(kind=scope_kind, id=str(target))  # type: ignore[arg-type]
+
+
 class PhaseWorkspace:
-    def __init__(self, data_dir: Path, class_id: str, phase: str) -> None:
-        PhaseKey(class_id=class_id, phase=phase)
-        self.workspace_dir = data_dir / "classes" / class_id / "phases" / phase
+    def __init__(
+        self,
+        data_dir: Path,
+        scope_or_class_id: Scope | str,
+        phase: str,
+        *,
+        user_id: str | None = None,
+        scope_kind: str = "class",
+    ) -> None:
+        uid = validate_user_id(user_id) if user_id is not None else require_user_id()
+        scope = coerce_scope(scope_or_class_id, scope_kind=scope_kind)
+        PhaseKey(user_id=uid, scope=scope, phase=phase)
+        self.user_id = uid
+        self.scope = scope
+        self.phase = phase
+        self.workspace_dir = (
+            user_scope_dir(data_dir, scope.kind, scope.id, uid) / "phases" / phase
+        )
+
+    @property
+    def class_id(self) -> str | None:
+        return self.scope.id if self.scope.kind == "class" else None
 
     def resolve(self, rel_path: str) -> Path:
         return self.workspace_dir / normalize_rel_path(rel_path)
@@ -52,21 +82,42 @@ class StepWorkspace:
     def __init__(
         self,
         data_dir: Path,
-        class_id: str,
+        scope_or_class_id: Scope | str,
         phase: str,
         step_id: str,
         reads: tuple[FileSpec, ...] = (),
+        *,
+        user_id: str | None = None,
+        scope_kind: str = "class",
     ) -> None:
-        self.data_dir = data_dir
-        self.class_id = class_id
+        uid = validate_user_id(user_id) if user_id is not None else require_user_id()
+        scope = coerce_scope(scope_or_class_id, scope_kind=scope_kind)
+        PhaseKey(user_id=uid, scope=scope, phase=phase)
+        self.data_dir = Path(data_dir)
+        self.user_id = uid
+        self.scope = scope
         self.phase = phase
         self.step_id = step_id
         self.reads = reads
         self.tmp_dir = (
-            data_dir / "tmp" / class_id / phase / f"{step_id}-{uuid.uuid4().hex[:8]}"
+            self.data_dir
+            / "tmp"
+            / uid
+            / scope.kind
+            / scope.id
+            / phase
+            / f"{step_id}-{uuid.uuid4().hex[:8]}"
         )
-        self.phase_dir = data_dir / "classes" / class_id / "phases" / phase
+        self.phase_dir = (
+            user_scope_dir(self.data_dir, scope.kind, scope.id, uid)
+            / "phases"
+            / phase
+        )
         self._prepared = False
+
+    @property
+    def class_id(self) -> str | None:
+        return self.scope.id if self.scope.kind == "class" else None
 
     def __enter__(self) -> Self:
         return self.prepare()
@@ -75,8 +126,10 @@ class StepWorkspace:
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         try:
             for spec in self.reads:
-                src = self._source_path(spec.phase, spec.path)
-                dst = self._staged_path(spec.phase, spec.path)
+                target_scope = spec.scope or self.scope
+                cross_scope = target_scope != self.scope
+                src = self._source_path(spec.phase, spec.path, scope=target_scope)
+                dst = self._staged_path(spec.phase, spec.path, scope=target_scope)
                 files = src.rglob("*") if src.is_dir() else (src,)
                 if src.is_dir():
                     dst.mkdir(parents=True, exist_ok=True)
@@ -86,7 +139,7 @@ class StepWorkspace:
                         target.mkdir(parents=True, exist_ok=True)
                     elif source.is_file():
                         self._clone_file(source, target)
-                        if spec.phase != self.phase:
+                        if cross_scope or spec.phase != self.phase:
                             target.chmod(0o444)
         except Exception:
             self.cleanup()
@@ -94,28 +147,58 @@ class StepWorkspace:
         self._prepared = True
         return self
 
-    def _source_path(self, phase: str, rel: str) -> Path:
-        return self.data_dir / "classes" / self.class_id / "phases" / phase / rel
+    def _source_path(
+        self, phase: str, rel: str, *, scope: Scope | None = None
+    ) -> Path:
+        eff_scope = scope or self.scope
+        return (
+            user_scope_dir(self.data_dir, eff_scope.kind, eff_scope.id, self.user_id)
+            / "phases"
+            / phase
+            / rel
+        )
 
-    def _staged_path(self, phase: str, rel: str) -> Path:
+    def _staged_path(
+        self, phase: str, rel: str, *, scope: Scope | None = None
+    ) -> Path:
+        eff_scope = scope or self.scope
+        if eff_scope != self.scope:
+            return (
+                self.tmp_dir
+                / "_scopes"
+                / eff_scope.kind
+                / eff_scope.id
+                / phase
+                / rel
+            )
         if phase == self.phase:
             return self.tmp_dir / rel
         return self.tmp_dir / "_deps" / phase / rel
 
-    def path(self, rel_path: str, *, phase: str | None = None) -> Path:
+    def path(
+        self,
+        rel_path: str,
+        *,
+        phase: str | None = None,
+        scope: Scope | None = None,
+    ) -> Path:
         """Resolve inputs before admission without copies. Quota functions must only read."""
         rel = normalize_rel_path(rel_path)
         input_phase = normalize_rel_path(phase) if phase is not None else self.phase
+        eff_scope = scope or self.scope
         if not self._prepared:
             for spec in self.reads:
-                if spec.phase == input_phase and (
-                    rel == spec.path or rel.startswith(spec.path + "/")
+                spec_scope = spec.scope or self.scope
+                if (
+                    spec_scope == eff_scope
+                    and spec.phase == input_phase
+                    and (rel == spec.path or rel.startswith(spec.path + "/"))
                 ):
-                    return self._source_path(input_phase, rel)
-        return self._staged_path(input_phase, rel)
+                    return self._source_path(input_phase, rel, scope=eff_scope)
+        return self._staged_path(input_phase, rel, scope=eff_scope)
 
     def read_path(self, spec: FileSpec) -> Path:
-        return self.path(spec.path, phase=spec.phase)
+        return self.path(spec.path, phase=spec.phase, scope=spec.scope)
 
     @staticmethod
     def _clone_file(src: Path, dst: Path) -> None:
@@ -139,9 +222,10 @@ class StepWorkspace:
             shutil.copystat(src, dst)
 
     def commit(self, writes: tuple[str, ...]) -> None:
+        """Publish writes strictly inside the current (user_id, scope, phase) workspace."""
         for rel_path in writes:
             rel = normalize_rel_path(rel_path)
-            source = self._staged_path(self.phase, rel)
+            source = self._staged_path(self.phase, rel, scope=self.scope)
             target = self.phase_dir / rel
             if source.is_dir():
                 target.mkdir(parents=True, exist_ok=True)

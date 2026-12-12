@@ -16,6 +16,7 @@ from core.agent_types import FinishReason, GenerationErrorCode, IPCMethod
 from core.class_material import read_log
 from core.media import FrameSampler
 from core.plugin import Plugin, PluginContext
+from core.quota import QuotaExceededError
 from core.scheduler import EOF, PhaseWorkspace, StepContext
 from core.settings_spec import SettingsSpec, SettingType
 
@@ -133,6 +134,10 @@ class VLMPlugin(Plugin):
         with self._lock:
             self._requests.add(request)
         remove_cancel = ctx.on_cancel(lambda: self._llm.cancel(request))
+        quota = self._ctx.service("quota")
+        manual_quota = quota is not None and not getattr(self._llm, "_handles_quota", False)
+        if manual_quota:
+            quota.precheck_llm(user_id=ctx.user_id)
         try:
             response = self._llm.call(
                 IPCMethod.GENERATE,
@@ -148,6 +153,8 @@ class VLMPlugin(Plugin):
                     recalled_board=recalled,
                 ),
             )
+        except QuotaExceededError:
+            raise
         except (RuntimeError, OSError) as exc:
             if not ctx.is_cancelled():
                 self._ctx.logger.warning("VLM window %s-%s failed: %s", start, end, exc)
@@ -177,6 +184,16 @@ class VLMPlugin(Plugin):
                 "VLM window %s-%s reached the token limit", start, end
             )
             return None
+        if manual_quota:
+            usage = response.get("usage") or {}
+            quota.charge_llm_usage(
+                user_id=ctx.user_id,
+                input_tokens=int(usage.get("input") or usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output") or usage.get("output_tokens") or 0),
+                total_tokens=int(usage.get("totalTokens") or usage.get("total_tokens") or 0),
+                reason="vlm_board_recognition",
+                ref_key=request,
+            )
         return {
             "text": str(response.get("content") or "").strip(),
             "features": features,

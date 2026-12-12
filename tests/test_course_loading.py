@@ -16,7 +16,7 @@ from plugins.input import InputPlugin
 from plugins.input.catalog import Catalog
 from plugins.input.plugin import _INPUT_SETTINGS
 from plugins.settings import SettingsPlugin
-from tests.support import FakeSettings
+from tests.support import TEST_MASTER_KEY, FakeSettings, seed_authenticated_client
 
 
 @pytest.fixture
@@ -75,10 +75,13 @@ def course_api(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(Catalog, "list_lives", lives)
     monkeypatch.setattr(SJTUCatalog, "_video_client_for", reject_video_auth)
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path), plugins=[SettingsPlugin(), InputPlugin()]
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        plugins=[SettingsPlugin(), InputPlugin()],
     )
     with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-course", canvas_token="test-token")
         state.client = client
+        state.user_id = "u-course"
         yield state
 
 
@@ -108,7 +111,7 @@ def test_directory_does_not_fetch_authorization_recordings_or_lives(course_api):
 
 def test_expansion_loads_only_selected_course_and_relevant_lives(course_api, tmp_path):
     api = course_api
-    saved = tmp_path / "classes" / "saved" / "meta.json"
+    saved = tmp_path / "users" / "u-course" / "classes" / "saved" / "meta.json"
     saved.parent.mkdir(parents=True)
     saved.write_text(
         json.dumps(
@@ -243,17 +246,18 @@ def test_class_navigation_after_restart(course_api, tmp_path, monkeypatch):
         for child in _expand(api)["tree"][0]["children"]
         if child["action"]["value"]["kind"] == "recording"
     )
-    assert not (tmp_path / "classes" / class_id / "meta.json").exists()
+    assert not (tmp_path / "users" / "u-course" / "classes" / class_id / "meta.json").exists()
     api.calls.clear()
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path), plugins=[SettingsPlugin(), InputPlugin()]
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False), plugins=[SettingsPlugin(), InputPlugin()]
     )
     with TestClient(create_app(runtime)) as client:
+        client.cookies.update(api.client.cookies)
         response = client.get(f"/api/input/classes/{class_id}")
         assert response.status_code == 200
         assert response.json()["class_id"] == class_id
         assert "course_name" not in response.json()
-        saved = tmp_path / "classes" / class_id / "meta.json"
+        saved = tmp_path / "users" / "u-course" / "classes" / class_id / "meta.json"
         saved.parent.mkdir(parents=True, exist_ok=True)
         stored = response.json() | {"course_name": "Saved course"}
         saved.write_text(json.dumps(stored))
@@ -373,7 +377,7 @@ def test_start_publishes_before_blocked_media_work(
             assert phase["state"] == "running"
             assert phase["meta"]["initialization"]["stage"] == stage
             assert phase["groups"] == []
-            assert not (tmp_path / "classes" / class_id / "meta.json").exists()
+            assert not (tmp_path / "users" / "u-course" / "classes" / class_id / "meta.json").exists()
             assert course_api.client.get("/api/input/tree").status_code == 200
             metadata = course_api.client.get(
                 f"/api/input/classes/{class_id}?resolve_media=false"

@@ -4,6 +4,7 @@ const CATEGORIES = [
   ["note_knowledge.md", "知识"],
   ["note_gossip.md", "闲话"],
   ["note_notice.md", "通知"],
+  ["note_semester_review.md", "总纲"],
 ] as const;
 
 export function documentCategory(doc: DocEntry): string {
@@ -28,6 +29,7 @@ function clock(seconds: number): string {
 function groupDetails(doc: DocEntry) {
   const chunk = doc.source_kind === "chunk" || doc.phase === "prepare";
   const draft = doc.source_kind === "draft";
+  const isSemester = doc.phase === "semester";
   const index = Number(
     doc.path.match(/(?:^|\/)chunks\/(\d+)\//)?.[1] ?? doc.step_id?.match(/_(\d+)$/)?.[1] ?? -1,
   );
@@ -36,13 +38,17 @@ function groupDetails(doc: DocEntry) {
   const ranges = doc.video_ranges
     .map((range) => `${range.video_number}，${clock(range.start)}-${clock(range.end)}`)
     .join("；");
-  const title = chunk
+  const title = isSemester
     ? draft
-      ? `分段笔记草稿（${stepId}）`
-      : `分段笔记（${ranges || stepId}）`
-    : draft
-      ? `笔记草稿（${stepId}）`
-      : "完整笔记";
+      ? `学期复习草稿（${stepId}）`
+      : "学期复习"
+    : chunk
+      ? draft
+        ? `分段笔记草稿（${stepId}）`
+        : `分段笔记（${ranges || stepId}）`
+      : draft
+        ? `笔记草稿（${stepId}）`
+        : "完整笔记";
   return {
     title,
     chunk,
@@ -86,6 +92,6 @@ export function groupDocuments(documents: readonly DocEntry[]) {
   }
   return [...groups.values()].sort(
     (left, right) =>
-      left.priority - right.priority || right.start - left.start || right.index - left.index,
+      left.priority - right.priority || left.start - left.start || right.index - left.index,
   );
 }

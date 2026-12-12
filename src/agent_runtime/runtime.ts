@@ -500,7 +500,32 @@ export class Runtime {
     return new Error(`Role ${role} (${selector}): ${error}`);
   }
 
-  private resolve(config: Configuration, role: string) {
+  private resolve(config: Configuration, role: string, selectorOverride?: string) {
+    if (selectorOverride && selectorOverride.trim()) {
+      const definition = this.roleDefinitions.get(role);
+      if (!definition) throw this.roleError(role, selectorOverride, `Unknown role: ${role}`);
+      if (!config.allowed.length)
+        throw this.roleError(
+          role,
+          selectorOverride,
+          "No providers configured. Add a provider in LLM settings.",
+        );
+      const result = resolveModelRoleValue(selectorOverride, config.allowed, {
+        roleLookup: { getModelRole: (name: string) => config.selectors[name] },
+      });
+      if (result.warning) throw this.roleError(role, selectorOverride, result.warning);
+      if (!result.model)
+        throw this.roleError(role, selectorOverride, "No configured model matches the selector.");
+      for (const input of definition.input) {
+        if (!result.model.input.includes(input))
+          throw this.roleError(
+            role,
+            selectorOverride,
+            `Model ${result.model.provider}/${result.model.id} does not support ${input} input.`,
+          );
+      }
+      return { ...result, model: result.model };
+    }
     const result = this.inspectRole(config, role);
     if ("error" in result) throw this.roleError(role, config.selectors[role], result.error);
     return result;
@@ -694,10 +719,14 @@ export class Runtime {
         const config = await this.load();
         controller.signal.throwIfAborted();
         const role = params.role ?? AgentRole.DEFAULT;
-        const resolved = this.resolve(config, role);
+        const resolved = this.resolve(config, role, params.selector);
+        const resolvedFull = resolved.model.provider + "/" + resolved.model.id;
+        const resolvedUnprefixed =
+          resolved.model.provider.replace(/^u[A-Za-z0-9-]+_/, "") + "/" + resolved.model.id;
         if (
           (params.expected_model !== undefined &&
-            params.expected_model !== resolved.model.provider + "/" + resolved.model.id) ||
+            params.expected_model !== resolvedFull &&
+            params.expected_model !== resolvedUnprefixed) ||
           (params.expected_reasoning !== undefined &&
             params.expected_reasoning !== (resolved.thinkingLevel ?? null))
         ) {
@@ -707,6 +736,7 @@ export class Runtime {
         const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal;
         try {
           const classId = params.class_id ?? null;
+          const userId = params.user_id ?? null;
           return await generate(
             await this.requestModel(resolved.model, id),
             config.registry.resolver(resolved.model, id),
@@ -730,6 +760,7 @@ export class Runtime {
                 operation: "chat",
                 role,
                 classId,
+                userId,
                 requestedModel: resolved.model.id,
                 message,
                 durationMs,
@@ -880,7 +911,8 @@ export class Runtime {
       try {
         const role = params.role ?? AgentRole.DEFAULT;
         const classId = params.class_id;
-        const resolved = this.resolve(config, role);
+        const userId = params.user_id ?? null;
+        const resolved = this.resolve(config, role, params.selector);
         const extensions = params.extensions ?? {};
         const taskPrompt = [params.prompt ?? "", ...(extensions.prompts ?? [])]
           .filter(Boolean)
@@ -956,6 +988,7 @@ export class Runtime {
                       id: child,
                       role,
                       ...(classId !== undefined && { class_id: classId }),
+                      ...(userId !== null && { user_id: userId }),
                       prompt: reviewOptions.system,
                       files,
                       readonly: Object.keys(files),
@@ -1028,6 +1061,7 @@ export class Runtime {
                 operation: "compaction",
                 role: AgentRole.COMPACTION,
                 classId: classId ?? null,
+                userId,
                 requestedModel: compact.model.id,
                 message,
                 durationMs,
@@ -1114,6 +1148,7 @@ export class Runtime {
             sessionId: id,
             role,
             classId: classId ?? null,
+            userId,
             hasPricing: (providerId, modelId) => {
               const model = config.registry.find(providerId, modelId);
               return model ? hasModelPricing(model) : false;

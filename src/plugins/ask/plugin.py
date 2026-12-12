@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from core.agent_types import AgentProfile, AgentToolName
+from core.context import require_user_id, user_context
 from core.file_access import path_lock
 from core.note_document import AskIntensity, QAStatus
 from core.plugin import Plugin, PluginContext
@@ -57,7 +58,7 @@ class AskPlugin(Plugin):
         ctx.register_service("ask", AskService(self))
         ctx.events.on("scheduler.updated", self._on_scheduler)
         ctx.scheduler.register_phase_factory(
-            "ask", lambda record: self._groups(record.class_id, record)
+            "ask", lambda record: self._groups(record.class_id or record.scope.id, record)
         )
 
     def _on_scheduler(self, event) -> None:
@@ -70,13 +71,18 @@ class AskPlugin(Plugin):
                 or phase.get("meta", {}).get("cancelled")
             ):
                 continue
-            path = self._qa_path(phase["class_id"])
-            with path_lock(path):
-                pending = any(
-                    item["status"] == QAStatus.PENDING for item in self._read(path)
-                )
-            if pending:
-                self._schedule(phase["class_id"])
+            uid = phase.get("user_id") or require_user_id()
+            cid = phase.get("class_id") or (phase.get("scope") or {}).get("id")
+            if not cid:
+                continue
+            with user_context(uid):
+                path = self._qa_path(cid)
+                with path_lock(path):
+                    pending = any(
+                        item["status"] == QAStatus.PENDING for item in self._read(path)
+                    )
+                if pending:
+                    self._schedule(cid)
 
     def teardown(self) -> None:
         with self._lock:
@@ -128,10 +134,11 @@ class AskPlugin(Plugin):
             raise ValueError("Question must not be empty")
         target = str(payload.get("target_path") or "")
         documents = self.ctx.require("reader").list_documents(class_id)
+        doc_lists = (documents["published"], documents["chunks"], documents["drafts"])
         document = next(
             (
                 doc
-                for group in documents.values()
+                for group in doc_lists
                 for doc in group
                 if doc["path"] == target and doc["source_kind"] != "draft"
             ),
@@ -178,11 +185,13 @@ class AskPlugin(Plugin):
     def _schedule(self, class_id: str) -> None:
         from core.scheduler import TaskState
 
+        uid = require_user_id()
         with self._lock:
+            snap = self.ctx.scheduler.user_snapshot(uid)
             phase = next(
                 (
                     p
-                    for p in self.ctx.scheduler.snapshot().phases
+                    for p in snap.phases
                     if p.class_id == class_id and p.phase == "ask"
                 ),
                 None,
@@ -217,6 +226,7 @@ class AskPlugin(Plugin):
                 class_id,
                 "ask",
                 self._groups(class_id),
+                user_id=uid,
                 replace_completed=True,
                 depends_on=tuple(sorted(dependencies)),
             )
@@ -258,7 +268,8 @@ class AskPlugin(Plugin):
         )
 
     def _run(self, ctx: StepContext) -> None:
-        path = self._qa_path(ctx.class_id)
+        cid = ctx.class_id or ctx.scope.id
+        path = self._qa_path(cid)
         if not ctx.is_cancelled():
             with path_lock(path):
                 items = self._read(path)
@@ -276,10 +287,11 @@ class AskPlugin(Plugin):
             session = None
             try:
                 research = item["intensity"] == AskIntensity.RESEARCH
-                docs = self.ctx.require("reader").list_documents(ctx.class_id)
+                docs = self.ctx.require("reader").list_documents(cid)
+                doc_lists = (docs["published"], docs["chunks"], docs["drafts"])
                 document = next(
                     doc
-                    for group in docs.values()
+                    for group in doc_lists
                     for doc in group
                     if doc["path"] == item["target_path"]
                     and doc["source_kind"] != "draft"
@@ -320,7 +332,7 @@ class AskPlugin(Plugin):
                 files = {}
                 if research:
                     source = PhaseWorkspace(
-                        self.ctx.data_dir, ctx.class_id, document["phase"]
+                        self.ctx.data_dir, cid, document["phase"]
                     ).resolve(document["path"])
                     frozen = ctx.workspace.path("document.md")
                     shutil.copyfile(source, frozen)
@@ -331,7 +343,7 @@ class AskPlugin(Plugin):
                             files[logical] = frozen
                             continue
                         original = PhaseWorkspace(
-                            self.ctx.data_dir, ctx.class_id, doc["phase"]
+                            self.ctx.data_dir, cid, doc["phase"]
                         ).resolve(doc["path"])
                         destination = ctx.workspace.path(logical)
                         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -339,7 +351,7 @@ class AskPlugin(Plugin):
                         files[logical] = destination
                     notes = self.ctx.service("notes")
                     source_path = (
-                        notes.source_path(ctx.class_id) if notes is not None else None
+                        notes.source_path(cid) if notes is not None else None
                     )
                     if source_path is not None:
                         destination = ctx.workspace.path("lecture_source.md")
@@ -367,7 +379,8 @@ class AskPlugin(Plugin):
                     session = self._agent.create_session(
                         name=profile.name,
                         agent=profile,
-                        class_id=ctx.class_id,
+                        class_id=cid,
+                        user_id=ctx.user_id,
                         workspace=FileWorkspace(files, readonly=tuple(files)),
                         student_source=lambda question=item["question"]: (question,),
                         meta={"phase": ctx.phase, "step_id": ctx.step_id},
@@ -387,7 +400,7 @@ class AskPlugin(Plugin):
                 with path_lock(path):
                     if any(q["id"] == item["id"] for q in self._read(path)):
                         self.update_qa(
-                            ctx.class_id,
+                            cid,
                             item["id"],
                             answer=result.final_message.strip(),
                             status=QAStatus.DONE,
@@ -399,7 +412,7 @@ class AskPlugin(Plugin):
                     with path_lock(path):
                         if any(q["id"] == item["id"] for q in self._read(path)):
                             self.update_qa(
-                                ctx.class_id,
+                                cid,
                                 item["id"],
                                 answer=str(exc),
                                 status=QAStatus.ERROR,

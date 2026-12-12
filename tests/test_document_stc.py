@@ -168,7 +168,7 @@ def test_custom_dictionary_updates_live_tool(stc_runtime, tmp_path):
     from plugins.settings.store import SettingsStore
 
     assert (
-        SettingsStore(tmp_path / "settings.json").get("document_stc.avoid") == entries
+        SettingsStore(tmp_path / "users" / "default" / "settings.json").get("document_stc.avoid") == entries
     )
     settings.set("document_stc.avoid", [])
     result = callback(

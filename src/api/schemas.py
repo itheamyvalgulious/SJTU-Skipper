@@ -12,6 +12,43 @@ class APIModel(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+class UserInfo(APIModel):
+    id: str
+    canvas_user_id: str
+    login_id: str = ""
+    display_name: str = ""
+    is_admin: bool = False
+    status: str = "active"
+
+
+class CreditBalances(APIModel):
+    stt: int = 0
+    llm: int = 0
+
+
+class AuthLoginRequest(APIModel):
+    canvas_token: str
+    canvas_base_url: str = ""
+
+
+class AuthSessionResponse(APIModel):
+    ok: bool = True
+    user: UserInfo
+    credits: CreditBalances
+
+
+class AdminCreditAdjustRequest(APIModel):
+    bucket: Literal["stt", "llm"]
+    delta: int | None = None
+    balance: int | None = None
+    reason: str = "admin_adjust"
+
+
+class ScopeModel(APIModel):
+    kind: Literal["class", "course"] = "class"
+    id: str
+
+
 class PoolInfo(APIModel):
     id: str
     title: str = ""
@@ -21,13 +58,17 @@ class PoolInfo(APIModel):
 
 
 class PhaseKey(APIModel):
-    class_id: str
+    user_id: str | None = None
+    scope: ScopeModel | None = None
+    class_id: str | None = None
+    course_id: str | None = None
     phase: str
 
 
 class ClassSummary(APIModel):
     class_id: str = ""
     title: str = ""
+    course_id: str | None = ""
 
 
 class PoolStatus(PoolInfo):
@@ -52,10 +93,13 @@ class StepGroupDetail(APIModel):
 
 
 class PhaseDetail(APIModel):
-    class_id: str
+    user_id: str = ""
+    scope: ScopeModel | None = None
+    class_id: str | None = None
+    course_id: str | None = None
     phase: str
     state: TaskState = TaskState.PENDING
-    depends_on: list[str] = Field(default_factory=list)
+    depends_on: list[Any] = Field(default_factory=list)
     groups: list[StepGroupDetail] = Field(default_factory=list)
     meta: dict[str, Any] = Field(default_factory=dict)
 
@@ -70,6 +114,8 @@ class BootstrapResponse(APIModel):
     plugins: list[str] = Field(default_factory=list)
     classes: list[ClassSummary] = Field(default_factory=list)
     scheduler: SchedulerState = Field(default_factory=SchedulerState)
+    user: UserInfo | None = None
+    credits: CreditBalances | None = None
 
 
 class ReorderPhasesRequest(APIModel):
@@ -122,6 +168,11 @@ class ManualSourceRequest(APIModel):
     source: str
     kind: Literal["live", "recording"] = "recording"
     auto_note: bool = True
+    course_id: str = ""
+
+
+class SemesterReviewRequest(APIModel):
+    instruction: str | None = None
 
 
 class DocumentVideoRange(APIModel):
@@ -146,6 +197,8 @@ class ClassDocumentsResponse(APIModel):
     published: list[DocEntry] = Field(default_factory=list)
     chunks: list[DocEntry] = Field(default_factory=list)
     drafts: list[DocEntry] = Field(default_factory=list)
+    visual_only: bool = False
+    visual_only_reason: str = ""
 
 
 class DocumentContentResponse(APIModel):
@@ -232,6 +285,7 @@ class SettingItem(APIModel):
     placeholder: str = ""
     hidden: bool = False
     readonly: bool = False
+    secret: bool = False
     visible_when: SettingVisibility | None = None
 
 
@@ -271,7 +325,7 @@ class LLMProvider(APIModel):
     auth: Literal["apiKey", "oauth", "none"]
     baseUrl: str
     configured: bool
-    source: Literal["config", "project"]
+    source: Literal["config", "project", "platform", "byok"]
     models: list[ModelDef]
 
 
@@ -416,6 +470,7 @@ class WSEvent(APIModel):
         "stt.updated",
         "vlm.updated",
         "settings.updated",
+        "quota.updated",
         "toast",
     ]
     payload: dict[str, Any] = Field(default_factory=dict)

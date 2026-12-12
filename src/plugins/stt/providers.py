@@ -18,13 +18,20 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from .aliyun_bailian import AliyunParaformerProvider
 from .client import STTClient
 from .errors import STTError
 from .google_cloud import GoogleProvider
+from .tencent_cloud import TencentASRProvider
 
 Settings = Callable[[str], Any]
 
-PROVIDERS: tuple[type, ...] = (STTClient, GoogleProvider)
+PROVIDERS: tuple[type, ...] = (
+    STTClient,
+    GoogleProvider,
+    AliyunParaformerProvider,
+    TencentASRProvider,
+)
 
 PROVIDER_OPTIONS: tuple[tuple[str, str], ...] = tuple(
     (provider.name, provider.label) for provider in PROVIDERS

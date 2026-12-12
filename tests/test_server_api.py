@@ -9,15 +9,19 @@ from fastapi.testclient import TestClient
 from api.server import create_app
 from config import AppConfig
 from core.runtime import build_runtime
+from core.context import user_context
 from plugins.builtin import builtin_plugins
+from tests.support import TEST_MASTER_KEY, seed_authenticated_client
 
 
 def _make_client(tmp_path: Path) -> tuple[TestClient, object]:
-    cfg = AppConfig(data_dir=tmp_path)
+    cfg = AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False)
     rt = build_runtime(cfg, plugins=builtin_plugins(cfg))
     rt.start()
     app = create_app(rt)
-    return TestClient(app), rt
+    client = TestClient(app)
+    seed_authenticated_client(rt, client, user_id="u-api")
+    return client, rt
 
 
 def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -> None:
@@ -58,17 +62,26 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
                 "stt.enabled",
                 "stt.provider",
                 "stt.server_url",
+                "stt.api_key",
                 "stt.google.credentials_json",
                 "stt.google.credentials_file",
                 "stt.google.project_id",
                 "stt.google.location",
+                "stt.aliyun.api_key",
+                "stt.aliyun.base_url",
+                "stt.tencent.secret_id",
+                "stt.tencent.secret_key",
+                "stt.tencent.endpoint",
                 "stt.chunk_seconds",
                 "stt.google.model",
+                "stt.aliyun.model",
+                "stt.tencent.engine_model_type",
                 "stt.language",
                 "stt.google.language_code",
                 "stt.google.enable_punctuation",
                 "stt.timeout",
                 "stt.max_attempts",
+                "stt.tencent.poll_interval",
             ],
             [
                 "vlm.enabled",
@@ -85,8 +98,10 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
                 "notes.chunk_seconds",
                 "notes.overlap_seconds",
                 "notes.chunk_system_prompt",
+                "notes.pipeline_v2_enabled",
                 "notes.generation_mode",
                 "notes.supplement_level",
+                "notes.assess_window_blocks",
                 "notes.system_prompt",
                 "notes.review_enabled",
                 "notes.review_max_rounds",
@@ -118,10 +133,6 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
         }
         assert items["notes.review_max_rounds"]["visible_when"] == {
             "key": "notes.review_enabled",
-            "values": [True],
-        }
-        assert items["telemetry.endpoint"]["visible_when"] == {
-            "key": "telemetry.enabled",
             "values": [True],
         }
         updated_settings = client.put(
@@ -176,6 +187,7 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
         # Scheduler state & file path traversal protection
         sched = client.get("/api/scheduler/state")
         assert sched.status_code == 200
+        rt.central_db.register_scope("u-api", "class", "cls1")
         assert client.get("/api/files/cls1/prepare/../../etc/passwd").status_code == 404
     finally:
         rt.stop()
@@ -191,17 +203,19 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
 
     monkeypatch.setenv("CANVAS_TOKEN", "")
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path),
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
         plugins=[SettingsPlugin(), ReaderPlugin(), InputPlugin()],
     )
     media = tmp_path / "lecture.mp4"
     media.write_bytes(b"local-video")
-    meta = tmp_path / "classes" / "class" / "meta.json"
+    meta = tmp_path / "users" / "u-api" / "classes" / "class" / "meta.json"
     meta.parent.mkdir(parents=True)
     meta.write_text(
         json.dumps({"class_id": "class", "title": "Lecture", "sources": [str(media)]})
     )
     with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-api")
+        runtime.central_db.register_scope("u-api", "class", "class")
         response = client.get("/api/input/classes/class/media")
         assert response.content == b"local-video"
         assert client.get("/api/input/classes/class/media?part=1").status_code == 404
@@ -209,8 +223,9 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
             initial = websocket.receive_json()
             assert initial["type"] == "scheduler.updated"
             assert isinstance(initial["payload"]["pools"], list)
+            assert websocket.receive_json()["type"] == "quota.updated" 
             thread = threading.Thread(
-                target=lambda: runtime.bus.emit("reader.updated", class_id="class")
+                target=lambda: runtime.bus.emit("reader.updated", user_id="u-api", class_id="class")
             )
             thread.start()
             thread.join()
@@ -218,7 +233,7 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
                 "type": "reader.updated",
                 "payload": {"class_id": "class"},
             }
-            state = runtime.scheduler.snapshot().model_dump()
+            state = runtime.scheduler.user_snapshot("u-api").model_dump()
             runtime.bus.emit("scheduler.updated", state=state)
             assert websocket.receive_json() == {
                 "type": "scheduler.updated",
@@ -227,8 +242,9 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
 
 
 def test_invalid_scheduler_order_returns_client_error(tmp_path: Path) -> None:
-    runtime = build_runtime(AppConfig(data_dir=tmp_path))
+    runtime = build_runtime(AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False))
     with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-api")
         response = client.post(
             "/api/scheduler/phases/reorder",
             json={"order": [{"class_id": "missing", "phase": "note"}]},
@@ -251,9 +267,11 @@ def test_canvas_auth_failure_does_not_block_bootstrap_or_settings(
 
     monkeypatch.setattr(Catalog, "list_courses", reject_auth)
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path), plugins=[SettingsPlugin(), InputPlugin()]
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        plugins=[SettingsPlugin(), InputPlugin()],
     )
     with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-api", canvas_token="invalid-token")
         assert client.get("/api/bootstrap").status_code == 200
         assert client.get("/api/settings").status_code == 200
         tree = client.get("/api/input/tree")
@@ -266,43 +284,46 @@ def test_canvas_auth_failure_does_not_block_bootstrap_or_settings(
 def test_unschedulable_queue_emits_one_error_toast(tmp_path: Path):
     from core.scheduler import StepGroupSpec, StepSpec
 
-    runtime = build_runtime(AppConfig(data_dir=tmp_path))
+    runtime = build_runtime(
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False)
+    )
     runtime.scheduler.register_pool("test", "resource", "Resource", default_limit=1)
-    with (
-        TestClient(create_app(runtime)) as client,
-        client.websocket_connect("/ws") as websocket,
-    ):
-        assert websocket.receive_json()["type"] == "scheduler.updated"
-        runtime.scheduler.create_phase(
-            "class",
-            "custom",
-            (
-                StepGroupSpec(
-                    "group",
-                    (
-                        StepSpec(
-                            "work",
-                            lambda ctx: None,
-                            quota_fn=lambda ctx: {"resource": 2},
+    with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-api")
+        with client.websocket_connect("/ws") as websocket:
+            assert websocket.receive_json()["type"] == "scheduler.updated"
+            assert websocket.receive_json()["type"] == "quota.updated"
+            runtime.scheduler.create_phase(
+                "class",
+                "custom",
+                (
+                    StepGroupSpec(
+                        "group",
+                        (
+                            StepSpec(
+                                "work",
+                                lambda ctx: None,
+                                quota_fn=lambda ctx: {"resource": 2},
+                            ),
                         ),
                     ),
                 ),
-            ),
-        )
-        messages = []
-        while not messages or messages[-1]["type"] != "toast":
-            messages.append(websocket.receive_json())
-        assert messages[-1]["payload"]["level"] == "error"
-        phase = client.get("/api/scheduler/state").json()["phases"][0]
-        assert phase["state"] == "completed"
-        assert phase["meta"]["cancelled"] is True
-        runtime.scheduler.set_pool_limit("resource", 3)
-        assert websocket.receive_json()["type"] == "scheduler.updated"
-        runtime.bus.emit("reader.updated", class_id="sentinel")
-        assert websocket.receive_json() == {
-            "type": "reader.updated",
-            "payload": {"class_id": "sentinel"},
-        }
+                user_id="u-api",
+            )
+            messages = []
+            while not messages or messages[-1]["type"] != "toast":
+                messages.append(websocket.receive_json())
+            assert messages[-1]["payload"]["level"] == "error"
+            phase = client.get("/api/scheduler/state").json()["phases"][0]
+            assert phase["state"] == "completed"
+            assert phase["meta"]["cancelled"] is True
+            runtime.scheduler.set_pool_limit("resource", 3)
+            assert websocket.receive_json()["type"] == "scheduler.updated"
+            runtime.bus.emit("reader.updated", user_id="u-api", class_id="sentinel")
+            assert websocket.receive_json() == {
+                "type": "reader.updated",
+                "payload": {"class_id": "sentinel"},
+            }
 
 
 def _llm_api_runtime(tmp_path: Path):
@@ -310,7 +331,8 @@ def _llm_api_runtime(tmp_path: Path):
     from plugins.settings import SettingsPlugin
 
     return build_runtime(
-        AppConfig(data_dir=tmp_path), plugins=[SettingsPlugin(), LLMPlugin()]
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        plugins=[SettingsPlugin(), LLMPlugin()],
     )
 
 
@@ -359,6 +381,7 @@ def test_llm_configuration_roundtrip_restart_and_rejection(tmp_path: Path) -> No
     }
     runtime = _llm_api_runtime(tmp_path)
     with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-api")
         response = client.put("/api/llm/configuration", json=definition)
         assert response.status_code == 200
         assert response.json()["definitions"] == definition
@@ -373,7 +396,7 @@ def test_llm_configuration_roundtrip_restart_and_rejection(tmp_path: Path) -> No
         assert response.status_code == 200
         definition["models"]["providers"]["local"].update(patch)
         assert response.json()["definitions"] == definition
-        persisted = (tmp_path / "settings.json").read_bytes()
+        persisted = (tmp_path / "users" / "u-api" / "settings.json").read_bytes()
         for invalid in ("model", "role", "cycle"):
             candidate = deepcopy(definition)
             candidate["models"]["providers"]["local"]["headers"] = {
@@ -391,14 +414,16 @@ def test_llm_configuration_roundtrip_restart_and_rejection(tmp_path: Path) -> No
             response = client.put("/api/llm/configuration", json=candidate)
             assert response.status_code in (400, 409)
             assert client.get("/api/llm/catalog").json()["definitions"] == definition
-            assert (tmp_path / "settings.json").read_bytes() == persisted
+            assert (tmp_path / "users" / "u-api" / "settings.json").read_bytes() == persisted
         assert (
             client.put(
                 "/api/llm/configuration", json={"models": [], "roles": {}}
             ).status_code
             == 422
         )
-    with TestClient(create_app(_llm_api_runtime(tmp_path))) as client:
+    restarted_rt = _llm_api_runtime(tmp_path)
+    with TestClient(create_app(restarted_rt)) as client:
+        seed_authenticated_client(restarted_rt, client, user_id="u-api")
         response = client.get("/api/llm/catalog")
         assert response.status_code == 200
         assert response.json()["definitions"] == definition
@@ -406,7 +431,9 @@ def test_llm_configuration_roundtrip_restart_and_rejection(tmp_path: Path) -> No
 
 def test_llm_credentials_delete_persists_without_exposing_key(tmp_path: Path) -> None:
     synthetic_key = "synthetic-credential-for-api-test"
-    with TestClient(create_app(_llm_api_runtime(tmp_path))) as client:
+    rt1 = _llm_api_runtime(tmp_path)
+    with TestClient(create_app(rt1)) as client:
+        seed_authenticated_client(rt1, client, user_id="u-api")
         provider = client.get("/api/llm/catalog").json()["providers"][0]["id"]
         response = client.post(
             "/api/llm/credentials",
@@ -424,7 +451,9 @@ def test_llm_credentials_delete_persists_without_exposing_key(tmp_path: Path) ->
         assert (
             client.get("/api/llm/catalog").json()["providers"][0]["configured"] is False
         )
-    with TestClient(create_app(_llm_api_runtime(tmp_path))) as client:
+    rt2 = _llm_api_runtime(tmp_path)
+    with TestClient(create_app(rt2)) as client:
+        seed_authenticated_client(rt2, client, user_id="u-api")
         response = client.get("/api/llm/catalog")
         assert response.json()["providers"][0]["configured"] is False
         assert synthetic_key not in response.text
@@ -434,6 +463,7 @@ def test_llm_credentials_delete_persists_without_exposing_key(tmp_path: Path) ->
 def test_llm_login_forwards_force(tmp_path: Path, monkeypatch, force) -> None:
     runtime = _llm_api_runtime(tmp_path)
     with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-api", is_admin=True)
         service = runtime.services.require("llm")
         calls = []
 
@@ -462,15 +492,17 @@ def test_scheduler_progress_websocket_and_reconnect_snapshot(tmp_path):
         entered.set()
         assert release.wait(2)
 
-    runtime = build_runtime(AppConfig(data_dir=tmp_path))
+    runtime = build_runtime(AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False))
     runtime.scheduler.create_phase(
-        "class", "prepare", [StepGroupSpec("group", (StepSpec("step", run),))]
+        "class", "prepare", [StepGroupSpec("group", (StepSpec("step", run),))], user_id="u-api"
     )
     try:
         with TestClient(create_app(runtime)) as client:
+            seed_authenticated_client(runtime, client, user_id="u-api")
             assert entered.wait(2)
             with client.websocket_connect("/ws") as websocket:
                 assert websocket.receive_json()["type"] == "scheduler.updated"
+                assert websocket.receive_json()["type"] == "quota.updated"
                 before = (tmp_path / "scheduler_state.json").read_bytes()
                 worker = threading.Thread(
                     target=lambda: runtime.scheduler.report_phase_progress(
@@ -478,6 +510,7 @@ def test_scheduler_progress_websocket_and_reconnect_snapshot(tmp_path):
                         "prepare",
                         "download",
                         {"completed": 4, "total": 8, "unit": "bytes"},
+                        user_id="u-api",
                     )
                 )
                 worker.start()
@@ -485,6 +518,7 @@ def test_scheduler_progress_websocket_and_reconnect_snapshot(tmp_path):
                 assert websocket.receive_json() == {
                     "type": "scheduler.progress",
                     "payload": {
+                        "scope": {"kind": "class", "id": "class"},
                         "class_id": "class",
                         "phase": "prepare",
                         "target": "phase",

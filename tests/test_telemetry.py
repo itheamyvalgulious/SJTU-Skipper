@@ -132,45 +132,95 @@ def test_telemetry_scope_signals() -> None:
         service.shutdown()
 
 
-def test_plugin_settings_and_live_reconfigure(tmp_path: Path) -> None:
+def test_platform_telemetry_env_toml_and_no_user_settings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    toml_file = tmp_path / "agent.toml"
+    toml_file.write_text(
+        """
+[telemetry]
+enabled = false
+endpoint = "http://127.0.0.1:4318"
+service_name = "toml-skipper"
+headers = "Authorization=Bearer toml-secret"
+export_interval_seconds = 20
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SKIPPER_TELEMETRY_SERVICE_NAME", "env-skipper")
+
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path),
-        plugins=[SettingsPlugin(), TelemetryPlugin()],
+        AppConfig(data_dir=tmp_path / "data"),
+        plugins=[SettingsPlugin(), TelemetryPlugin(config_file=toml_file)],
     )
     runtime.start()
     try:
         settings = runtime.services.require("settings")
         telemetry = runtime.services.require("telemetry")
+        # Telemetry settings MUST NOT appear in per-user SettingsService
+        assert not any(s.key.startswith("telemetry.") for s in settings.specs())
+
+        cfg = telemetry.config()
+        assert cfg.service_name == "env-skipper"
+        assert cfg.headers == {"Authorization": "Bearer toml-secret"}
+        assert cfg.export_interval_seconds == 20
+
         seen: list[TelemetryConfig] = []
         telemetry.on_config_change(seen.append, owner="observer")
-
-        assert telemetry.config().enabled is False
-        spec = next(s for s in settings.specs() if s.key == "telemetry.headers")
-        assert spec.type.value == "string"
-        assert spec.env == ()
-
-        settings.set("telemetry.headers", "Authorization=Bearer secret")
-        runtime.bus.flush()
-        assert (
-            settings.all(public=True)["telemetry.headers"]
-            == "Authorization=Bearer secret"
+        telemetry.reconfigure(
+            TelemetryConfig(
+                enabled=False,
+                service_name="reconfigured-skipper",
+                headers={"X-Platform": "1"},
+            )
         )
-
-        settings.set("telemetry.service_name", "custom-skipper")
-        runtime.bus.flush()
-        assert seen[-1].service_name == "custom-skipper"
-        assert seen[-1].headers == {"Authorization": "Bearer secret"}
-
+        assert seen[-1].service_name == "reconfigured-skipper"
         telemetry.unregister_owner("observer")
-        count = len(seen)
-        settings.set("telemetry.export_interval_seconds", 15)
-        runtime.bus.flush()
-        assert len(seen) == count
     finally:
         runtime.stop()
 
 
-def test_llm_plugin_forwards_telemetry_config(tmp_path: Path, monkeypatch) -> None:
+def test_llm_plugin_forwards_telemetry_config_and_span_only_user_id(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from core.context import user_context
+
+    span_exporter = InMemorySpanExporter()
+    tracer_provider = TracerProvider()
+    tracer_provider.add_span_processor(SimpleSpanProcessor(span_exporter))
+    metric_reader = InMemoryMetricReader()
+    meter_provider = MeterProvider(metric_readers=[metric_reader])
+
+    service = TelemetryService(
+        tracer_provider=tracer_provider,
+        meter_provider=meter_provider,
+    )
+    try:
+        scope = service.scope("sjtu_skipper.test", owner="test")
+        counter = scope.counter("test.tokens", unit="{token}")
+        with user_context("u-trace-user"):
+            with scope.span("llm.call", attributes={"sjtu_skipper.role": "note_writer"}):
+                counter.add(42, {"sjtu_skipper.role": "note_writer"})
+
+        finished = span_exporter.get_finished_spans()
+        assert len(finished) == 1
+        assert finished[0].attributes["sjtu_skipper.user_id"] == "u-trace-user"
+        assert finished[0].attributes["sjtu_skipper.role"] == "note_writer"
+
+        mdata = metric_reader.get_metrics_data()
+        pts = [
+            dp
+            for rm in mdata.resource_metrics
+            for sm in rm.scope_metrics
+            for m in sm.metrics
+            for dp in m.data.data_points
+        ]
+        assert len(pts) == 1
+        assert "sjtu_skipper.user_id" not in dict(pts[0].attributes)
+        assert dict(pts[0].attributes)["sjtu_skipper.role"] == "note_writer"
+    finally:
+        service.shutdown()
+
     runtime = build_runtime(
         AppConfig(data_dir=tmp_path),
         plugins=[SettingsPlugin(), TelemetryPlugin(), LLMPlugin()],
@@ -178,12 +228,13 @@ def test_llm_plugin_forwards_telemetry_config(tmp_path: Path, monkeypatch) -> No
     runtime.start()
     try:
         llm = runtime.services.require("llm")
-        settings = runtime.services.require("settings")
+        telemetry = runtime.services.require("telemetry")
         configure = mock.Mock()
         monkeypatch.setattr(llm, "configure_telemetry", configure)
 
-        settings.set("telemetry.service_name", "skipper-live")
-        runtime.bus.flush()
+        telemetry.reconfigure(
+            TelemetryConfig(enabled=False, service_name="skipper-live")
+        )
         configure.assert_called_once()
         payload = configure.call_args.args[0]
         assert payload["service_name"] == "skipper-live"

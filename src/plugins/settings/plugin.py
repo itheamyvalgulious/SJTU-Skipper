@@ -4,7 +4,7 @@ from typing import Any
 
 from core.plugin import Plugin, PluginContext
 
-from .store import SettingsService, SettingsStore
+from .store import SettingsService, UserSettingsStoreRegistry
 
 
 class SettingsPlugin(Plugin):
@@ -13,11 +13,13 @@ class SettingsPlugin(Plugin):
     provides: tuple[str, ...] = ("settings",)
 
     def __init__(self) -> None:
-        self.store: SettingsStore | None = None
+        self.store: UserSettingsStoreRegistry | None = None
         self.service: SettingsService | None = None
 
     def setup(self, ctx: PluginContext) -> None:
-        self.store = SettingsStore(ctx.data_dir / "settings.json", logger_=ctx.logger)
+        self.store = UserSettingsStoreRegistry(
+            ctx.data_dir / "users", logger_=ctx.logger
+        )
         self.service = SettingsService(
             self.store, emit=ctx.events.emit, logger_=ctx.logger
         )

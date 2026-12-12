@@ -1,4 +1,4 @@
-"""Connect the event bus, scheduler, services, and plugin dependency graph."""
+"""Connect the event bus, scheduler, central DB, auth, quota, services, and plugin dependency graph."""
 
 from __future__ import annotations
 
@@ -12,9 +12,13 @@ from typing import Any
 from config import AppConfig
 
 from .agent_types import IPCMethod
+from .auth import AuthService, CanvasVerifier, SecretBox, resolve_master_key
+from .context import get_current_user_id
+from .db import CentralDB
 from .events import Clock, EventBus
 from .meta import MetaRegistry
 from .plugin import Plugin, PluginContext, PluginManager, resolve_plugin_spec
+from .quota import QuotaService
 from .services import ServiceRegistry
 
 logger = logging.getLogger("lecture_agent.runtime")
@@ -61,6 +65,10 @@ class LLMProxy:
     ) -> None:
         self._service().set_callback_handler(handler)
 
+    @property
+    def _handles_quota(self) -> bool:
+        return bool(getattr(self._services.get("llm"), "_handles_quota", False))
+
     def close(self) -> None:
         service = self._services.get("llm")
         if service is not None:
@@ -81,6 +89,9 @@ class Runtime:
         llm: LLMProxy,
         plugins: PluginManager,
         scheduler: Any,
+        central_db: CentralDB,
+        quota: QuotaService,
+        auth: AuthService | None = None,
     ) -> None:
         self.config = config
         self.bus = bus
@@ -90,8 +101,12 @@ class Runtime:
         self.llm = llm
         self.plugins = plugins
         self.scheduler = scheduler
+        self.central_db = central_db
+        self.quota = quota
+        self.auth = auth
         self._lock = threading.RLock()
         self._started = False
+        self._db_closed = False
 
     @property
     def data_dir(self) -> Path:
@@ -100,6 +115,28 @@ class Runtime:
     @property
     def started(self) -> bool:
         return self._started
+
+    def require_auth(
+        self, *, verifier: CanvasVerifier | None = None
+    ) -> AuthService:
+        """Enforce master key presence at server startup and return :class:`AuthService`."""
+        with self._lock:
+            if self.auth is None:
+                key = resolve_master_key(self.config.master_key or None, required=True)
+                self.config.master_key = key
+                self.auth = AuthService(
+                    self.central_db,
+                    SecretBox(key),
+                    verifier=verifier,
+                    session_ttl_seconds=self.config.session_ttl_seconds,
+                    initial_stt_credits=self.config.initial_stt_credits,
+                    initial_llm_credits=self.config.initial_llm_credits,
+                    default_canvas_base_url=self.config.canvas_base_url,
+                )
+                self.services.register("auth", self.auth, plugin_id="<injected>")
+            elif verifier is not None:
+                self.auth.set_verifier(verifier)
+            return self.auth
 
     def start(self) -> None:
         with self._lock:
@@ -127,6 +164,9 @@ class Runtime:
     def stop(self) -> None:
         with self._lock:
             if not self._started:
+                if not self._db_closed:
+                    self.central_db.close()
+                    self._db_closed = True
                 return
             logger.info("runtime stopping")
             self.scheduler.stop()
@@ -134,6 +174,9 @@ class Runtime:
             self.clock.stop()
             self.llm.close()
             self.bus.stop()
+            if not self._db_closed:
+                self.central_db.close()
+                self._db_closed = True
             self._started = False
 
     def add_plugin(self, plugin: Plugin | type[Plugin] | str) -> Plugin:
@@ -177,7 +220,9 @@ def build_runtime(
     plugins: Iterable[Plugin | type[Plugin]] | None = None,
     llm: Any | None = None,
     clock_interval: float = 1.0,
+    canvas_verifier: CanvasVerifier | None = None,
 ) -> Runtime:
+    config.resolve()
     config.ensure_dirs()
     services = ServiceRegistry()
     if llm is not None:
@@ -185,6 +230,31 @@ def build_runtime(
     llm_proxy = LLMProxy(services)
     bus = EventBus()
     meta = MetaRegistry()
+
+    central_db = CentralDB(config.central_db_path)
+    quota = QuotaService(
+        central_db,
+        on_change=lambda uid, balances: bus.emit(
+            "quota.updated", user_id=uid, credits=balances
+        ),
+    )
+    services.register("central_db", central_db, plugin_id="<injected>")
+    services.register("quota", quota, plugin_id="<injected>")
+
+    auth: AuthService | None = None
+    raw_key = resolve_master_key(config.master_key or None, required=False)
+    if raw_key:
+        config.master_key = raw_key
+        auth = AuthService(
+            central_db,
+            SecretBox(raw_key),
+            verifier=canvas_verifier,
+            session_ttl_seconds=config.session_ttl_seconds,
+            initial_stt_credits=config.initial_stt_credits,
+            initial_llm_credits=config.initial_llm_credits,
+            default_canvas_base_url=config.canvas_base_url,
+        )
+        services.register("auth", auth, plugin_id="<injected>")
 
     def _runtime_meta() -> dict[str, Any]:
         now = datetime.now().astimezone()
@@ -202,13 +272,20 @@ def build_runtime(
     def on_state_change(snapshot: Any) -> None:
         bus.emit("scheduler.updated", state=snapshot.model_dump())
 
+    def on_error(message: str, user_id: str | None = None) -> None:
+        payload: dict[str, Any] = {"level": "error", "message": message}
+        uid = user_id or get_current_user_id(default=None)
+        if uid:
+            payload["user_id"] = uid
+        bus.emit("toast", **payload)
+
     scheduler = SchedulerEngine(
         config.data_dir,
         on_state_change=on_state_change,
         on_progress=lambda update: bus.emit(
             "scheduler.progress", **update.model_dump(exclude_none=True)
         ),
-        on_error=lambda message: bus.emit("toast", level="error", message=message),
+        on_error=on_error,
     )
 
     def register_pool_setting(definition):
@@ -241,9 +318,13 @@ def build_runtime(
 
     def update_pool(event):
         key = event.get("key", "")
+        uid = event.get("user_id") or get_current_user_id(default=None)
         if key.startswith("pool."):
             scheduler.set_pool_limit(key.removeprefix("pool."), int(event.get("new")))
-        bus.emit("settings.updated")
+        if uid:
+            bus.emit("settings.updated", user_id=uid)
+        else:
+            bus.emit("settings.updated")
 
     bus.on("settings.changed", update_pool, plugin_id="runtime")
 
@@ -275,6 +356,9 @@ def build_runtime(
         llm=llm_proxy,
         plugins=manager,
         scheduler=scheduler,
+        central_db=central_db,
+        quota=quota,
+        auth=auth,
     )
     scheduler.runtime = runtime
     if plugins:

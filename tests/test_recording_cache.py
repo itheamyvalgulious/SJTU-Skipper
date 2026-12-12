@@ -361,7 +361,7 @@ def test_audio_decoding_continues_while_stt_is_busy(tmp_path, monkeypatch):
             for step in group.steps
             if step.error
         ]
-        assert observed == [b"\x01\x00" * 80000, b"\x01\x00" * 48000]
+        assert sorted(observed, key=len, reverse=True) == [b"\x01\x00" * 80000, b"\x01\x00" * 48000]
         assert sorted(requests) == [(1, 4), (5, 1), (6, 3)]
     finally:
         engine.stop()

@@ -18,6 +18,7 @@ import AppSelect from "../../components/AppSelect.vue";
 import AgentLogButton from "../../components/AgentLogButton.vue";
 import AppDropdown from "../../components/AppDropdown.vue";
 import AppSplitButton from "../../components/AppSplitButton.vue";
+import NotePipelineStepper from "../../components/NotePipelineStepper.vue";
 
 import { documentTitle, groupDocuments } from "../reader/documents";
 type Doc = DocEntry;
@@ -31,7 +32,7 @@ const logSteps = computed(() =>
           .filter(
             (step) =>
               step.state === "running" &&
-              ((phase.phase === "note" && step.id === "write") ||
+              ((phase.phase === "note" && ["write", "draft", "edit"].includes(step.id)) ||
                 (phase.phase === "prepare" &&
                   (step.id.startsWith("chunk_note_") || step.id === "live_notes"))),
           )
@@ -39,7 +40,14 @@ const logSteps = computed(() =>
       ),
     ),
 );
+const notePhase = computed(() =>
+  appStore.state.schedulerState.phases.find(
+    (phase) => phase.class_id === classId.value && phase.phase === "note",
+  ),
+);
+const pipelineNodes = computed(() => notePhase.value?.meta?.pipeline ?? []);
 const docs = ref<Doc[]>([]);
+const visualOnly = ref(false);
 const documentGroups = computed(() =>
   groupDocuments(docs.value).map((group) => ({
     ...group,
@@ -81,6 +89,7 @@ async function setScope(key: string, value: string | number | boolean | null): P
 async function refresh(): Promise<void> {
   if (!classId.value) {
     docs.value = [];
+    visualOnly.value = false;
     return;
   }
   loading.value = true;
@@ -93,6 +102,7 @@ async function refresh(): Promise<void> {
     );
     if (requestedClassId !== classId.value) return;
     docs.value = [...result.published, ...result.chunks, ...result.drafts];
+    visualOnly.value = Boolean(result.visual_only);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -174,6 +184,8 @@ watch(classId, schedule, { immediate: true });
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="!classId">请先选择课次．</p>
     <template v-else>
+      <p v-if="visualOnly || notePhase?.meta?.visual_only" class="visual-only-badge" data-testid="visual-only-badge">仅画面（STT 额度不足/未启用）</p>
+      <NotePipelineStepper v-if="pipelineNodes.length" :nodes="pipelineNodes" />
       <div v-if="scopeSettings.length" class="scope-settings">
         <label v-for="item in scopeSettings" :key="item.key" :for="`notes-scope-${item.key}`">
           {{ item.label }}
@@ -272,5 +284,14 @@ textarea {
   width: 100%;
   resize: vertical;
   padding: 0.45rem;
+}
+.visual-only-badge {
+  margin: 0.35rem 0 0.55rem;
+  padding: 0.3rem 0.55rem;
+  border-radius: 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 35%, var(--border));
 }
 </style>

@@ -79,6 +79,8 @@ def test_progress_uses_isolated_deltas_and_persists_at_completion(
         assert [kind for kind, _ in events[state_count:]] == ["progress"] * 3
         assert [update.progress.completed for update in updates] == [1, 2, 4]
         assert updates[0].model_dump(exclude_none=True) == {
+            "user_id": "default",
+            "scope": {"kind": "class", "id": "class"},
             "class_id": "class",
             "phase": "prepare",
             "target": "step",

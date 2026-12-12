@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 
+from core.context import require_user_id
 from core.plugin import Plugin, PluginContext
 
 from .embeddings import EmbeddingClient, EmbeddingError, EmbeddingSettings
@@ -57,16 +59,34 @@ class LearningPlugin(Plugin):
 
     def setup(self, ctx: PluginContext) -> None:
         self.ctx = ctx
-        self.store = LearningStore(ctx.data_dir / self.id / "assessments.sqlite3")
+        self._stores_lock = threading.RLock()
+        self._stores: dict[str, LearningStore] = {}
         self._embedding_settings = EmbeddingSettings(ctx)
         self._encoder = EmbeddingClient()
         self._service = LearningService(self)
         ctx.register_service(self.id, self._service)
         register_extensions(self)
 
+    @property
+    def store(self) -> LearningStore:
+        uid = require_user_id()
+        with self._stores_lock:
+            existing = self._stores.get(uid)
+            if existing is None:
+                db_path = (
+                    self.ctx.user_dir(uid) / self.id / "assessments.sqlite3"
+                )
+                existing = LearningStore(db_path)
+                self._stores[uid] = existing
+            return existing
+
     def teardown(self) -> None:
         self._encoder.close()
-        self.store.close()
+        with self._stores_lock:
+            stores = list(self._stores.values())
+            self._stores.clear()
+        for store in stores:
+            store.close()
 
     def search_records(
         self,
@@ -75,12 +95,13 @@ class LearningPlugin(Plugin):
         keywords: Sequence[str] = (),
         limit: int = 5,
     ) -> list[dict[str, Any]]:
-        generation = self.store.begin_search()
+        store = self.store
+        generation = store.begin_search()
         if generation is None:
             return []
         config = self._embedding_settings.optional_snapshot()
         if config is None:
-            records = self.store.all_records(generation)
+            records = store.all_records(generation)
             scores = _substring_scores(records, query, keywords)
             indices = [idx for idx, score in enumerate(scores) if score > 0.0]
             order = sorted(indices, key=lambda idx: (-scores[idx], idx))[:limit]
@@ -92,7 +113,7 @@ class LearningPlugin(Plugin):
             space = VectorSpace(
                 config.base_url, config.model, query_batch.model, len(query_vector)
             )
-            indexed = self.store.indexed_records(space, generation)
+            indexed = store.indexed_records(space, generation)
             missing = [record for record, blob in indexed if blob is None]
             if missing:
                 batch = self._encoder.embed(
@@ -103,7 +124,7 @@ class LearningPlugin(Plugin):
                     or batch.vectors.shape[1] != space.dimensions
                 ):
                     raise EmbeddingError("搜索失败：向量端点返回的模型或维数不一致．")
-                self.store.save_vectors(
+                store.save_vectors(
                     space,
                     generation,
                     (
@@ -115,11 +136,11 @@ class LearningPlugin(Plugin):
                         for record, vector in zip(missing, batch.vectors, strict=True)
                     ),
                 )
-                indexed = self.store.indexed_records(space, generation)
+                indexed = store.indexed_records(space, generation)
         except EmbeddingError as error:
             if "模型或维数不一致" in str(error) or not keywords:
                 raise
-            records = self.store.all_records(generation)
+            records = store.all_records(generation)
             scores = _substring_scores(records, query, keywords)
             indices = [idx for idx, score in enumerate(scores) if score > 0.0]
             order = sorted(indices, key=lambda idx: (-scores[idx], idx))[:limit]

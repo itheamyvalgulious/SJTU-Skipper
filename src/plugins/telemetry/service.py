@@ -20,6 +20,8 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import NoOpTracer, SpanKind, StatusCode
 
+from core.context import get_current_user_id
+
 from .config import TelemetryConfig
 
 GaugeCallback = Callable[[], Iterable[tuple[int | float, Mapping[str, Any]]]]
@@ -180,6 +182,18 @@ class TelemetryScope:
                 else NoOpTracer()
             )
 
+    @staticmethod
+    def _span_attributes(
+        attributes: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        uid = get_current_user_id(default=None)
+        if not uid and attributes is None:
+            return None
+        merged = dict(attributes or {})
+        if uid and "sjtu_skipper.user_id" not in merged:
+            merged["sjtu_skipper.user_id"] = uid
+        return merged
+
     @contextmanager
     def span(
         self,
@@ -191,7 +205,7 @@ class TelemetryScope:
         with self._tracer().start_as_current_span(
             name,
             kind=kind,
-            attributes=attributes,
+            attributes=self._span_attributes(attributes),
             record_exception=True,
             set_status_on_exception=True,
         ) as span:
@@ -208,7 +222,10 @@ class TelemetryScope:
         error: str | None = None,
     ) -> None:
         span = self._tracer().start_span(
-            name, kind=kind, attributes=attributes, start_time=start_time_ns
+            name,
+            kind=kind,
+            attributes=self._span_attributes(attributes),
+            start_time=start_time_ns,
         )
         if error is not None:
             span.set_status(StatusCode.ERROR, error)

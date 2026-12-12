@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sjtu-skipper"
-version = "0.1.0"
-description = "Classroom total-agent architecture: streaming input, STT, VLM, LLM, behavior plugins and web UI."
+version = "0.2.0"
+description = "Classroom total-agent architecture: multi-user streaming input, STT, VLM, LLM, 7-step notes, semester review and web UI."
 readme = "docs/architecture.md"
 requires-python = ">=3.13"
 license = { text = "MIT" }
@@ -16,6 +16,9 @@ dependencies = [
   "httpx2>=2.16.2,<3.0",
   "pydantic>=2.7,<3.0",
   "python-dotenv>=1.0,<2.0",
+  "python-multipart>=0.0.9,<1.0",
+  "cryptography>=43.0,<60.0",
+  "pypdf>=5.0,<7.0",
   "numpy>=1.26,<3.0",
   "pillow>=13.0,<14.0",
   "beautifulsoup4>=4.12,<5.0",

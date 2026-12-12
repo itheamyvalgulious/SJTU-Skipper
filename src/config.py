@@ -27,8 +27,8 @@ def _load_env() -> None:
 class AppConfig:
     """Runtime configuration.
 
-    Values here are process-level; user-editable runtime settings live in
-    ``data_dir/settings.json`` and are managed by the settings plugin.
+    Values here are process-level; per-user editable runtime settings live in
+    ``data_dir/users/<user_id>/settings.json`` and are managed by the settings plugin.
     """
 
     data_dir: Path = DATA_DIR
@@ -40,27 +40,57 @@ class AppConfig:
     enable_stt: bool = True
     enable_vlm: bool = True
     enable_notes: bool = True
+    enable_semester: bool = True
     config_file: Path | None = None
+    master_key: str = ""
+    cookie_secure: bool = True
+    session_ttl_seconds: float = 7 * 86400.0
+    initial_stt_credits: int = 36000
+    initial_llm_credits: int = 1_000_000
+    canvas_base_url: str = "https://oc.sjtu.edu.cn"
 
     def resolve(self) -> AppConfig:
         self.data_dir = Path(self.data_dir).expanduser().resolve()
         return self
 
     @property
+    def central_db_path(self) -> Path:
+        return self.data_dir / "central.sqlite3"
+
+    @property
+    def users_dir(self) -> Path:
+        return self.data_dir / "users"
+
+    @property
+    def runtime_dir(self) -> Path:
+        return self.data_dir / "runtime"
+
+    @property
     def settings_path(self) -> Path:
-        return self.data_dir / "settings.json"
+        from core.context import get_current_user_id
+
+        uid = get_current_user_id()
+        return self.users_dir / str(uid) / "settings.json"
 
     @property
     def classes_dir(self) -> Path:
-        return self.data_dir / "classes"
+        from core.context import get_current_user_id
+
+        uid = get_current_user_id()
+        return self.users_dir / str(uid) / "classes"
 
     @property
     def cache_dir(self) -> Path:
         return self.data_dir / "cache"
 
     def ensure_dirs(self) -> None:
-        for path in (self.data_dir, self.classes_dir, self.cache_dir):
+        for path in (self.data_dir, self.users_dir, self.cache_dir):
             path.mkdir(parents=True, exist_ok=True)
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.runtime_dir, 0o700)
+        except OSError:
+            pass
 
 
 def _coerce_bool(value: Any, default: bool) -> bool:
@@ -87,6 +117,10 @@ def load_config(
         with candidate.open("rb") as fh:
             raw = tomllib.load(fh)
         section = raw.get("agent", raw)
+        auth_section = raw.get("auth", {}) if isinstance(raw.get("auth"), dict) else {}
+        quota_section = (
+            raw.get("quota", {}) if isinstance(raw.get("quota"), dict) else {}
+        )
         cfg.data_dir = Path(section.get("data_dir", cfg.data_dir))
         cfg.host = str(section.get("host", cfg.host))
         cfg.port = int(section.get("port", cfg.port))
@@ -96,6 +130,21 @@ def load_config(
         cfg.enable_stt = _coerce_bool(section.get("enable_stt"), cfg.enable_stt)
         cfg.enable_vlm = _coerce_bool(section.get("enable_vlm"), cfg.enable_vlm)
         cfg.enable_notes = _coerce_bool(section.get("enable_notes"), cfg.enable_notes)
+        cfg.enable_semester = _coerce_bool(
+            section.get("enable_semester"), cfg.enable_semester
+        )
+        cfg.cookie_secure = _coerce_bool(
+            auth_section.get("cookie_secure", section.get("cookie_secure")),
+            cfg.cookie_secure,
+        )
+        if "session_ttl_seconds" in auth_section:
+            cfg.session_ttl_seconds = float(auth_section["session_ttl_seconds"])
+        if "canvas_base_url" in auth_section:
+            cfg.canvas_base_url = str(auth_section["canvas_base_url"])
+        if "initial_stt_credits" in quota_section:
+            cfg.initial_stt_credits = int(quota_section["initial_stt_credits"])
+        if "initial_llm_credits" in quota_section:
+            cfg.initial_llm_credits = int(quota_section["initial_llm_credits"])
         cfg.config_file = candidate
 
     if data_dir is not None:
@@ -110,6 +159,21 @@ def load_config(
     cfg.log_level = parse_log_level(
         os.environ.get("LECTURE_AGENT_LOG_LEVEL", cfg.log_level)
     )
+    cfg.master_key = (
+        os.environ.get("SKIPPER_MASTER_KEY")
+        or os.environ.get("LECTURE_AGENT_MASTER_KEY")
+        or cfg.master_key
+    ).strip()
+    if "SKIPPER_COOKIE_SECURE" in os.environ:
+        cfg.cookie_secure = _coerce_bool(
+            os.environ["SKIPPER_COOKIE_SECURE"], cfg.cookie_secure
+        )
+    if "SKIPPER_INITIAL_STT_CREDITS" in os.environ:
+        cfg.initial_stt_credits = int(os.environ["SKIPPER_INITIAL_STT_CREDITS"])
+    if "SKIPPER_INITIAL_LLM_CREDITS" in os.environ:
+        cfg.initial_llm_credits = int(os.environ["SKIPPER_INITIAL_LLM_CREDITS"])
+    if "CANVAS_BASE_URL" in os.environ and os.environ["CANVAS_BASE_URL"].strip():
+        cfg.canvas_base_url = os.environ["CANVAS_BASE_URL"].strip()
     cfg.resolve()
     cfg.ensure_dirs()
     return cfg
