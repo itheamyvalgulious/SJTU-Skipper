@@ -247,7 +247,7 @@ class TencentASRProvider:
     """Adapter between the STT core and Tencent Cloud Recording File Recognition."""
 
     name = "tencent_asr"
-    label = "腾讯云录音文件识别 (BYOK)"
+    label = "腾讯云录音文件识别（自有 API）"
     supports_stream = False
     max_window = MAX_WINDOW_SECONDS
 

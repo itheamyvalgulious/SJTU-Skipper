@@ -185,7 +185,7 @@ class STTClient:
     """
 
     name = "compatible"
-    label = "兼容 STT 服务（HTTP/WebSocket）"
+    label = "默认 STT（Qwen3-ASR-1.7B，无需配置）"
     supports_stream = True
     max_window = 120.0
 

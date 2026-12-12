@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 import time
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from agent_runtime.client import RuntimeClient
+from agent_runtime.client import PLATFORM_PROVIDER_ID, RuntimeClient
 from core.agent_types import IPCMethod, RuntimeFrameType
 from core.context import get_current_user_id
 from core.plugin import Plugin, PluginContext
@@ -150,9 +151,22 @@ class LLMPlugin(Plugin):
         self._settings = ctx.require("settings")
         ctx.scheduler.register_pool(self.id, "llm", "LLM", default_limit=32)
         self._telemetry = ctx.service("telemetry")
-        runtime = RuntimeClient(
-            ctx.data_dir, settings=self._settings, telemetry=self._telemetry
-        )
+        cfg = ctx.service("config")
+        runtime_kwargs: dict[str, Any] = {
+            "settings": self._settings,
+            "telemetry": self._telemetry,
+        }
+        if (
+            cfg is not None
+            and "platform_base_url" in inspect.signature(RuntimeClient).parameters
+        ):
+            runtime_kwargs["platform_base_url"] = getattr(
+                cfg, "platform_llm_base_url", ""
+            )
+            runtime_kwargs["platform_api_key"] = getattr(
+                cfg, "platform_llm_api_key", ""
+            )
+        runtime = RuntimeClient(ctx.data_dir, **runtime_kwargs)
         self._runtime = runtime
         service = LLMService(self)
         if self._telemetry is not None:
@@ -261,6 +275,8 @@ class LLMPlugin(Plugin):
 
     def _is_byok_for_user(self, uid: str, *, role: str = "", provider_or_model: str = "") -> bool:
         target = str(provider_or_model or "").strip()
+        if target == PLATFORM_PROVIDER_ID or target.startswith(f"{PLATFORM_PROVIDER_ID}/"):
+            return False
         if target.startswith(f"u{uid}_"):
             return True
         if "/" in target:
@@ -269,7 +285,15 @@ class LLMPlugin(Plugin):
                 return True
         if self._settings is not None:
             models_cfg = self._settings.get("llm.models") or {}
-            user_providers = set((models_cfg.get("providers") or {}).keys()) if isinstance(models_cfg, Mapping) else set()
+            user_providers = (
+                {
+                    k
+                    for k in (models_cfg.get("providers") or {}).keys()
+                    if k != PLATFORM_PROVIDER_ID
+                }
+                if isinstance(models_cfg, Mapping)
+                else set()
+            )
             if target and (target in user_providers or target.split("/", 1)[0] in user_providers):
                 return True
             if role:
@@ -279,6 +303,8 @@ class LLMPlugin(Plugin):
                     if sel.startswith("@"):
                         sel = str(roles_cfg.get(sel[1:].split(":", 1)[0]) or "").strip()
                     prov = sel.split("/", 1)[0] if "/" in sel else ""
+                    if prov == PLATFORM_PROVIDER_ID:
+                        return False
                     if prov:
                         if prov.startswith(f"u{uid}_") or prov in user_providers:
                             return True

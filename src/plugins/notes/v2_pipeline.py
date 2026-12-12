@@ -12,23 +12,47 @@ Pipeline stages:
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .prompts import NOTE_HEADERS, SupplementLevel
+from .prompts import NOTE_HEADERS
 
 BLOCK_KINDS: tuple[str, ...] = ("theorem", "remark", "proof", "example")
-EXTRA_CATEGORIES: tuple[str, ...] = ("counterexample", "intuition", "simpler_proof")
-ALL_SUPPLEMENT_CATEGORIES: tuple[str, ...] = ("missing_step", *EXTRA_CATEGORIES)
+SUPPLEMENT_RULE_TYPES: tuple[str, ...] = ("fill", "extra")
 
-CATEGORY_LABELS: dict[str, str] = {
-    "missing_step": "步骤补全",
-    "counterexample": "反例",
-    "intuition": "直观解释",
-    "simpler_proof": "更简证明",
-}
+DEFAULT_SUPPLEMENT_RULES: list[dict[str, Any]] = [
+    {
+        "name": "推导跳步与前置补齐",
+        "type": "fill",
+        "condition": "课堂板书或讲授存在明显推导跳步、省略了结论成立不可或缺的前提条件、例题解答缺少关键中间步骤，或学情显示学生对该前置知识点处于 unfamiliar / shaky（若已达 proficient 则不要补全）。",
+        "content": "补齐缺失的前提条件、中间推导步骤或例题关键计算，与上下文符号体系完全一致。",
+        "enabled": True,
+    },
+    {
+        "name": "反例",
+        "type": "extra",
+        "condition": "定理或命题包含容易被忽略的关键前提，去掉该前提后结论会失效，且前后文未给出反例。",
+        "content": "构造一个去掉该关键前提后结论失效的具体反例，并简明说明为何失效，帮助理解定理边界。",
+        "enabled": True,
+    },
+    {
+        "name": "直观解释",
+        "type": "extra",
+        "condition": "概念、定理或公式较为抽象，缺乏几何直观、物理意义或结构动机说明，且前后文未展开直观解释。",
+        "content": "给出清晰直观的几何解释、物理意义或直觉类比，帮助建立整体理解。",
+        "enabled": True,
+    },
+    {
+        "name": "更简证明",
+        "type": "extra",
+        "condition": "课堂原证法较繁琐，存在明显更简明或视角互补的替代证明思路，且前后文未提及。",
+        "content": "给出更简明或视角互补的完整替代证明思路与关键步骤。",
+        "enabled": False,
+    },
+]
 
 PIPELINE_STEP_DEFS: tuple[tuple[str, str], ...] = (
     ("source", "原始记录"),
@@ -206,13 +230,6 @@ def render_outline_markdown(outline: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def strip_premature_supplement_markers(markdown: str) -> str:
-    """Ensure Step 3 (`draft`) remains strictly faithful without `{+…+}` / `::: fill` / `::: extra`."""
-    cleaned = _PREMATURE_FENCE_RE.sub(lambda m: m.group(1), markdown)
-    cleaned = _PREMATURE_INLINE_FILL_RE.sub(lambda m: m.group(1), cleaned)
-    return cleaned
-
-
 def strip_internal_block_comments(markdown: str) -> str:
     return _STRIP_BLOCK_TAGS_RE.sub("", markdown)
 
@@ -377,14 +394,139 @@ def query_learning_mastery_for_blocks(
     return "\n".join(lines)
 
 
+def normalize_supplement_rules(raw: Any, *, strict: bool = False) -> list[dict[str, Any]]:
+    """Validate and normalize user-editable supplement rules."""
+    if raw is None and not strict:
+        return deepcopy(DEFAULT_SUPPLEMENT_RULES)
+    if not isinstance(raw, list):
+        if strict:
+            raise ValueError("补充规则表必须是数组")
+        return deepcopy(DEFAULT_SUPPLEMENT_RULES)
+
+    normalized: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw, start=1):
+        if not isinstance(item, Mapping):
+            if strict:
+                raise ValueError(f"第 {idx} 条补充规则必须是对象")
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            if strict:
+                raise ValueError(f"第 {idx} 条补充规则的名称不能为空")
+            continue
+        rule_type = str(item.get("type") or "").strip().lower()
+        if rule_type not in SUPPLEMENT_RULE_TYPES:
+            if strict:
+                raise ValueError(f"规则 {name!r} 的类型必须是 fill 或 extra")
+            continue
+        raw_enabled = item.get("enabled", True)
+        if isinstance(raw_enabled, str):
+            enabled = raw_enabled.strip().lower() in {"1", "true", "yes", "on", "y"}
+        else:
+            enabled = bool(raw_enabled)
+        normalized.append(
+            {
+                "name": name,
+                "type": rule_type,
+                "condition": str(item.get("condition") or "").strip(),
+                "content": str(item.get("content") or "").strip(),
+                "enabled": enabled,
+            }
+        )
+    return normalized
+
+
+def build_assess_system_prompt(rules: Sequence[Mapping[str, Any]]) -> str:
+    """Assemble enabled supplement rules into the `supplement_assess` system prompt."""
+    active_rules = [r for r in rules if r.get("enabled", True)]
+    rule_lines: list[str] = []
+    for idx, rule in enumerate(active_rules, start=1):
+        rtype = str(rule.get("type") or "fill").strip().lower()
+        type_desc = "fill（补全缺失步骤/前置条件）" if rtype == "fill" else "extra（课外延伸补充）"
+        cond = str(rule.get("condition") or "结合上下文判断确实需要补充时触发").strip()
+        content = str(rule.get("content") or "写出准确简明、与上下文衔接的补充内容").strip()
+        rule_lines.append(
+            f"{idx}. 规则名称：`{rule['name']}`（`type`: `\"{rtype}\"` · {type_desc}）\n"
+            f"   - 触发条件：{cond}\n"
+            f"   - 补充内容要求：{content}"
+        )
+    rules_block = "\n".join(rule_lines) if rule_lines else "（当前未启用任何规则，请返回空数组）"
+    return f"""你是课堂笔记结构化补充评估专家（角色 `supplement_assess`）．
+你的任务是针对给定的**目标段落（TARGET BLOCKS）**，结合前后各最多 3 段只读上下文（`READONLY_CONTEXT_BEFORE` / `READONLY_CONTEXT_AFTER`）与学生学情摘要，逐条对照下方已启用的补充规则，判断哪些目标段落真正需要补充，并输出 JSON 对象．
+
+### 已启用的主动补充规则表
+{rules_block}
+
+### 严格防重与边界规则
+- **只允许对 `TARGET BLOCKS` 中的 `block_id` 产出补充项**；前后只读上下文仅供核查后文是否已经讲过相同结论、反例或证明——凡前后文已有覆盖的内容，严禁重复补充！
+- **每条输出必须严格命中上述规则表中的某一条**：`rule` 填写该条规则名称，`type` 必须与该条规则的类型一致（`fill` 或 `extra`）．
+- 宁缺毋滥：若目标段落未满足任何已启用规则的触发条件，返回空数组 `{{"items": []}}`．
+
+只输出如下 JSON：
+```json
+{{
+  "items": [
+    {{
+      "block_id": "b02",
+      "anchor": "目标段落中紧邻插入点的一小段原文短语（可为空字符串表示段末补充）",
+      "rule": "规则名称",
+      "type": "fill",
+      "title": "简短标题",
+      "reason": "命中该规则的具体原因及与前后文不重复的依据",
+      "instruction": "给补充写作者的具体写作指令（说明需推导的公式、反例构造或直观要点）"
+    }}
+  ]
+}}
+```"""
+
+
+def build_review_supplement_rules_section(rules: Sequence[Mapping[str, Any]]) -> str:
+    """Format enabled supplement rules for `note_review` and `edit`."""
+    active_rules = [r for r in rules if r.get("enabled", True)]
+    if not active_rules:
+        return "## 主动补充规则\n\n当前未启用任何主动补充规则，正文不应出现新增补充块．"
+    lines = ["## 当前启用的主动补充规则", ""]
+    for rule in active_rules:
+        lines.append(
+            f"- **{rule['name']}**（`{rule['type']}`）：触发条件：{rule.get('condition') or '—'}；"
+            f"补充要求：{rule.get('content') or '—'}"
+        )
+    return "\n".join(lines)
+
+
+def _match_rule(
+    item: Mapping[str, Any], active_rules: Sequence[Mapping[str, Any]]
+) -> Mapping[str, Any] | None:
+    cand = str(item.get("rule") or item.get("name") or item.get("category") or "").strip()
+    if cand:
+        for rule in active_rules:
+            if str(rule["name"]).strip() == cand:
+                return rule
+        lowered = cand.lower()
+        for rule in active_rules:
+            if str(rule["name"]).strip().lower() == lowered:
+                return rule
+    raw_type = str(item.get("type") or item.get("kind") or "").strip().lower()
+    if raw_type in SUPPLEMENT_RULE_TYPES:
+        matches = [r for r in active_rules if r["type"] == raw_type]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
 def normalize_assessment_items(
     raw_payload: Any,
     *,
     allowed_block_ids: set[str],
-    supplement_level: str,
+    rules: Sequence[Mapping[str, Any]],
     id_prefix: str = "sup",
+    max_per_window: int = 4,
 ) -> list[dict[str, Any]]:
-    """Validate and filter assessment items for a window."""
+    """Validate and filter assessment items for a window against enabled rules."""
+    active_rules = [r for r in normalize_supplement_rules(list(rules)) if r["enabled"]]
+    if not active_rules:
+        return []
+
     items_raw: list[Any] = []
     if isinstance(raw_payload, Mapping):
         if isinstance(raw_payload.get("items"), list):
@@ -394,8 +536,6 @@ def normalize_assessment_items(
     elif isinstance(raw_payload, list):
         items_raw = list(raw_payload)
 
-    allow_extra = supplement_level != SupplementLevel.NONE
-    max_per_window = 4 if supplement_level == SupplementLevel.FULL else 2
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(items_raw, start=1):
         if not isinstance(item, Mapping):
@@ -403,29 +543,26 @@ def normalize_assessment_items(
         bid = str(item.get("block_id") or "").strip()
         if bid not in allowed_block_ids:
             continue
-        kind = str(item.get("kind") or "fill").strip().lower()
-        if kind not in {"fill", "extra"}:
-            kind = "fill"
-        if kind == "extra" and not allow_extra:
+        matched = _match_rule(item, active_rules)
+        if matched is None:
             continue
-        raw_cat = str(item.get("category") or "").strip().lower()
-        if kind == "fill":
-            category = "missing_step"
-        else:
-            category = raw_cat if raw_cat in EXTRA_CATEGORIES else "intuition"
         instruction = str(item.get("instruction") or "").strip()
         reason = str(item.get("reason") or "").strip()
         if not instruction:
             continue
+        rule_type = str(matched["type"])
+        rule_name = str(matched["name"])
         normalized.append(
             {
                 "item_id": f"{id_prefix}_{idx:02d}",
                 "block_id": bid,
                 "anchor": str(item.get("anchor") or "").strip(),
-                "kind": kind,
-                "category": category,
-                "title": str(item.get("title") or CATEGORY_LABELS[category]).strip(),
-                "reason": reason or "补齐推导衔接或深化理解",
+                "rule": rule_name,
+                "type": rule_type,
+                "kind": rule_type,
+                "rule_content": str(matched.get("content") or ""),
+                "title": str(item.get("title") or rule_name).strip(),
+                "reason": reason or "满足主动补充规则触发条件",
                 "instruction": instruction,
             }
         )
@@ -440,7 +577,8 @@ def format_supplement_snippet(item: Mapping[str, Any], raw_output: str) -> dict[
     mode = "block"
     anchor = str(item.get("anchor") or "").strip()
     content = (raw_output or "").strip()
-    title = str(item.get("title") or CATEGORY_LABELS.get(str(item.get("category")), "补充")).strip()
+    rule_name = str(item.get("rule") or "课外延伸").strip() or "课外延伸"
+    title = str(item.get("title") or rule_name).strip()
 
     if isinstance(payload, Mapping) and payload.get("content"):
         content = str(payload.get("content") or "").strip()
@@ -456,8 +594,7 @@ def format_supplement_snippet(item: Mapping[str, Any], raw_output: str) -> dict[
     if not content:
         return {"item_id": item["item_id"], "block_id": item["block_id"], "empty": True}
 
-    kind = str(item.get("kind") or "fill")
-    category = str(item.get("category") or "missing_step")
+    kind = str(item.get("type") or item.get("kind") or "fill").strip().lower()
     if kind == "fill" and mode == "inline" and "\n" not in content and len(content) <= 120:
         rendered = f"{{+{content}+}}"
         return {
@@ -472,8 +609,7 @@ def format_supplement_snippet(item: Mapping[str, Any], raw_output: str) -> dict[
     if kind == "fill":
         rendered = f"::: fill\n{content}\n:::"
     else:
-        cat_label = CATEGORY_LABELS.get(category, "课外延伸")
-        clean_title = title if title.startswith(cat_label) else f"{cat_label}：{title}"
+        clean_title = title if title.startswith(rule_name) else f"{rule_name}：{title}"
         rendered = f"::: extra {clean_title}\n{content}\n:::"
     return {
         "item_id": item["item_id"],
@@ -731,42 +867,8 @@ DRAFT_PROMPT = """请严格遵循 `outline.json`（及可读版 `outline.md`）�
    `<!-- skipper:block id="b01" kind="theorem" -->`
    （该段完整正文，包含 `## 章节` / `### 小节` 标题、定义、前提、公式或推导）
    `<!-- /skipper:block -->`
-2. **本步只写忠实于课堂来源的初稿**：禁止在本步自行插入 `{+…+}`、`::: fill` 或 `::: extra` 补充标记（补充评估与写作由后续专门步骤完成）．
+2. **本步只写忠实于课堂来源的初稿**：严格忠实于课堂讲授内容，不做课外延伸．
 3. 保留来源中的全部变量、数值、前提条件与已讲步骤；对识别笔误可做不改变原意的纠错并在文末用 `[^标识]: 说明` 集中写明脚注．"""
-
-
-ASSESS_SYSTEM_PROMPT = """你是课堂笔记结构化补充评估专家（角色 `supplement_assess`）．
-你的任务是针对给定的**目标段落（TARGET BLOCKS）**，结合前后各最多 3 段只读上下文（`READONLY_CONTEXT_BEFORE` / `READONLY_CONTEXT_AFTER`）与学生学情摘要，判断哪些目标段落真正需要补充，并输出 JSON 数组．
-
-### 两类合法补充
-1. `"kind": "fill"`（`"category": "missing_step"`）：
-   - 课堂板书或讲授存在明显推导跳步、省略了结论成立不可或缺的前提条件、或例题解答缺少关键中间步骤，不补齐会阻碍理解；或者学情显示学生对该前置知识点处于 `unfamiliar` / `shaky`．
-   - 若学情显示学生对该常规方法已达 `proficient`，不要做冗余的基础步骤补全．
-2. `"kind": "extra"`（仅当当前课外补充范围允许时启用，`category` 必须取以下三类之一）：
-   - `"counterexample"`（反例）：去掉某个关键前提后结论失效的具体反例，帮助理解定理边界；
-   - `"intuition"`（直观解释）：几何直观、物理意义或结构动机，帮助建立直觉；
-   - `"simpler_proof"`（更简证明）：比课堂原证法更简明或视角互补的替代证明思路．
-
-### 严格防重与边界规则
-- **只允许对 `TARGET BLOCKS` 中的 `block_id` 产出补充项**；前后只读上下文仅供核查后文是否已经讲过相同结论、反例或证明——凡前后文已有覆盖的内容，严禁重复补充！
-- 宁缺毋滥：若目标段落本身推导完整且无需延伸，返回空数组 `{"items": []}`．
-
-只输出如下 JSON：
-```json
-{
-  "items": [
-    {
-      "block_id": "b02",
-      "anchor": "目标段落中紧邻插入点的一小段原文短语（可为空字符串表示段末补充）",
-      "kind": "fill",
-      "category": "missing_step",
-      "title": "简短标题",
-      "reason": "触发补充的具体原因及与前后文不重复的依据",
-      "instruction": "给补充写作者的具体写作指令（说明需推导的公式、反例构造或直观要点）"
-    }
-  ]
-}
-```"""
 
 
 SUPPLEMENT_WRITE_SYSTEM_PROMPT = """你是课堂笔记定点补充写作者（角色 `supplement_write`）．
@@ -774,8 +876,8 @@ SUPPLEMENT_WRITE_SYSTEM_PROMPT = """你是课堂笔记定点补充写作者（�
 请严格遵循以下规则写出补充正文（只输出 JSON）：
 
 1. 绝对不要重复目标段落或前后 3 段上下文中已经写出的定义、公式、反例或解释；符号体系必须与上下文完全一致．
-2. 行内公式用 `$...$`，行间公式用独立成行的 `$$`（内部不留空行），不要在输出中自行包裹外层 `::: fill` 或 `::: extra`（外层容器由系统确定性组装）．
-3. 若 `kind == "fill"` 且只需在某句内补入不超过一句的简短条件/说明，设 `"mode": "inline"`；若需要完整段落、多步推导或行间公式，设 `"mode": "block"`．`kind == "extra"` 一律设 `"mode": "block"`．
+2. 行内公式用 `$...$`，行间公式用独立成行的 `$$`（内部不留空行），直接输出补充内容字段，不要自行添加额外框线或定界符（排版容器由系统组装）．
+3. 若 `type` 为 `fill` 且只需在某句内补入不超过一句的简短条件/说明，设 `"mode": "inline"`；若需要完整段落、多步推导或行间公式，设 `"mode": "block"`．若 `type` 为 `extra`，一律设 `"mode": "block"`．
 
 只输出如下 JSON：
 ```json
@@ -783,7 +885,7 @@ SUPPLEMENT_WRITE_SYSTEM_PROMPT = """你是课堂笔记定点补充写作者（�
   "mode": "block",
   "title": "补充小标题",
   "anchor": "原文定位短语（段末插入则留空）",
-  "content": "补充的 Markdown 正文（不含外层 ::: 定界符）"
+  "content": "补充的 Markdown 正文"
 }
 ```"""
 

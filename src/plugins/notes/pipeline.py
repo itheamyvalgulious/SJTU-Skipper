@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from core.plugin import ServiceRegistry
 
+from copy import deepcopy
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -31,17 +32,14 @@ from .prompts import (
     NOTE_HEADERS,
     REVIEW,
     REVIEW_SYSTEM,
-    SUPPLEMENT_LABELS,
     SYSTEM,
     WRITER,
-    SupplementLevel,
     adapt_prompt_for_visual_only,
     note_scope,
-    supplement_scope,
 )
 from .types import GenerationState, NoteMode, NotePublication
 from .v2_pipeline import (
-    ASSESS_SYSTEM_PROMPT,
+    DEFAULT_SUPPLEMENT_RULES,
     DRAFT_PROMPT,
     EDIT_PROMPT_TEMPLATE,
     OUTLINE_PROMPT,
@@ -49,19 +47,21 @@ from .v2_pipeline import (
     V2_REVIEW_SYSTEM_PROMPT,
     assemble_supplemented_markdown,
     block_overlap_context,
+    build_assess_system_prompt,
     build_assess_windows,
+    build_review_supplement_rules_section,
     extract_json_payload,
     format_supplement_snippet,
     initial_pipeline_nodes,
     normalize_assessment_items,
     normalize_outline,
+    normalize_supplement_rules,
     parse_draft_blocks,
     parse_review_report,
     query_learning_mastery_for_blocks,
     render_outline_markdown,
     repair_marker_syntax,
     strip_internal_block_comments,
-    strip_premature_supplement_markers,
 )
 
 
@@ -127,15 +127,6 @@ class NotesPipeline:
                 30,
             ),
             (
-                "pipeline_v2_enabled",
-                True,
-                SettingType.BOOL,
-                "启用 7 步结构化补充管线",
-                (),
-                "完整笔记",
-                95,
-            ),
-            (
                 "generation_mode",
                 NoteMode.DEFAULT,
                 SettingType.SELECT,
@@ -145,11 +136,11 @@ class NotesPipeline:
                 100,
             ),
             (
-                "supplement_level",
-                SupplementLevel.NONE,
-                SettingType.SELECT,
-                "课外补充范围",
-                tuple(SUPPLEMENT_LABELS.items()),
+                "supplement_rules",
+                deepcopy(DEFAULT_SUPPLEMENT_RULES),
+                SettingType.JSON,
+                "主动补充规则表",
+                (),
                 "完整笔记",
                 110,
             ),
@@ -209,11 +200,15 @@ class NotesPipeline:
                     options=options,
                     section=section,
                     order=order,
+                    hidden=(key == "supplement_rules"),
+                    validator=(
+                        (lambda val: normalize_supplement_rules(val, strict=True))
+                        if key == "supplement_rules"
+                        else None
+                    ),
                     visible_when=("notes.chunks_enabled", (True,))
                     if key
                     in ("chunk_seconds", "overlap_seconds", "chunk_system_prompt")
-                    else ("notes.pipeline_v2_enabled", (True,))
-                    if key == "assess_window_blocks"
                     else ("notes.review_enabled", (True,))
                     if key in ("review_max_rounds", "reviewer_prompt")
                     else None,
@@ -224,7 +219,6 @@ class NotesPipeline:
             lambda record: self._plan(
                 record.class_id,
                 record.meta.get("instruction"),
-                use_v2=record.meta.get("pipeline_v2"),
             )[0],
         )
 
@@ -346,17 +340,10 @@ class NotesPipeline:
         self,
         class_id: str,
         instruction: str | None = None,
-        *,
-        use_v2: bool | None = None,
     ):
         with self._lock:
             if self._closed:
                 raise RuntimeError("Notes service is closed")
-            v2 = (
-                bool(self.setting("notes.pipeline_v2_enabled"))
-                if use_v2 is None
-                else bool(use_v2)
-            )
             prepare = next(
                 (
                     p
@@ -398,36 +385,6 @@ class NotesPipeline:
                     ),
                 ),
             )
-
-            if not v2:
-                writer_reads = [
-                    FileSpec(phase="note", path="lecture_source.md"),
-                    FileSpec(phase="note", path="source_meta.json"),
-                ]
-                writer_reads.extend(
-                    FileSpec(phase="prepare", path=name) for name in sorted(chunk_paths)
-                )
-                writer_reads.extend(
-                    FileSpec(phase="note", path=name) for name in NOTE_HEADERS
-                )
-
-                def write_legacy(ctx):
-                    self._final(ctx, instruction)
-
-                writer_group = StepGroupSpec(
-                    "write",
-                    (
-                        StepSpec(
-                            "write",
-                            write_legacy,
-                            reads=tuple(writer_reads),
-                            writes=tuple(NOTE_HEADERS),
-                            quota_fn=lambda ctx: {"llm": 1},
-                        ),
-                    ),
-                    depends_on=("source",),
-                )
-                return [source_group, writer_group], ("prepare",)
 
             # 7-step structured note & proactive supplementation pipeline:
             # source -> outline -> draft -> assess -> supplement -> review -> edit
@@ -724,18 +681,17 @@ class NotesPipeline:
             )
             self._validate(files)
 
-            # Strip any premature supplement markers from faithful draft; preserve draft_knowledge.md with block tags
+            # Persist draft_knowledge.md with block tags; strip block tags in published note_*.md
             raw_know = files["note_knowledge.md"].read_text("utf-8")
-            faithful_with_tags = strip_premature_supplement_markers(raw_know)
             ctx.workspace.path("draft_knowledge.md").write_text(
-                faithful_with_tags, encoding="utf-8"
+                raw_know, encoding="utf-8"
             )
             files["note_knowledge.md"].write_text(
-                strip_internal_block_comments(faithful_with_tags), encoding="utf-8"
+                strip_internal_block_comments(raw_know), encoding="utf-8"
             )
             for other in ("note_gossip.md", "note_notice.md"):
                 cleaned_other = strip_internal_block_comments(
-                    strip_premature_supplement_markers(files[other].read_text("utf-8"))
+                    files[other].read_text("utf-8")
                 )
                 files[other].write_text(cleaned_other, encoding="utf-8")
 
@@ -754,7 +710,26 @@ class NotesPipeline:
             source_text = ctx.workspace.path("lecture_source.md").read_text("utf-8")
             smeta = self._read_source_meta(ctx)
             visual_only = bool(smeta.get("visual_only"))
-            supplement_level = str(self.setting("notes.supplement_level"))
+            active_rules = [
+                r
+                for r in normalize_supplement_rules(
+                    self.setting("notes.supplement_rules")
+                )
+                if r["enabled"]
+            ]
+            if not active_rules:
+                ctx.workspace.path("assessments.json").write_text("[]", encoding="utf-8")
+                ctx.report_progress(1, 1, "windows")
+                self._update_pipeline_node(
+                    ctx,
+                    "assess",
+                    state="completed",
+                    completed=0,
+                    total=0,
+                    summary="未启用任何补充规则，已跳过评估",
+                )
+                return
+
             window_blocks = max(1, int(self.setting("notes.assess_window_blocks") or 4))
 
             _preamble, blocks, _epilogue = parse_draft_blocks(draft_raw, outline)
@@ -779,7 +754,7 @@ class NotesPipeline:
 
             learning_svc = ServiceRegistry.get(self.ctx.services, "learning")
             sys_prompt = adapt_prompt_for_visual_only(
-                f"{ASSESS_SYSTEM_PROMPT}\n\n{supplement_scope(supplement_level)}",
+                build_assess_system_prompt(active_rules),
                 visual_only,
             )
 
@@ -818,7 +793,7 @@ class NotesPipeline:
                 items = normalize_assessment_items(
                     extract_json_payload(raw),
                     allowed_block_ids=set(win["target_ids"]),
-                    supplement_level=supplement_level,
+                    rules=active_rules,
                     id_prefix=f"w{w_idx:02d}",
                 )
                 return w_idx, items
@@ -920,15 +895,19 @@ class NotesPipeline:
                             for b in b_list
                         )
 
+                    rule_type = str(item.get("type") or item.get("kind") or "fill")
+                    rule_name = str(item.get("rule") or "")
+                    rule_content = str(item.get("rule_content") or "")
                     prompt = (
                         f"## 补充任务规格\n"
                         f"- `item_id`: {item['item_id']}\n"
                         f"- `block_id`: {item['block_id']}\n"
-                        f"- `kind`: {item['kind']}\n"
-                        f"- `category`: {item['category']}\n"
+                        f"- `rule`: {rule_name}\n"
+                        f"- `type`: {rule_type}\n"
                         f"- `title`: {item['title']}\n"
                         f"- `anchor`: {item['anchor']}\n"
                         f"- `reason`: {item['reason']}\n"
+                        f"- `rule_content`: {rule_content}\n"
                         f"- `instruction`: {item['instruction']}\n\n"
                         f"## 前 3 段只读上下文（防重与符号衔接）\n{fmt_ctx(before)}\n\n"
                         f"## 目标段落 [{target_blk['block_id']}] ({target_blk['kind']}) {target_blk['title']}\n"
@@ -1037,7 +1016,14 @@ class NotesPipeline:
             smeta = self._read_source_meta(ctx)
             visual_only = bool(smeta.get("visual_only"))
             scope = note_scope(str(self.setting("notes.generation_mode")))
-            supplement = supplement_scope(str(self.setting("notes.supplement_level")))
+            active_rules = [
+                r
+                for r in normalize_supplement_rules(
+                    self.setting("notes.supplement_rules")
+                )
+                if r["enabled"]
+            ]
+            supplement = build_review_supplement_rules_section(active_rules)
             sys_prompt = adapt_prompt_for_visual_only(
                 f"{V2_REVIEW_SYSTEM_PROMPT}\n\n{scope}\n\n{supplement}",
                 visual_only,
@@ -1121,7 +1107,14 @@ class NotesPipeline:
             smeta = self._read_source_meta(ctx)
             visual_only = bool(smeta.get("visual_only"))
             scope = note_scope(str(self.setting("notes.generation_mode")))
-            supplement = supplement_scope(str(self.setting("notes.supplement_level")))
+            active_rules = [
+                r
+                for r in normalize_supplement_rules(
+                    self.setting("notes.supplement_rules")
+                )
+                if r["enabled"]
+            ]
+            supplement = build_review_supplement_rules_section(active_rules)
             sys_prompt = adapt_prompt_for_visual_only(
                 f"{self.setting('notes.system_prompt')}\n\n{scope}\n\n{supplement}",
                 visual_only,
@@ -1355,15 +1348,12 @@ class NotesPipeline:
 
     def generate(self, class_id, instruction=None):
         with self._lock:
-            v2 = bool(self.setting("notes.pipeline_v2_enabled"))
-            groups, depends_on = self._plan(class_id, instruction, use_v2=v2)
+            groups, depends_on = self._plan(class_id, instruction)
             phase_meta: dict[str, Any] = {
                 "title": "完整笔记",
                 "instruction": instruction,
-                "pipeline_v2": v2,
+                "pipeline": initial_pipeline_nodes(),
             }
-            if v2:
-                phase_meta["pipeline"] = initial_pipeline_nodes()
             record = self.ctx.scheduler.create_phase(
                 class_id,
                 "note",
@@ -1473,59 +1463,6 @@ class NotesPipeline:
                 CHUNK,
             )
             self._validate(files)
-
-    def _final(self, ctx: StepContext, instruction: str | None):
-        """Legacy 2-step fallback writer when `notes.pipeline_v2_enabled` is False."""
-        files = {"lecture_source.md": ctx.workspace.path("lecture_source.md")}
-        index = []
-        chunk_root = ctx.workspace.path("chunks", phase="prepare")
-        if chunk_root.exists():
-            for path in sorted(chunk_root.glob("*/*.md")):
-                logical = "chunks/" + path.relative_to(chunk_root).as_posix()
-                files[logical] = path
-                index.append(logical)
-        files["index.md"] = ctx.workspace.path("index.md")
-        files["index.md"].write_text("\n".join(index), encoding="utf-8")
-        readonly = tuple(files)
-        for name, header in NOTE_HEADERS.items():
-            files[name] = ctx.workspace.path(name)
-            if not files[name].is_file():
-                files[name].write_text(header, encoding="utf-8")
-        visual_only = bool(self._read_source_meta(ctx).get("visual_only"))
-        scope = note_scope(str(self.setting("notes.generation_mode")))
-        supplement = supplement_scope(str(self.setting("notes.supplement_level")))
-        requirements = f"{scope}\n\n{supplement}"
-        writer_system = adapt_prompt_for_visual_only(
-            f"{self.setting('notes.system_prompt')}\n\n{requirements}", visual_only
-        )
-        reviewer_system = adapt_prompt_for_visual_only(
-            f"{self.setting('notes.reviewer_prompt')}\n\n{requirements}", visual_only
-        )
-        review = None
-        if self.setting("notes.review_enabled"):
-            review = {
-                "prompt": REVIEW,
-                "role": "note_review",
-                "system": reviewer_system,
-                "maxRounds": int(self.setting("notes.review_max_rounds")),
-                "targets": list(NOTE_HEADERS),
-                "sources": ["lecture_source.md"],
-            }
-        prompt = instruction or WRITER
-        if review:
-            prompt += (
-                "\n保存文稿后调用 request_review．每次修改后再次调用，直到审阅通过．"
-            )
-        self._run_agent(
-            ctx,
-            FileWorkspace(files, readonly=readonly),
-            "note_writer",
-            writer_system,
-            prompt,
-            review,
-        )
-        self._validate(files)
-        self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
 
     @staticmethod
     def _validate(files):

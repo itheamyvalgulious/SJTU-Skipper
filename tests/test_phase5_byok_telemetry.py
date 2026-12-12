@@ -13,7 +13,9 @@ from core.runtime import build_runtime
 from plugins.agent.plugin import AgentPlugin
 from plugins.llm_core.plugin import LLMPlugin
 from plugins.settings import SettingsPlugin
+from plugins.stt import STTPlugin
 from plugins.telemetry import TelemetryPlugin
+from plugins.vlm import VLMPlugin
 from tests.support import TEST_MASTER_KEY, seed_authenticated_client
 
 
@@ -318,3 +320,73 @@ def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session
         hold_alice.set()
         rt.stop()
         server.shutdown()
+
+
+def test_default_platform_pool_and_stt_settings(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        data_dir=tmp_path,
+        master_key=TEST_MASTER_KEY,
+        cookie_secure=False,
+        platform_llm_base_url="https://models.sjtu.edu.cn/api/v1",
+        platform_llm_api_key="sk-test-platform-key",
+    )
+    rt = build_runtime(
+        cfg,
+        plugins=[
+            SettingsPlugin(),
+            TelemetryPlugin(),
+            LLMPlugin(),
+            AgentPlugin(),
+            STTPlugin(),
+            VLMPlugin(),
+        ],
+    )
+    rt.start()
+    try:
+        app = create_app(rt)
+        with TestClient(app) as client:
+            seed_authenticated_client(
+                rt, client, user_id="u-plat", canvas_user_id="70099", login_id="plat"
+            )
+            cat_resp = client.get("/api/llm/catalog")
+            assert cat_resp.status_code == 200, cat_resp.text
+            cat = cat_resp.json()
+
+            assert [p["id"] for p in cat["providers"]] == ["platform"]
+            plat = cat["providers"][0]
+            assert plat["source"] == "platform"
+            assert plat["configured"] is True
+            assert plat["baseUrl"] == "https://models.sjtu.edu.cn/api/v1"
+            assert [m["id"] for m in plat["models"]] == ["deepseek-chat", "qwen"]
+            assert cat["roles"]["default"]["provider"] == "platform"
+            assert cat["roles"]["default"]["model"] == "deepseek-chat"
+            assert cat["roles"]["board_recognition"]["provider"] == "platform"
+            assert cat["roles"]["board_recognition"]["model"] == "qwen"
+            assert cat["role_errors"] == {}
+
+            # Platform provider cannot be mutated or deleted by users
+            assert (
+                client.post(
+                    "/api/llm/credentials",
+                    json={"provider": "platform", "api_key": "override"},
+                ).status_code
+                == 400
+            )
+            assert client.delete("/api/llm/providers/platform").status_code == 400
+
+            # Verify STT settings schema: 4 providers, default Qwen3-ASR-1.7B, hidden server_url/api_key
+            settings_resp = client.get("/api/settings")
+            assert settings_resp.status_code == 200
+            stt_group = next(
+                g for g in settings_resp.json()["groups"] if g["name"] == "STT"
+            )
+            by_key = {item["key"]: item for item in stt_group["items"]}
+            assert by_key["stt.provider"]["default"] == "compatible"
+            options = by_key["stt.provider"]["options"]
+            assert len(options) == 4
+            assert options[0]["value"] == "compatible"
+            assert "Qwen3-ASR-1.7B" in options[0]["label"]
+            assert by_key["stt.server_url"]["hidden"] is True
+            assert by_key["stt.api_key"]["hidden"] is True
+    finally:
+        rt.stop()

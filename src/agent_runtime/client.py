@@ -37,32 +37,64 @@ from core.byok import (
 
 logger = logging.getLogger(__name__)
 
+PLATFORM_PROVIDER_ID = "platform"
 _DEFAULT_PLATFORM_MODELS: dict[str, Any] = {
     "providers": {
-        "deepseek": {
-            "baseUrl": "https://api.deepseek.com",
+        PLATFORM_PROVIDER_ID: {
+            "baseUrl": "https://models.sjtu.edu.cn/api/v1",
             "api": "openai-completions",
             "auth": "apiKey",
             "models": [
                 {
-                    "id": "deepseek-flash",
+                    "id": "deepseek-chat",
+                    "name": "DeepSeek V4 Flash",
+                    "input": ["text"],
+                    "reasoning": False,
+                    "contextWindow": 128000,
+                    "maxTokens": 16384,
+                },
+                {
+                    "id": "qwen",
+                    "name": "Qwen 3.8-27B",
                     "input": ["text", "image"],
-                    "reasoning": True,
-                    "contextWindow": 1000000,
-                    "maxTokens": 384000,
-                }
+                    "reasoning": False,
+                    "contextWindow": 128000,
+                    "maxTokens": 16384,
+                },
             ],
         }
     }
 }
-_DEFAULT_PLATFORM_ROLES: dict[str, str] = {"default": "deepseek/deepseek-flash:high"}
+_DEFAULT_PLATFORM_ROLES: dict[str, str] = {
+    "default": f"{PLATFORM_PROVIDER_ID}/deepseek-chat",
+    "board_recognition": f"{PLATFORM_PROVIDER_ID}/qwen",
+}
 
 
 class RuntimeClient:
-    def __init__(self, data_dir: Path, *, settings=None, telemetry=None):
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        settings=None,
+        telemetry=None,
+        platform_base_url: str = "",
+        platform_api_key: str = "",
+    ):
         self.data_dir = Path(data_dir).resolve()
         self._settings = settings
         self._telemetry = telemetry
+        self._platform_base_url = (
+            str(
+                platform_base_url
+                or os.environ.get("SKIPPER_PLATFORM_LLM_BASE_URL", "")
+            )
+            .strip()
+            .rstrip("/")
+        )
+        self._platform_api_key = str(
+            platform_api_key or os.environ.get("SKIPPER_PLATFORM_LLM_API_KEY", "")
+        ).strip()
         self._shared_dir: Path | None = None
         self._reader: threading.Thread | None = None
         self._process = None
@@ -338,22 +370,39 @@ class RuntimeClient:
         return {}
 
     def _load_platform_llm(self) -> tuple[dict[str, Any], dict[str, str]]:
+        models: dict[str, Any] | None = None
+        roles: dict[str, str] | None = None
         pfile = self._platform_llm_path()
         if pfile.is_file():
             try:
                 raw = json.loads(pfile.read_text("utf-8"))
-                models = raw.get("models")
-                roles = raw.get("roles")
-                if isinstance(models, dict) and isinstance(models.get("providers"), dict):
-                    return deepcopy(models), dict(roles or _DEFAULT_PLATFORM_ROLES)
+                raw_models = raw.get("models")
+                raw_roles = raw.get("roles")
+                if isinstance(raw_models, dict) and isinstance(
+                    raw_models.get("providers"), dict
+                ):
+                    models = deepcopy(raw_models)
+                    roles = dict(raw_roles or _DEFAULT_PLATFORM_ROLES)
             except (OSError, ValueError):
                 pass
-        default_store = self._settings_store(DEFAULT_USER_ID)
-        d_models = default_store.get("llm.models")
-        d_roles = default_store.get("llm.roles")
-        if isinstance(d_models, dict) and isinstance(d_models.get("providers"), dict):
-            return deepcopy(d_models), dict(d_roles or _DEFAULT_PLATFORM_ROLES)
-        return deepcopy(_DEFAULT_PLATFORM_MODELS), dict(_DEFAULT_PLATFORM_ROLES)
+        if models is None:
+            default_store = self._settings_store(DEFAULT_USER_ID)
+            d_models = default_store.get("llm.models")
+            d_roles = default_store.get("llm.roles")
+            if isinstance(d_models, dict) and isinstance(d_models.get("providers"), dict):
+                models = deepcopy(d_models)
+                roles = dict(d_roles or _DEFAULT_PLATFORM_ROLES)
+            else:
+                models = deepcopy(_DEFAULT_PLATFORM_MODELS)
+                roles = dict(_DEFAULT_PLATFORM_ROLES)
+        if self._platform_base_url and PLATFORM_PROVIDER_ID in (
+            models.get("providers") or {}
+        ):
+            models["providers"][PLATFORM_PROVIDER_ID]["baseUrl"] = (
+                self._platform_base_url
+            )
+        assert roles is not None
+        return models, roles
 
     def _save_platform_llm(
         self, models: Mapping[str, Any], roles: Mapping[str, str]
@@ -391,9 +440,12 @@ class RuntimeClient:
         )
 
     def _write_user_llm(
-        self, uid: str, models: Mapping[str, Any], roles: Mapping[str, str]
+        self, uid: str, models: Mapping[str, Any] | None, roles: Mapping[str, str]
     ) -> None:
-        payload = {"llm.models": deepcopy(dict(models)), "llm.roles": dict(roles)}
+        payload = {
+            "llm.models": deepcopy(dict(models)) if models is not None else None,
+            "llm.roles": dict(roles),
+        }
         if self._settings is not None:
             with user_context(uid):
                 self._settings.set_many(payload)
@@ -434,7 +486,7 @@ class RuntimeClient:
                 u_models.get("providers"), Mapping
             ):
                 for pid, pdef in u_models["providers"].items():
-                    if not isinstance(pdef, Mapping):
+                    if not isinstance(pdef, Mapping) or str(pid) == PLATFORM_PROVIDER_ID:
                         continue
                     ns_id = namespace_provider_id(uid, str(pid))
                     merged_providers[ns_id] = deepcopy(dict(pdef))
@@ -460,6 +512,13 @@ class RuntimeClient:
         platform_models, platform_roles = self._load_platform_llm()
         merged_models = self._collect_all_multi_user_providers(platform_models)
         creds = self._load_saved_credentials()
+        if self._platform_api_key and PLATFORM_PROVIDER_ID in (
+            merged_models.get("providers") or {}
+        ):
+            creds[PLATFORM_PROVIDER_ID] = {
+                "type": "api_key",
+                "key": self._platform_api_key,
+            }
         with self._roles_lock, user_context(DEFAULT_USER_ID):
             saved = self._load_role_selectors()
             bootstrap: dict[str, Any] = {
@@ -776,14 +835,31 @@ class RuntimeClient:
         raw_providers_by_id = {
             item["id"]: item for item in (raw_cat.get("providers") or ())
         }
+        u_models_saved, u_roles_saved = self._read_user_llm(uid)
+        u_saved_providers = (
+            u_models_saved.get("providers")
+            if isinstance(u_models_saved, Mapping)
+            and isinstance(u_models_saved.get("providers"), Mapping)
+            else {}
+        )
 
         visible_providers: list[dict[str, Any]] = []
-        for pid, pdef in (models.get("providers") or {}).items():
+
+        def _append_provider(
+            pid: str, pdef: Mapping[str, Any], *, is_platform: bool
+        ) -> None:
             ns_id = namespace_provider_id(uid, pid)
             ns_entry = raw_providers_by_id.get(ns_id)
             plat_entry = raw_providers_by_id.get(pid)
             auth_mode = str(pdef.get("auth") or "apiKey")
-            if ns_entry is not None:
+            if is_platform:
+                configured = (
+                    bool(plat_entry.get("configured"))
+                    if plat_entry is not None
+                    else (auth_mode == "none" or bool(pdef.get("apiKey")))
+                )
+                source = "platform"
+            elif ns_entry is not None:
                 configured = bool(ns_entry.get("configured"))
                 source = ns_entry.get("source", "project")
             elif not has_custom and auth_mode == "oauth" and plat_entry is not None:
@@ -804,10 +880,30 @@ class RuntimeClient:
                 }
             )
 
+        for pid, pdef in (models.get("providers") or {}).items():
+            is_plat = not has_custom or (
+                pid == PLATFORM_PROVIDER_ID and pid not in u_saved_providers
+            )
+            _append_provider(pid, pdef, is_platform=is_plat)
+
+        platform_models_for_resolve, _ = self._load_platform_llm()
+        if has_custom and PLATFORM_PROVIDER_ID not in (models.get("providers") or {}):
+            if any(
+                f"{PLATFORM_PROVIDER_ID}/" in str(sel) for sel in selectors.values()
+            ):
+                plat_def = (platform_models_for_resolve.get("providers") or {}).get(
+                    PLATFORM_PROVIDER_ID
+                )
+                if isinstance(plat_def, Mapping):
+                    _append_provider(PLATFORM_PROVIDER_ID, plat_def, is_platform=True)
+
         roles_info: dict[str, Any] = {}
         role_errors: dict[str, Any] = {}
         role_defs = self.list_roles()
-        avail_map = dict(models.get("providers") or {})
+        avail_map = {
+            **dict(platform_models_for_resolve.get("providers") or {}),
+            **dict(models.get("providers") or {}),
+        }
         for rdef in role_defs:
             rid = rdef["id"]
             resolved, err = resolve_user_role_selector(
@@ -821,7 +917,6 @@ class RuntimeClient:
             else:
                 roles_info[rid] = resolved
 
-        u_models_saved, u_roles_saved = self._read_user_llm(uid)
         defs_roles = (
             dict(u_roles_saved)
             if u_roles_saved is not None
@@ -864,6 +959,8 @@ class RuntimeClient:
         for raw_pid, pdef in user_models["providers"].items():
             if not isinstance(pdef, Mapping):
                 raise ValueError(f"Invalid provider definition: {raw_pid!r}")
+            if str(raw_pid).strip() == PLATFORM_PROVIDER_ID:
+                continue
             clean_pid = validate_byok_provider_definition(
                 uid,
                 str(raw_pid),
@@ -890,21 +987,11 @@ class RuntimeClient:
         full_selectors = {
             r["id"]: cleaned_roles.get(r["id"], "@default") for r in role_defs
         }
-        # Merge visible platform providers (if referenced) with user's providers for validation
+        # Merge platform providers with user's BYOK providers for role validation
         visible_for_resolve = {
             **dict(platform_models.get("providers") or {}),
             **cleaned_providers,
         }
-        if cleaned_providers:
-            # When user supplies full models definition, validate against their declared providers + platform oauth
-            visible_for_resolve = {
-                **{
-                    k: v
-                    for k, v in (platform_models.get("providers") or {}).items()
-                    if k in oauth_ids
-                },
-                **cleaned_providers,
-            }
 
         for rdef in role_defs:
             rid = rdef["id"]
@@ -931,7 +1018,11 @@ class RuntimeClient:
                 )
             finally:
                 self._suppress_settings_persist = prev_suppress
-            self._write_user_llm(uid, cleaned_models, cleaned_roles)
+            self._write_user_llm(
+                uid,
+                cleaned_models if cleaned_providers else None,
+                cleaned_roles,
+            )
         return self._build_user_catalog(uid)
 
     def _resolve_namespaced_selector_for_execution(
@@ -1064,11 +1155,19 @@ class RuntimeClient:
         raw_cat = self._raw_call(IPCMethod.CATALOG)
         models, roles, _ = self._effective_user_definitions(uid, raw_cat)
         u_models_saved, u_roles_saved = self._read_user_llm(uid)
-        edit_models = deepcopy(u_models_saved) if u_models_saved is not None else deepcopy(models)
+        edit_models = (
+            deepcopy(u_models_saved)
+            if u_models_saved is not None
+            else {"providers": {}}
+        )
         edit_roles = dict(u_roles_saved) if u_roles_saved is not None else dict(roles)
 
         if method == IPCMethod.PROVIDER_SET:
             clean_pid = assert_provider_id_allowed(uid, str(params.get("id") or ""))
+            if clean_pid == PLATFORM_PROVIDER_ID:
+                raise ValueError(
+                    "平台默认提供方无需配置或修改，如需使用自有 API 请新增自定义提供方"
+                )
             existing = deepcopy((edit_models.get("providers") or {}).get(clean_pid) or {})
             if "definition" in params and isinstance(params["definition"], Mapping):
                 next_def = deepcopy(dict(params["definition"]))
@@ -1090,6 +1189,10 @@ class RuntimeClient:
 
         if method == IPCMethod.MODELS_SET:
             clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            if clean_pid == PLATFORM_PROVIDER_ID:
+                raise ValueError(
+                    "平台默认提供方无需配置或修改，如需使用自有 API 请新增自定义提供方"
+                )
             if clean_pid not in (edit_models.get("providers") or {}):
                 raise KeyError(f"Unknown provider: {clean_pid}")
             new_models = list(params.get("models") or ())
@@ -1102,6 +1205,10 @@ class RuntimeClient:
 
         if method == IPCMethod.PROVIDER_REMOVE:
             clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            if clean_pid == PLATFORM_PROVIDER_ID:
+                raise ValueError(
+                    "平台默认提供方无需配置或修改，如需使用自有 API 请新增自定义提供方"
+                )
             provs = edit_models.get("providers") or {}
             if clean_pid not in provs:
                 raise KeyError(f"Unknown provider: {clean_pid}")
@@ -1121,6 +1228,10 @@ class RuntimeClient:
 
         if method == IPCMethod.CREDENTIALS:
             clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            if clean_pid == PLATFORM_PROVIDER_ID:
+                raise ValueError(
+                    "平台默认提供方无需配置或修改，如需使用自有 API 请新增自定义提供方"
+                )
             key = str(params.get("key") or "")
             platform_models, platform_roles = self._load_platform_llm()
             if clean_pid in self._platform_oauth_ids(platform_models):
@@ -1151,6 +1262,10 @@ class RuntimeClient:
 
         if method == IPCMethod.LOGOUT:
             clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            if clean_pid == PLATFORM_PROVIDER_ID:
+                raise ValueError(
+                    "平台默认提供方无需配置或修改，如需使用自有 API 请新增自定义提供方"
+                )
             ns_id = namespace_provider_id(uid, clean_pid)
             return self._raw_call(IPCMethod.LOGOUT, provider=ns_id)
 

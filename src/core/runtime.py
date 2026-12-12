@@ -238,6 +238,7 @@ def build_runtime(
             "quota.updated", user_id=uid, credits=balances
         ),
     )
+    services.register("config", config, plugin_id="<injected>")
     services.register("central_db", central_db, plugin_id="<injected>")
     services.register("quota", quota, plugin_id="<injected>")
 

@@ -11,7 +11,8 @@ from core.plugin import Plugin
 from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace
 from plugins.notes import NotesPlugin
-from plugins.notes.v2_pipeline import check_marker_syntax
+from plugins.notes.prompts import SYSTEM, VISUAL_ONLY_NOTICE
+from plugins.notes.v2_pipeline import DRAFT_PROMPT, check_marker_syntax
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin
 
@@ -131,8 +132,8 @@ class _ScriptedPipelineBackend(Plugin):
                                         {
                                             "block_id": "b04",
                                             "anchor": "由三角不等式",
-                                            "kind": "fill",
-                                            "category": "missing_step",
+                                            "rule": "推导跳步与前置补齐",
+                                            "type": "fill",
                                             "title": "三角不等式中间项展开",
                                             "reason": "板书跳过了三项拆分不等式且学情显示三角不等式薄弱",
                                             "instruction": "写出 |f(x)-f(x_0)| <= |f(x)-f_n(x)| + |f_n(x)-f_n(x_0)| + |f_n(x_0)-f(x_0)|",
@@ -140,8 +141,8 @@ class _ScriptedPipelineBackend(Plugin):
                                         {
                                             "block_id": "b03",
                                             "anchor": "",
-                                            "kind": "extra",
-                                            "category": "counterexample",
+                                            "rule": "反例",
+                                            "type": "extra",
                                             "title": "去掉一致收敛条件后的不连续极限",
                                             "reason": "补充点态收敛不保连续性的标准反例",
                                             "instruction": "简述 f_n(x)=x^n 在 [0,1] 上点态收敛到不连续函数",
@@ -155,7 +156,7 @@ class _ScriptedPipelineBackend(Plugin):
                     return {"content": '{"items": []}', "finish_reason": "stop"}
 
                 if role == "supplement_write":
-                    if "missing_step" in user_msg:
+                    if "`type`: fill" in user_msg:
                         return {
                             "content": json.dumps(
                                 {
@@ -263,12 +264,11 @@ class _ScriptedAgentAndLearningPlugin(Plugin):
         self.backend.agent_runs.append((step_id, prompt))
 
         if step_id == "draft":
-            # Include a premature {+premature+} marker to verify draft strips premature markers!
             draft_md = (
                 "# 完整笔记：知识\n\n"
                 "## 一致收敛\n\n"
                 '<!-- skipper:block id="b01" kind="theorem" -->\n'
-                "### 一致收敛定义\n函数列 $(f_n)$ 在 $E$ 上一致收敛于 $f$．{+premature+}\n"
+                "### 一致收敛定义\n函数列 $(f_n)$ 在 $E$ 上一致收敛于 $f$．\n"
                 "<!-- /skipper:block -->\n\n"
                 '<!-- skipper:block id="b02" kind="remark" -->\n'
                 "### 几何直观评注\n图像落在 $f$ 的 $\\varepsilon$-带内．\n"
@@ -297,10 +297,6 @@ class _ScriptedAgentAndLearningPlugin(Plugin):
                 "设 $E$ 非空，连续函数列在 $E$ 上一致收敛则极限函数连续",
             )
             ws.write("note_knowledge.md", revised)
-        elif step_id == "write":
-            ws.write("note_knowledge.md", "# 完整笔记：知识\n\nLegacy V1 fallback body.\n")
-            ws.write("note_gossip.md", "# 完整笔记：闲话与分享\n\n")
-            ws.write("note_notice.md", "# 完整笔记：通知\n\n")
         return SimpleNamespace(error=None, review_passed=True)
 
     def close(self, session_id: str):
@@ -342,11 +338,15 @@ def test_7step_pipeline_review_pass_skips_edit_and_enforces_overlap_and_learning
     rt.bus.on("scheduler.updated", on_sched)
     rt.start()
     try:
+        # Non-supplementing prompts never teach or forbid ::: fill / ::: extra / {+...+} syntax
+        for prompt_text in (SYSTEM, VISUAL_ONLY_NOTICE, DRAFT_PROMPT):
+            assert "::: fill" not in prompt_text
+            assert "::: extra" not in prompt_text
+            assert "{+" not in prompt_text
+
         rt.services.require("settings").set_many(
             {
-                "notes.pipeline_v2_enabled": True,
                 "notes.assess_window_blocks": 2,
-                "notes.supplement_level": "extend",
                 "notes.review_enabled": True,
             }
         )
@@ -389,7 +389,7 @@ def test_7step_pipeline_review_pass_skips_edit_and_enforces_overlap_and_learning
         assert pipeline_meta["edit"]["state"] == "skipped"
         assert [step for step, _ in backend.agent_runs] == ["draft"]
 
-        # 2. Verify outline.json & outline.md persisted 4 block kinds, draft stripped premature {+...+}
+        # 2. Verify outline.json & outline.md persisted 4 block kinds
         note_ws = PhaseWorkspace(tmp_path, "lec-pass", "note")
         outline_data = json.loads(note_ws.resolve("outline.json").read_text("utf-8"))
         assert {b["kind"] for b in outline_data["blocks"]} == {
@@ -399,8 +399,7 @@ def test_7step_pipeline_review_pass_skips_edit_and_enforces_overlap_and_learning
             "example",
         }
         assert note_ws.resolve("outline.md").is_file()
-        draft_saved = note_ws.resolve("draft_knowledge.md").read_text("utf-8")
-        assert "{+premature+}" not in draft_saved
+        assert note_ws.resolve("draft_knowledge.md").is_file()
 
         # 3. Verify -3..+3 overlap context & learning mastery pre-injection in assess + supplement
         assert len(agent_plugin.learning_queries) == 3
@@ -428,7 +427,7 @@ def test_7step_pipeline_review_pass_skips_edit_and_enforces_overlap_and_learning
         rt.stop()
 
 
-def test_7step_pipeline_review_fail_runs_single_round_edit_and_v1_fallback_toggle(
+def test_7step_pipeline_review_fail_runs_single_round_edit(
     tmp_path: Path,
 ) -> None:
     backend = _ScriptedPipelineBackend(review_passes=False)
@@ -438,25 +437,20 @@ def test_7step_pipeline_review_fail_runs_single_round_edit_and_v1_fallback_toggl
         plugins=[SettingsPlugin(), backend, agent_plugin, ReaderPlugin(), NotesPlugin()],
     )
     _seed_prepare_phase(tmp_path, rt, "lec-fail")
-    _seed_prepare_phase(tmp_path, rt, "lec-v1")
     done_fail = threading.Event()
-    done_v1 = threading.Event()
 
     def on_sched(event):
         for p in event.get("state", {}).get("phases", []):
             if p.get("phase") == "note" and p.get("state") == "completed":
                 if p.get("class_id") == "lec-fail":
                     done_fail.set()
-                elif p.get("class_id") == "lec-v1":
-                    done_v1.set()
 
     rt.bus.on("scheduler.updated", on_sched)
     rt.start()
     try:
-        # Case A: review fails -> single-round edit fixes the issue without looping back to review
+        # Review fails -> single-round edit fixes the issue without looping back to review
         rt.services.require("settings").set_many(
             {
-                "notes.pipeline_v2_enabled": True,
                 "notes.review_enabled": True,
             }
         )
@@ -478,25 +472,90 @@ def test_7step_pipeline_review_fail_runs_single_round_edit_and_v1_fallback_toggl
             .read_text("utf-8")
         )
         assert "设 $E$ 非空" in edited_md
+    finally:
+        rt.stop()
 
-        # Case B: fallback toggle `notes.pipeline_v2_enabled = False` uses 2-step legacy flow
+
+def test_custom_supplement_rules_assembled_and_disabled_skipped(tmp_path: Path) -> None:
+    backend = _ScriptedPipelineBackend(review_passes=True)
+    agent_plugin = _ScriptedAgentAndLearningPlugin(backend)
+    rt = build_runtime(
+        load_config(data_dir=tmp_path),
+        plugins=[SettingsPlugin(), backend, agent_plugin, ReaderPlugin(), NotesPlugin()],
+    )
+    _seed_prepare_phase(tmp_path, rt, "lec-custom")
+    _seed_prepare_phase(tmp_path, rt, "lec-empty")
+    done_custom = threading.Event()
+    done_empty = threading.Event()
+
+    def on_sched(event):
+        for p in event.get("state", {}).get("phases", []):
+            if p.get("phase") == "note" and p.get("state") == "completed":
+                if p.get("class_id") == "lec-custom":
+                    done_custom.set()
+                elif p.get("class_id") == "lec-empty":
+                    done_empty.set()
+
+    rt.bus.on("scheduler.updated", on_sched)
+    rt.start()
+    try:
+        # 1. Custom rule table: enable only `反例` and a custom `fill` rule, disable `直观解释`
         rt.services.require("settings").set_many(
             {
-                "notes.pipeline_v2_enabled": False,
+                "notes.assess_window_blocks": 4,
                 "notes.review_enabled": False,
+                "notes.supplement_rules": [
+                    {
+                        "name": "推导跳步与前置补齐",
+                        "type": "fill",
+                        "condition": "缺少关键中间推导步骤",
+                        "content": "补全跳步细节",
+                        "enabled": True,
+                    },
+                    {
+                        "name": "反例",
+                        "type": "extra",
+                        "condition": "存在可构造的边界反例",
+                        "content": "构造边界反例",
+                        "enabled": True,
+                    },
+                    {
+                        "name": "直观解释",
+                        "type": "extra",
+                        "condition": "概念较抽象",
+                        "content": "给出几何图像",
+                        "enabled": False,
+                    },
+                ],
             }
         )
-        rt.services.require("notes").generate("lec-v1")
-        assert done_v1.wait(5.0)
-        v1_phase = next(
-            p for p in rt.scheduler.snapshot().phases if p.class_id == "lec-v1" and p.phase == "note"
+        rt.services.require("notes").generate("lec-custom")
+        assert done_custom.wait(5.0)
+        assess_calls = [c for c in backend.generate_calls if c["role"] == "supplement_assess"]
+        assert assess_calls
+        sys_text = assess_calls[0]["system"]
+        assert "推导跳步与前置补齐" in sys_text
+        assert "构造边界反例" in sys_text
+        assert "直观解释" not in sys_text
+
+        # 2. All rules disabled -> assess skips LLM calls completely
+        backend.generate_calls.clear()
+        rt.services.require("settings").set_many(
+            {
+                "notes.supplement_rules": [
+                    {
+                        "name": "反例",
+                        "type": "extra",
+                        "condition": "存在边界反例",
+                        "content": "给出反例",
+                        "enabled": False,
+                    }
+                ],
+            }
         )
-        assert [g.id for g in v1_phase.groups] == ["source", "write"]
-        v1_md = (
-            PhaseWorkspace(tmp_path, "lec-v1", "note")
-            .resolve("note_knowledge.md")
-            .read_text("utf-8")
-        )
-        assert "Legacy V1 fallback body." in v1_md
+        rt.services.require("notes").generate("lec-empty")
+        assert done_empty.wait(5.0)
+        assert not [c for c in backend.generate_calls if c["role"] == "supplement_assess"]
+        assert not [c for c in backend.generate_calls if c["role"] == "supplement_write"]
     finally:
         rt.stop()

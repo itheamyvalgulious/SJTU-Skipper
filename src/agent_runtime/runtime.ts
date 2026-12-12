@@ -341,23 +341,35 @@ export class Runtime {
       }
       const models = this.persistence?.models ?? {
         providers: {
-          deepseek: {
-            baseUrl: "https://api.deepseek.com",
+          platform: {
+            baseUrl: "https://models.sjtu.edu.cn/api/v1",
             api: "openai-completions",
             auth: "apiKey",
             models: [
               {
-                id: "deepseek-flash",
+                id: "deepseek-chat",
+                name: "DeepSeek V4 Flash",
+                input: ["text"],
+                reasoning: false,
+                contextWindow: 128000,
+                maxTokens: 16384,
+              },
+              {
+                id: "qwen",
+                name: "Qwen 3.8-27B",
                 input: ["text", "image"],
-                reasoning: true,
-                contextWindow: 1000000,
-                maxTokens: 384000,
+                reasoning: false,
+                contextWindow: 128000,
+                maxTokens: 16384,
               },
             ],
           },
         },
       };
-      const roles = this.persistence?.roles ?? { default: "deepseek/deepseek-flash:high" };
+      const roles = this.persistence?.roles ?? {
+        default: "platform/deepseek-chat",
+        board_recognition: "platform/qwen",
+      };
       const config = await this.configuration(
         Bun.YAML.stringify(models),
         Bun.YAML.stringify(roles),

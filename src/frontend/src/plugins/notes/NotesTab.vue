@@ -32,7 +32,7 @@ const logSteps = computed(() =>
           .filter(
             (step) =>
               step.state === "running" &&
-              ((phase.phase === "note" && ["write", "draft", "edit"].includes(step.id)) ||
+              ((phase.phase === "note" && ["draft", "edit"].includes(step.id)) ||
                 (phase.phase === "prepare" &&
                   (step.id.startsWith("chunk_note_") || step.id === "live_notes"))),
           )
@@ -67,9 +67,7 @@ async function loadScopes(): Promise<void> {
   const result = await requestJson<SettingsResponse>("GET", "/api/settings");
   scopeSettings.value = result.groups
     .flatMap((group) => group.items)
-    .filter(
-      (item) => item.key === "notes.generation_mode" || item.key === "notes.supplement_level",
-    );
+    .filter((item) => item.key === "notes.generation_mode");
   for (const item of scopeSettings.value)
     scopes.value[item.key] = (result.values[item.key] ?? item.default) as JsonPrimitive;
 }

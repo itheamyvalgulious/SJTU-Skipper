@@ -59,6 +59,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="STT",
         section="STT 提供方",
         order=20,
+        hidden=True,
         visible_when=("stt.provider", ("compatible",)),
     ),
     SettingsSpec(
@@ -70,6 +71,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         section="STT 提供方",
         order=25,
         secret=True,
+        hidden=True,
         visible_when=("stt.provider", ("compatible",)),
     ),
     SettingsSpec(

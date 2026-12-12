@@ -291,7 +291,7 @@ class GoogleProvider:
     """Adapter between the STT core and Google Cloud Speech-to-Text v2."""
 
     name = "google"
-    label = "Google Cloud Speech-to-Text v2"
+    label = "Google Cloud Speech-to-Text v2（自有 API）"
     supports_stream = False
     max_window = MAX_WINDOW_SECONDS
 

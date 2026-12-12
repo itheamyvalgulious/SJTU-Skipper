@@ -211,23 +211,48 @@ const extensionsSchema = computed(() => ({
   ),
   required: catalog.value.definition_schema.required?.filter((key) => key !== "providers"),
 }));
-const providerIds = computed(() => Object.keys(draft.value.models.providers).sort());
+const providerIds = computed(() => {
+  const ids = new Set(Object.keys(draft.value.models.providers));
+  for (const provider of catalog.value.providers) {
+    if (provider.source === "platform") ids.add(provider.id);
+  }
+  return [...ids].sort();
+});
 const providerOptions = computed(() => providerIds.value.map((value) => ({ value, label: value })));
 const selectedProvider = computed(() => draft.value.models.providers[modelProvider.value]);
+function isPlatformProvider(id: string): boolean {
+  return catalog.value.providers.find((provider) => provider.id === id)?.source === "platform";
+}
+function providerModels(id: string): ModelDef[] {
+  return (
+    draft.value.models.providers[id]?.models ??
+    catalog.value.providers.find((provider) => provider.id === id)?.models ??
+    []
+  );
+}
 const modelCount = computed(() =>
   catalog.value.providers.reduce((count, provider) => count + provider.models.length, 0),
 );
 const missingCredentials = computed(() =>
   catalog.value.providers.filter((provider) => provider.auth !== "none" && !provider.configured),
 );
-const modelOptions = computed(() =>
-  providerIds.value.flatMap((provider) =>
-    (draft.value.models.providers[provider]?.models ?? []).map((model) => ({
-      value: `${provider}/${model.id}`,
-      label: `${provider} / ${model.name || model.id}`,
-    })),
-  ),
-);
+const modelOptions = computed(() => {
+  const byProvider = new Map<string, ModelDef[]>();
+  for (const provider of catalog.value.providers) {
+    byProvider.set(provider.id, provider.models ?? []);
+  }
+  for (const [id, definition] of Object.entries(draft.value.models.providers)) {
+    byProvider.set(id, definition?.models ?? []);
+  }
+  return [...byProvider.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .flatMap(([provider, models]) =>
+      models.map((model) => ({
+        value: `${provider}/${model.id}`,
+        label: `${provider} / ${model.name || model.id}`,
+      })),
+    );
+});
 const roleOptions = computed(() =>
   catalog.value.role_definitions.map((role) => ({
     value: `@${role.id}`,
@@ -598,83 +623,95 @@ onUnmounted(() => {
           </div>
         </AppPanel>
         <p v-else-if="catalog.login_status" role="status">{{ catalog.login_status }}</p>
-        <AppPanel v-for="id in providerIds" :key="id" :title="id" :data-llm-provider="id">
-          <p class="provider-status">
+        <AppPanel
+          v-for="id in providerIds"
+          :key="id"
+          :title="isPlatformProvider(id) ? `平台默认提供方（${id}）` : id"
+          :data-llm-provider="id"
+        >
+          <p v-if="isPlatformProvider(id)" class="provider-status">
             {{
-              `${draft.models.providers[id]?.models.length ?? 0} 个模型，${catalog.providers.find((provider) => provider.id === id)?.configured ? "凭据已配置" : draft.models.providers[id]?.auth === "none" ? "无需鉴权" : "凭据未配置"}`
+              `${providerModels(id).length} 个内置模型，${catalog.providers.find((provider) => provider.id === id)?.configured ? "无需配置（消耗平台额度）" : "未配置平台密钥"}`
             }}
           </p>
-          <details>
-            <summary>连接与凭据</summary>
-            <form @submit.prevent="saveConfiguration">
-              <SchemaForm
-                :schema="connectionSchema"
-                :root-schema="catalog.definition_schema"
-                :model-value="providerConnection(id)"
-                :disabled="busy"
-                :path="`provider.${id}`"
-                @update:model-value="setConnection(id, $event)"
-              /><AppButton
-                :icon="Save"
-                variant="primary"
+          <template v-else>
+            <p class="provider-status">
+              {{
+                `${draft.models.providers[id]?.models.length ?? 0} 个模型，${catalog.providers.find((provider) => provider.id === id)?.configured ? "凭据已配置" : draft.models.providers[id]?.auth === "none" ? "无需鉴权" : "凭据未配置"}`
+              }}
+            </p>
+            <details>
+              <summary>连接与凭据</summary>
+              <form @submit.prevent="saveConfiguration">
+                <SchemaForm
+                  :schema="connectionSchema"
+                  :root-schema="catalog.definition_schema"
+                  :model-value="providerConnection(id)"
+                  :disabled="busy"
+                  :path="`provider.${id}`"
+                  @update:model-value="setConnection(id, $event)"
+                /><AppButton
+                  :icon="Save"
+                  variant="primary"
+                  type="submit"
+                  :disabled="busy"
+                  data-llm-action="save-provider"
+                  >保存提供方</AppButton
+                >
+              </form>
+            </details>
+            <form
+              v-if="
+                draft.models.providers[id]?.auth !== 'none' &&
+                draft.models.providers[id]?.auth !== 'oauth'
+              "
+              @submit.prevent="run(() => saveCredentials(id))"
+            >
+              <AppFormField :id="`llm-key-${id}`" label="API Key"
+                ><input
+                  :id="`llm-key-${id}`"
+                  v-model="credentialKeys[id]"
+                  type="password"
+                  autocomplete="off"
+                  data-llm-credential
+                ></AppFormField
+              ><AppButton
+                :icon="KeyRound"
                 type="submit"
-                :disabled="busy"
-                data-llm-action="save-provider"
-                >保存提供方</AppButton
+                :disabled="busy || !credentialKeys[id]?.trim()"
+                data-llm-action="save-credential"
+                >保存凭据</AppButton
               >
             </form>
-          </details>
-          <form
-            v-if="
-              draft.models.providers[id]?.auth !== 'none' &&
-              draft.models.providers[id]?.auth !== 'oauth'
-            "
-            @submit.prevent="run(() => saveCredentials(id))"
-          >
-            <AppFormField :id="`llm-key-${id}`" label="API Key"
-              ><input
-                :id="`llm-key-${id}`"
-                v-model="credentialKeys[id]"
-                type="password"
-                autocomplete="off"
-                data-llm-credential
-              ></AppFormField
-            ><AppButton
-              :icon="KeyRound"
-              type="submit"
-              :disabled="busy || !credentialKeys[id]?.trim()"
-              data-llm-action="save-credential"
-              >保存凭据</AppButton
-            >
-          </form>
-          <div class="actions">
-            <AppButton
-              v-if="draft.models.providers[id]?.auth === 'oauth'"
-              :icon="LogIn"
-              :disabled="busy"
-              data-llm-action="login"
-              @click="run(() => login(id))"
-              >关联套餐</AppButton
-            ><AppButton
-              v-if="
-                catalog.providers.find((provider) => provider.id === id)?.configured &&
-                draft.models.providers[id]?.auth !== 'none'
-              "
-              :icon="KeyRound"
-              variant="danger"
-              :disabled="busy"
-              data-llm-action="delete-credential"
-              @click="run(() => deleteCredentials(id))"
-              >删除凭据</AppButton
-            ><AppButton
-              :icon="Trash2"
-              variant="danger"
-              :disabled="busy"
-              data-llm-action="delete-provider"
-              @click="run(() => deleteProvider(id))"
-              >删除提供方</AppButton
-            >
-          </div>
+            <div class="actions">
+              <AppButton
+                v-if="draft.models.providers[id]?.auth === 'oauth'"
+                :icon="LogIn"
+                :disabled="busy"
+                data-llm-action="login"
+                @click="run(() => login(id))"
+                >关联套餐</AppButton
+              ><AppButton
+                v-if="
+                  catalog.providers.find((provider) => provider.id === id)?.configured &&
+                  draft.models.providers[id]?.auth !== 'none'
+                "
+                :icon="KeyRound"
+                variant="danger"
+                :disabled="busy"
+                data-llm-action="delete-credential"
+                @click="run(() => deleteCredentials(id))"
+                >删除凭据</AppButton
+              ><AppButton
+                :icon="Trash2"
+                variant="danger"
+                :disabled="busy"
+                data-llm-action="delete-provider"
+                @click="run(() => deleteProvider(id))"
+                >删除提供方</AppButton
+              >
+            </div>
+          </template>
         </AppPanel>
         <AppPanel title="添加提供方" data-llm-new-provider
           ><form @submit.prevent="run(createProvider)">
@@ -756,12 +793,14 @@ onUnmounted(() => {
         <p v-else>尚无模型．在「提供方」页接入端点．</p>
         <template v-for="id in providerIds" :key="id">
           <div v-show="modelProvider === id" class="provider-models" :data-llm-models-provider="id">
-            <AppPanel :title="`${id} 的已配置模型`">
-              <p v-if="!draft.models.providers[id]?.models.length">
+            <AppPanel
+              :title="isPlatformProvider(id) ? `${id} 的内置模型（平台提供）` : `${id} 的已配置模型`"
+            >
+              <p v-if="!providerModels(id).length">
                 尚无模型．检查端点模型后可添加模型．
               </p>
               <details
-                v-for="(model, index) in draft.models.providers[id]?.models ?? []"
+                v-for="(model, index) in providerModels(id)"
                 :key="index"
                 class="model-details"
                 :data-llm-model="model.id"
@@ -786,7 +825,7 @@ onUnmounted(() => {
                   <dt>使用角色</dt>
                   <dd>{{ rolesUsing(id, model.id).join("、") || "—" }}</dd>
                 </dl>
-                <form @submit.prevent="saveConfiguration">
+                <form v-if="!isPlatformProvider(id)" @submit.prevent="saveConfiguration">
                   <SchemaForm
                     :schema="modelSchema"
                     :root-schema="catalog.definition_schema"
@@ -819,7 +858,7 @@ onUnmounted(() => {
                 </form>
               </details>
             </AppPanel>
-            <AppPanel title="添加模型"
+            <AppPanel v-if="!isPlatformProvider(id)" title="添加模型"
               ><form @submit.prevent="run(() => addModel(id))">
                 <SchemaForm
                   :schema="modelSchema"
@@ -838,7 +877,7 @@ onUnmounted(() => {
                 >
               </form></AppPanel
             >
-            <AppPanel title="模型覆盖"
+            <AppPanel v-if="!isPlatformProvider(id)" title="模型覆盖"
               ><form @submit.prevent="saveConfiguration">
                 <SchemaForm
                   :schema="overrideSchema"
@@ -860,7 +899,7 @@ onUnmounted(() => {
             >
           </div>
         </template>
-        <AppPanel v-if="selectedProvider" title="发现端点模型"
+        <AppPanel v-if="selectedProvider && !isPlatformProvider(modelProvider)" title="发现端点模型"
           ><AppButton
             :icon="RefreshCw"
             :disabled="busy"

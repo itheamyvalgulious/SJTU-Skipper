@@ -48,6 +48,8 @@ class AppConfig:
     initial_stt_credits: int = 36000
     initial_llm_credits: int = 1_000_000
     canvas_base_url: str = "https://oc.sjtu.edu.cn"
+    platform_llm_base_url: str = "https://models.sjtu.edu.cn/api/v1"
+    platform_llm_api_key: str = ""
 
     def resolve(self) -> AppConfig:
         self.data_dir = Path(self.data_dir).expanduser().resolve()
@@ -121,6 +123,7 @@ def load_config(
         quota_section = (
             raw.get("quota", {}) if isinstance(raw.get("quota"), dict) else {}
         )
+        llm_section = raw.get("llm", {}) if isinstance(raw.get("llm"), dict) else {}
         cfg.data_dir = Path(section.get("data_dir", cfg.data_dir))
         cfg.host = str(section.get("host", cfg.host))
         cfg.port = int(section.get("port", cfg.port))
@@ -145,6 +148,10 @@ def load_config(
             cfg.initial_stt_credits = int(quota_section["initial_stt_credits"])
         if "initial_llm_credits" in quota_section:
             cfg.initial_llm_credits = int(quota_section["initial_llm_credits"])
+        if "platform_base_url" in llm_section:
+            cfg.platform_llm_base_url = str(llm_section["platform_base_url"]).strip()
+        if "platform_api_key" in llm_section:
+            cfg.platform_llm_api_key = str(llm_section["platform_api_key"]).strip()
         cfg.config_file = candidate
 
     if data_dir is not None:
@@ -174,6 +181,16 @@ def load_config(
         cfg.initial_llm_credits = int(os.environ["SKIPPER_INITIAL_LLM_CREDITS"])
     if "CANVAS_BASE_URL" in os.environ and os.environ["CANVAS_BASE_URL"].strip():
         cfg.canvas_base_url = os.environ["CANVAS_BASE_URL"].strip()
+    if (
+        "SKIPPER_PLATFORM_LLM_BASE_URL" in os.environ
+        and os.environ["SKIPPER_PLATFORM_LLM_BASE_URL"].strip()
+    ):
+        cfg.platform_llm_base_url = os.environ["SKIPPER_PLATFORM_LLM_BASE_URL"].strip()
+    if (
+        "SKIPPER_PLATFORM_LLM_API_KEY" in os.environ
+        and os.environ["SKIPPER_PLATFORM_LLM_API_KEY"].strip()
+    ):
+        cfg.platform_llm_api_key = os.environ["SKIPPER_PLATFORM_LLM_API_KEY"].strip()
     cfg.resolve()
     cfg.ensure_dirs()
     return cfg

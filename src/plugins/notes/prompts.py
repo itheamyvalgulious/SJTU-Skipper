@@ -1,5 +1,3 @@
-from enum import StrEnum
-
 from .types import NoteKind, NoteMode
 
 LABELS = {
@@ -17,7 +15,7 @@ VISUAL_ONLY_NOTICE = """## 纯画面模式（无语音转写流）
 
 - 当前课次**无语音转写记录**（STT 额度已耗尽、未启用语音转写或原视频无音轨），输入材料仅包含课堂板书或课件画面增量．
 - 全程仅凭画面文字、公式、图表与学科逻辑整理完整笔记，**严禁假定、虚构或引用任何“课堂口头原话”或“教师口述说明”**．
-- 对画面增量之间的推导跳步，按标准定义、定理与独立演算予以补全，并用 `{+…+}` 或 `::: fill` 明确标记．
+- 对画面增量之间的推导跳步，按标准定义、定理与独立演算保持上下文推导衔接，不臆造教师口头原话．
 - 若画面未出现闲聊或课程通知，`note_gossip.md` 与 `note_notice.md` 仅保留文档标题，不得臆造．
 """
 
@@ -43,12 +41,6 @@ STRUCTURE = r"""## 分类、结构与细节
 - 有多种解释且会改变结论时，写明采用的假设及适用条件．仍无法得出结论时，指出缺少的前提．人名、作业和考试安排等课堂事实必须有来源依据．
 - 用简短脚注说明影响理解的识别更正和补全依据．板书识别缺口的脚注必须保留起止时间．不能还原的残句与原始错词只放入脚注．
 - 正文用 [^标识] 引用脚注，定义集中在文末，格式为 [^标识]: 内容．每条引用必须有对应定义．标识用表达知识点或问题的英文单词或词组，在文档内唯一且稳定，不使用顺序编号．
-
-## 补充标记
-
-- 对缺失且经核对补入的实质内容（如证明步骤、定义条件或例题解答），只标记补入部分：行内用 `{+…+}`；整段、列表或行间公式用 `::: fill` 开头、`:::` 结尾，起止各占一行．课堂已有内容和不改变原意的文字更正不加标记．
-- 课外补充是理解课堂内容并不需要的延伸知识．仅当课外补充范围允许时，才可在完整笔记中加入课外补充．用 `::: extra` 开头、`:::` 结尾，起止各占一行．
-- 标记必须配对，不得嵌套．
 """
 
 SYSTEM = (
@@ -59,7 +51,7 @@ SYSTEM = (
 ## 写作流程
 
 1. 完整读取任务指定的核心来源，再读取上下文与参考底稿，确定三份笔记的大纲．
-2. 若提供 `learning_search` 工具，确定大纲前必须用本课涉及的中英文核心术语调用 `learning_search` 核查学情：对学生已达 `proficient` 的常规方法或前置推导自动略去重复机械步骤、从简概括结论；对 `unfamiliar` 或 `impression` 的薄弱前置用 `{+…+}` 或 `::: fill` 补齐关键衔接步骤．本课新授核心定理的完整命题与必要前提仍须保留．
+2. 若提供 `learning_search` 工具，确定大纲前必须用本课涉及的中英文核心术语调用 `learning_search` 核查学情：对学生已达 `proficient` 的常规方法或前置推导自动略去重复机械步骤、从简概括结论；对 `unfamiliar` 或 `impression` 的薄弱前置补齐关键衔接步骤．本课新授核心定理的完整命题与必要前提仍须保留．
 3. 参考底稿只用于组织和定位，不作为事实依据．
 4. 统一跨段符号，合并重复定义与通知．不得直接拼接记录或底稿．
 5. 按章节将知识、闲话与通知分别写入 note_knowledge.md、note_gossip.md、note_notice.md．用 edit 修改或追加章节，用 write 整体写入．
@@ -144,32 +136,3 @@ def note_scope(mode: str) -> str:
     label = MODE_LABELS.get(mode, MODE_LABELS[NoteMode.DEFAULT])
     scope = _MODE_SCOPES.get(mode, _MODE_SCOPES[NoteMode.DEFAULT])
     return f"## 内容范围：{label}\n\n若其他提示词与本节的内容范围冲突，以本节为准．\n{scope}"
-
-
-class SupplementLevel(StrEnum):
-    NONE = "none"
-    EXTEND = "extend"
-    FULL = "full"
-
-
-SUPPLEMENT_LABELS: dict[str, str] = {
-    SupplementLevel.NONE: "仅课堂内容",
-    SupplementLevel.EXTEND: "适度延伸",
-    SupplementLevel.FULL: "充分延伸",
-}
-
-_SUPPLEMENT_SCOPES: dict[str, str] = {
-    SupplementLevel.NONE: "不得添加课堂内容之外的延伸知识．",
-    SupplementLevel.EXTEND: "可简短补充与本课次核心知识直接相关、能帮助理解的例子或结论．",
-    SupplementLevel.FULL: "可展开与本课次核心知识相关的背景、定理、反例和后续应用，并说明它们与课堂内容的关系．",
-}
-
-
-def supplement_scope(level: str) -> str:
-    label = SUPPLEMENT_LABELS.get(level, SUPPLEMENT_LABELS[SupplementLevel.NONE])
-    scope = _SUPPLEMENT_SCOPES.get(level, _SUPPLEMENT_SCOPES[SupplementLevel.NONE])
-    return (
-        f"## 课外补充范围：{label}\n\n"
-        "本节只限制课堂内容之外的延伸．还原课堂内容所需的缺失步骤必须按笔记生成模式补全，不受本节限制．\n"
-        f"{scope}"
-    )

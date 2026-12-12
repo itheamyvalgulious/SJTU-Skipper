@@ -98,9 +98,8 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
                 "notes.chunk_seconds",
                 "notes.overlap_seconds",
                 "notes.chunk_system_prompt",
-                "notes.pipeline_v2_enabled",
                 "notes.generation_mode",
-                "notes.supplement_level",
+                "notes.supplement_rules",
                 "notes.assess_window_blocks",
                 "notes.system_prompt",
                 "notes.review_enabled",
@@ -434,7 +433,25 @@ def test_llm_credentials_delete_persists_without_exposing_key(tmp_path: Path) ->
     rt1 = _llm_api_runtime(tmp_path)
     with TestClient(create_app(rt1)) as client:
         seed_authenticated_client(rt1, client, user_id="u-api")
-        provider = client.get("/api/llm/catalog").json()["providers"][0]["id"]
+        create_resp = client.post(
+            "/api/llm/providers",
+            json={
+                "id": "byok",
+                "base_url": "https://byok.example/v1",
+                "api": "openai-completions",
+                "auth": "apiKey",
+                "models": [
+                    {
+                        "id": "test-model",
+                        "input": ["text"],
+                        "contextWindow": 32000,
+                        "maxTokens": 4096,
+                    }
+                ],
+            },
+        )
+        assert create_resp.status_code == 200, create_resp.text
+        provider = "byok"
         response = client.post(
             "/api/llm/credentials",
             json={"provider": provider, "api_key": synthetic_key},
@@ -442,20 +459,35 @@ def test_llm_credentials_delete_persists_without_exposing_key(tmp_path: Path) ->
         assert response.status_code == 200
         assert synthetic_key not in response.text
         catalog = client.get("/api/llm/catalog")
-        assert catalog.json()["providers"][0]["configured"] is True
+        assert (
+            next(p for p in catalog.json()["providers"] if p["id"] == provider)[
+                "configured"
+            ]
+            is True
+        )
         assert synthetic_key not in catalog.text
         response = client.delete(f"/api/llm/credentials/{provider}")
         assert response.status_code == 200
         assert response.json()["ok"] is True
         assert synthetic_key not in response.text
         assert (
-            client.get("/api/llm/catalog").json()["providers"][0]["configured"] is False
+            next(
+                p
+                for p in client.get("/api/llm/catalog").json()["providers"]
+                if p["id"] == provider
+            )["configured"]
+            is False
         )
     rt2 = _llm_api_runtime(tmp_path)
     with TestClient(create_app(rt2)) as client:
         seed_authenticated_client(rt2, client, user_id="u-api")
         response = client.get("/api/llm/catalog")
-        assert response.json()["providers"][0]["configured"] is False
+        assert (
+            next(p for p in response.json()["providers"] if p["id"] == provider)[
+                "configured"
+            ]
+            is False
+        )
         assert synthetic_key not in response.text
 
 

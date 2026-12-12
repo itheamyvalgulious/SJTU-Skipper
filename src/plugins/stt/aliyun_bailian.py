@@ -213,7 +213,7 @@ class AliyunParaformerProvider:
     """Adapter between the STT core and Alibaba Cloud Bailian Paraformer ASR."""
 
     name = "aliyun_paraformer"
-    label = "阿里百炼 Paraformer (BYOK)"
+    label = "阿里百炼 Paraformer（自有 API）"
     supports_stream = False
     max_window = MAX_WINDOW_SECONDS
 

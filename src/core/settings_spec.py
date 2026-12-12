@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -128,6 +129,7 @@ class SettingsSpec:
     action: str = ""
     button_label: str = ""
     secret: bool = False
+    validator: Callable[[Any], Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.type, SettingType):
@@ -174,7 +176,8 @@ class SettingsSpec:
         if self.type == SettingType.BOOL:
             return _coerce_bool(value)
         if self.type == SettingType.JSON:
-            return _coerce_json(value)
+            coerced = _coerce_json(value)
+            return self.validator(coerced) if self.validator is not None else coerced
         if self.type == SettingType.SELECT:
             return self._coerce_select(value)
         if self.type == SettingType.ACTION:

@@ -15,10 +15,19 @@ def test_notes_settings_save_and_validate_modes(tmp_path):
         )
     )
     try:
+        custom_rules = [
+            {
+                "name": "直觉补充",
+                "type": "extra",
+                "condition": "概念较抽象",
+                "content": "给出几何直觉",
+                "enabled": True,
+            }
+        ]
         values = {
             "notes.chunks_enabled": False,
             "notes.generation_mode": "abstract",
-            "notes.supplement_level": "extend",
+            "notes.supplement_rules": custom_rules,
             "notes.review_max_rounds": 3,
             "notes.system_prompt": "Writer instructions",
         }
@@ -27,7 +36,8 @@ def test_notes_settings_save_and_validate_modes(tmp_path):
         assert {key: saved.get(key) for key in values} == values
         for key, value in [
             ("notes.generation_mode", "detailed"),
-            ("notes.supplement_level", "mentioned"),
+            ("notes.supplement_rules", [{"name": "", "type": "fill"}]),
+            ("notes.supplement_rules", [{"name": "坏类型", "type": "invalid"}]),
         ]:
             with pytest.raises(ValueError):
                 settings.update_values({key: value})
