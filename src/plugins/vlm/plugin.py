@@ -188,7 +188,7 @@ class VLMPlugin(Plugin):
         if result is None:
             return []
         text = collapse_repetitions(result["text"])
-        if not text or text == "【黑板暂无板书】" or is_trivial_board_text(text):
+        if is_trivial_board_text(text):
             return []
         history = max(0, int(self._setting("vlm.history_windows")))
         if history:
@@ -264,16 +264,13 @@ class VLMPlugin(Plugin):
         ctx.report_progress(0, end - start, "seconds")
         name = f"vlm/{ctx.step_id}/image.jpg"
         records = []
-        if (
-            ctx.workspace.path(name).is_file()
-            and self.enabled()
-            and not ctx.is_cancelled()
-        ):
+        image_path = ctx.workspace.path(name)
+        if image_path.is_file() and self.enabled() and not ctx.is_cancelled():
             features = np.load(
                 ctx.workspace.path(f"vlm/{ctx.step_id}/features.npy"),
                 allow_pickle=False,
             )
-            prepared = ctx.workspace.path(name).read_bytes(), features, name
+            prepared = image_path.read_bytes(), features, name
             board = BoardStore()
             result = self._request(ctx, start, end, prepared, board)
             records = self._commit(start, end, result, board)

@@ -91,16 +91,7 @@ def temporary_http_failure(error: httpx2.HTTPError) -> bool:
                 return _temporary_socket_failure(cause)
             cause = cause.__cause__
         return True
-    if isinstance(error, httpx2.RemoteProtocolError):
-        # HTTPX uses this type for both clean EOF and invalid HTTP.
-        message = str(error)
-        return message in (
-            "Server disconnected",
-            "Server disconnected without sending a response.",
-        ) or message.startswith(
-            "peer closed connection without sending complete message body "
-        )
-    return False
+    return isinstance(error, httpx2.RemoteProtocolError)
 
 
 def _temporary_stream_failure(error: ConnectionClosed | OSError) -> bool:
@@ -122,8 +113,11 @@ class STTStream:
     def send(self, pcm: bytes) -> None:
         if len(pcm) > 6400:
             raise STTError("PCM frames must not exceed 6400 bytes.")
+        self._send(pcm)
+
+    def _send(self, payload: str | bytes) -> None:
         try:
-            self._socket.send(pcm)
+            self._socket.send(payload)
         except (ConnectionClosed, OSError) as exc:
             raise STTError(
                 str(exc), connection_failed=_temporary_stream_failure(exc)
@@ -166,12 +160,7 @@ class STTStream:
         self._control({"type": STTEventType.RESET, "offset_ms": offset_ms})
 
     def _control(self, event: dict[str, Any]) -> None:
-        try:
-            self._socket.send(json.dumps(event))
-        except (ConnectionClosed, OSError) as exc:
-            raise STTError(
-                str(exc), connection_failed=_temporary_stream_failure(exc)
-            ) from exc
+        self._send(json.dumps(event))
 
     def close(self) -> None:
         self._socket.close()

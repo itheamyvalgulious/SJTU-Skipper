@@ -63,7 +63,20 @@ def collect_material(ctx, session_id: str) -> list[dict]:
     return result
 
 
-def render(records: list[dict]) -> str:
+def _video_times(start: float, end: float | None, parts):
+    for number, part in enumerate(parts, 1):
+        left, right = part["start"], part["end"]
+        if end is None:
+            if left <= start < right:
+                yield f"视频 {number}：{round((start - left) * 1000)} ms"
+                return
+        elif start < right and left < end:
+            first = round((max(start, left) - left) * 1000)
+            last = round((min(end, right) - left) * 1000)
+            yield f"视频 {number}：[{first}, {last}) ms"
+
+
+def render(records: list[dict], *, parts=()) -> str:
     entries = []
     for record in records:
         start = record.get("start")
@@ -75,5 +88,12 @@ def render(records: list[dict]) -> str:
         )
         if record.get("error") and record.get("end") is not None:
             stamp += f"-{float(record['end']):.3f}s"
-        entries.append(f"[{stamp}] {label}\n{record['text']}")
+        timing = f"[{stamp}]"
+        if parts and record["stream"] == "visual" and start is not None:
+            end = record.get("end")
+            times = _video_times(
+                float(start), None if end is None else float(end), parts
+            )
+            timing += "".join(f" [{time}]" for time in times)
+        entries.append(f"{timing} {label}\n{record['text']}")
     return "\n\n".join(entries) + ("\n" if entries else "")

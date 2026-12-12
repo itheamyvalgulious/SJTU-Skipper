@@ -45,21 +45,25 @@ class AgentService:
         self._callbacks_ready = False
         self._logs: dict[tuple[str, str, str], dict[str, Any]] = {}
 
+    def _require_log(self, class_id: str, phase: str, step_id: str) -> dict[str, Any]:
+        log = self._logs.get((class_id, phase, step_id))
+        if log is None:
+            raise KeyError("Agent log not found")
+        return log
+
     def get_log(self, class_id: str, phase: str, step_id: str) -> dict[str, Any]:
-        key = (class_id, phase, step_id)
         with self._lock:
-            log = self._logs.get(key)
-            if log is None:
-                raise KeyError("Agent log not found")
-            return copy.deepcopy(log)
+            return copy.deepcopy(self._require_log(class_id, phase, step_id))
 
     def send_message(
         self, class_id: str, phase: str, step_id: str, message: str
     ) -> dict[str, Any]:
-        log = self.get_log(class_id, phase, step_id)
-        if not log["can_message"]:
-            raise RuntimeError("The agent does not accept messages")
-        result = self.message(log["agent_session_id"], message)
+        with self._lock:
+            log = self._require_log(class_id, phase, step_id)
+            if not log["can_message"]:
+                raise RuntimeError("The agent does not accept messages")
+            session_id = log["agent_session_id"]
+        result = self.message(session_id, message)
         if not result["accepted"]:
             raise RuntimeError(result.get("reason", "The agent rejected the message"))
         return result
@@ -85,16 +89,15 @@ class AgentService:
                 log.update(state="completed", can_message=False)
             reviewer = event_type == AgentEventType.REVIEWER
             agent_id = session.id + ("-review" if reviewer else "")
-            agent = log["agents"].setdefault(
-                agent_id,
-                {
+            agent = log["agents"].get(agent_id)
+            if agent is None:
+                agent = log["agents"][agent_id] = {
                     "id": agent_id,
                     "name": session.name,
                     "role": "reviewer" if reviewer else session.role,
                     "blocks": [],
                     "metrics": {},
-                },
-            )
+                }
             if "metrics" in data:
                 agent["metrics"].update(data["metrics"])
             block = data.get("block")
@@ -138,16 +141,14 @@ class AgentService:
         session.extensions, session.reviewer_extensions = self._extensions.snapshots(
             session.role, reviewer_role
         )
-        unknown = (
-            set(session.tools) - set(AgentToolName) - set(session.extensions.tools)
-        )
+        names = set(session.tools)
+        unknown = names.difference(AgentToolName, session.extensions.tools)
         if unknown:
             raise ValueError(f"Undeclared tools: {', '.join(sorted(unknown))}")
-        if len(set(session.tools)) != len(session.tools):
+        if len(names) != len(session.tools):
             raise ValueError("Session tool names must be unique")
         callbacks = session.extensions.needs_callbacks or (
-            bool(session.meta.get("review"))
-            and session.reviewer_extensions.needs_callbacks
+            bool(review) and session.reviewer_extensions.needs_callbacks
         )
         if callbacks:
             with self._lock:
@@ -188,16 +189,22 @@ class AgentService:
                 raise KeyError(f"Extension context is not declared for role {role}")
             return snapshot.context()
         workspace = dict(arguments["workspace"])
-        if set(workspace) - set(session.workspace.names):
+        if any(name not in session.workspace for name in workspace):
             raise PermissionError(
                 "Extension callback contains unauthorized workspace files"
             )
-        context = {"session_id": session_id, "role": role, "workspace": workspace}
+        context = {
+            "session_id": session_id,
+            "owner_session_id": session.id,
+            "class_id": session.class_id,
+            "role": role,
+            "workspace": workspace,
+        }
         name = request["name"]
         if request["kind"] == "tool":
             tool = snapshot.tools.get(name)
             if tool is None:
-                raise KeyError(
+                raise PermissionError(
                     f"Extension tool is not declared for role {role}: {name}"
                 )
             context["parameters"] = arguments["parameters"]
@@ -505,25 +512,41 @@ class AgentService:
                     calls += 1
                 elif name == AgentEventType.FILE:
                     logical = str(data.get("file") or "")
-                    if logical not in session.workspace:
+                    try:
+                        path, readonly, mutable = session.workspace.resolve(logical)
+                    except (KeyError, ValueError) as exc:
                         raise PermissionError(
                             f"Runtime changed an unauthorized file: {logical}"
-                        )
-                    path = session.workspace.path(logical)
+                        ) from exc
                     guard = (
                         write_guard(path)
-                        if write_guard
+                        if write_guard and not mutable
                         else publication_lock(path.parent)
                     )
                     with guard:
-                        if (
-                            "previous" in data
-                            and path.read_text(encoding="utf-8") != data["previous"]
-                        ):
+                        deleted = data.get("deleted") is True
+                        if readonly or (deleted and not mutable):
+                            raise PermissionError(f"Cannot change file: {logical}")
+                        if "previous" in data:
+                            conflict = (
+                                not path.is_file()
+                                or path.read_text(encoding="utf-8") != data["previous"]
+                            )
+                        elif mutable:
+                            # Only creation can omit the previous contents.
+                            conflict = deleted or path.exists()
+                        else:
+                            # Fixed documents also accept legacy updates without previous.
+                            conflict = not path.is_file()
+                        if conflict:
                             raise RuntimeError(
                                 f"Document changed outside this session: {logical}"
                             )
-                        session.workspace.write(logical, str(data["content"]))
+                        if deleted:
+                            session.workspace.delete(logical)
+                        else:
+                            session.workspace.write(logical, data["content"])
+                        data["path"] = str(path)
                 self._emit(name, session, step, on_event, **data)
             if not completed:
                 raise RuntimeError("Agent runtime ended without a result")

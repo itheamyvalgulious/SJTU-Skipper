@@ -37,15 +37,19 @@ let defaultClassId = "";
 let stopNavigation: (() => void) | undefined;
 let restoreNavigation: (() => void) | undefined;
 let restoringNavigation = false;
+const navigationProps: Record<keyof OpenPage["props"], true> = {
+  classId: true,
+  activeKey: true,
+  phase: true,
+  stepId: true,
+};
 
 function navigationUrl(): URL {
   const url = new URL(location.href);
   const pages = state.openPages.map((page) => ({
     ...page,
     props: Object.fromEntries(
-      Object.entries(page.props).filter(([key]) =>
-        ["classId", "activeKey", "phase", "stepId"].includes(key),
-      ),
+      Object.entries(page.props).filter(([key]) => Object.hasOwn(navigationProps, key)),
     ),
   }));
   url.searchParams.set("pages", JSON.stringify(pages));
@@ -56,7 +60,8 @@ function navigationUrl(): URL {
   return url;
 }
 
-function applyTheme(mode: ThemeMode): void {
+function setTheme(mode: ThemeMode): void {
+  state.themeMode = mode;
   document.documentElement.dataset.theme = mode;
   document.documentElement.style.colorScheme = mode === "system" ? "light dark" : mode;
   localStorage.setItem("sjtu-skipper.theme", mode);
@@ -176,15 +181,10 @@ export const appStore = {
     state.openPages.splice(index, 1);
     if (state.activePageId === pageId) state.activePageId = state.openPages.at(-1)?.id ?? "";
   },
-  setTheme(mode: ThemeMode): void {
-    state.themeMode = mode;
-    applyTheme(mode);
-  },
+  setTheme,
   initializeTheme(): void {
     const saved = localStorage.getItem("sjtu-skipper.theme");
-    const mode: ThemeMode = saved === "light" || saved === "dark" ? saved : "system";
-    state.themeMode = mode;
-    applyTheme(mode);
+    setTheme(saved === "light" || saved === "dark" ? saved : "system");
   },
   toast,
 };

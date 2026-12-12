@@ -89,8 +89,12 @@ def test_check_gate_targets_note(stc_runtime, tmp_path):
     assert hook([{"name": "check_stc", "result": source}])["continue"]
     result = tool("note_knowledge.md")
     assert not result["isError"]
-    assert json.loads(result["content"][0]["text"]) == result["details"]
-    assert {issue["rule"] for issue in result["details"]["issues"]} == {"G5", "G17"}
+    assert result["details"] == {
+        "file": json.loads(result["content"][0]["text"])["file"]
+    }
+    assert {
+        issue["rule"] for issue in json.loads(result["content"][0]["text"])["issues"]
+    } == {"G5", "G17"}
     assert hook([{"name": "check_stc", "result": result}]) is None
     assert (tmp_path / "note.md").read_text(encoding="utf-8") == "显著。\n"
 
@@ -112,16 +116,18 @@ def test_disable_preserves_live_callback(stc_runtime, tmp_path, role):
         "check_stc",
         parameters={"path": "note_knowledge.md"},
     )
-    assert result["details"]["errors"] > 0
+    assert json.loads(result["content"][0]["text"])["errors"] > 0
     settings.set("document_stc.enabled", True)
     assert runtime.bus.flush()
     restored = agent.create_session("restored", role="note_review")
-    assert [
+    assert "check_stc" in {
         tool["name"] for tool in sdk.sessions[restored.id]["extensions"]["tools"]
-    ] == ["check_stc"]
+    }
     runtime.plugins.unload("document_stc")
     plain = agent.create_session("unloaded", role="note_review")
-    assert sdk.sessions[plain.id]["extensions"]["tools"] == []
+    assert "check_stc" not in {
+        tool["name"] for tool in sdk.sessions[plain.id]["extensions"]["tools"]
+    }
 
 
 @pytest.mark.parametrize("role", ["note_chunk", "ask_instant", "ask_research"])
@@ -129,8 +135,8 @@ def test_tool_is_review_only(stc_runtime, tmp_path, role):
     _, agent, sdk = stc_runtime
     session, _ = review_session(agent, tmp_path)
     writer = sdk.sessions[session.id]["extensions"]
-    assert writer["tools"] == []
-    assert [tool["name"] for tool in writer["reviewer"]["tools"]] == ["check_stc"]
+    assert "check_stc" not in {tool["name"] for tool in writer["tools"]}
+    assert "check_stc" in {tool["name"] for tool in writer["reviewer"]["tools"]}
     chunk = agent.create_session("chunk", role=role)
     assert sdk.sessions[chunk.id]["extensions"]["tools"] == []
     plain = agent.create_session("plain")
@@ -160,7 +166,7 @@ def test_custom_dictionary_updates_live_tool(stc_runtime, tmp_path):
         parameters={"path": "note_knowledge.md"},
     )
     assert not result["isError"]
-    issues = result["details"]["issues"]
+    issues = json.loads(result["content"][0]["text"])["issues"]
     assert {issue["match"] for issue in issues} == {"自定义词", "。"}
     custom = next(issue for issue in issues if issue["match"] == "自定义词")
     assert custom["reason"] == "含义不明确"
@@ -179,7 +185,9 @@ def test_custom_dictionary_updates_live_tool(stc_runtime, tmp_path):
         "check_stc",
         parameters={"path": "note_knowledge.md"},
     )
-    assert {issue["rule"] for issue in result["details"]["issues"]} == {"G17"}
+    assert {
+        issue["rule"] for issue in json.loads(result["content"][0]["text"])["issues"]
+    } == {"G17"}
 
 
 @pytest.mark.parametrize("entries", [{}, [{"avoid": "自定义词"}], [None]])

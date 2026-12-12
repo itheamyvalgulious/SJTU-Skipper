@@ -6,13 +6,12 @@ const query = ref("");
 const selected = ref(0);
 const searchInput = ref<HTMLInputElement | null>(null);
 const dialog = ref<HTMLDialogElement | null>(null);
-const filtered = computed(() =>
-  commands.filter((command) =>
-    `${command.id} ${command.title} ${command.description}`
-      .toLowerCase()
-      .includes(query.value.toLowerCase()),
-  ),
-);
+const filtered = computed(() => {
+  const search = query.value.toLowerCase();
+  return commands.filter((command) =>
+    `${command.id} ${command.title} ${command.description}`.toLowerCase().includes(search),
+  );
+});
 watch(
   () => appStore.state.paletteOpen,
   async (open) => {

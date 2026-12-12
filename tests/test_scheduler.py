@@ -365,6 +365,78 @@ def test_directory_inputs_and_atomic_reflink_publication(tmp_path: Path, monkeyp
     assert not shared.resolve("scratch.png").exists()
 
 
+def test_workspace_skips_symlinks_in_directory_inputs(tmp_path: Path) -> None:
+    shared = PhaseWorkspace(tmp_path, "class", "note")
+    graphs = shared.resolve("tikz-graphs")
+    (graphs / "nested").mkdir(parents=True)
+    (graphs / "nested" / "real.tex").write_bytes(b"source")
+    (graphs / "alias.tex").symlink_to("nested/real.tex")
+    (graphs / "linked-dir").symlink_to("nested")
+    shared.resolve("linked-root").symlink_to("tikz-graphs")
+    reads = (
+        FileSpec(phase="note", path="tikz-graphs"),
+        FileSpec(phase="note", path="linked-root"),
+    )
+
+    with StepWorkspace(tmp_path, "class", "note", "write", reads=reads) as ws:
+        staged = ws.path("tikz-graphs")
+        assert (staged / "nested" / "real.tex").read_bytes() == b"source"
+        assert {child.name for child in staged.iterdir()} == {"nested"}
+        assert not ws.path("linked-root").exists()
+
+
+def test_workspace_replaces_only_direct_files_and_merges_other_writes(tmp_path: Path):
+    shared = PhaseWorkspace(tmp_path, "class", "note")
+    graphs = shared.resolve("tikz-graphs")
+    (graphs / "nested").mkdir(parents=True)
+    (graphs / "nested" / "old.svg").write_bytes(b"untouched")
+    (graphs / "graph.tex").write_bytes(b"old")
+    (graphs / "graph.svg").write_bytes(b"stale")
+    (graphs / "link.svg").symlink_to("nested/old.svg")
+    assets = shared.resolve("assets")
+    assets.mkdir()
+    (assets / "other.png").write_bytes(b"other step")
+
+    with StepWorkspace(tmp_path, "class", "note", "write") as ws:
+        ws.replace_directory_on_commit("./tikz-graphs/")
+        staged = ws.path("tikz-graphs")
+        (staged / "nested").mkdir(parents=True)
+        (staged / "nested" / "old.svg").write_bytes(b"ignored")
+        (staged / "graph.tex").write_bytes(b"revised")
+        (staged / "new.svg").write_bytes(b"new")
+        (staged / "alias.svg").symlink_to("new.svg")
+        ws.path("assets/nested").mkdir(parents=True)
+        ws.path("assets/nested/new.png").write_bytes(b"image")
+        ws.commit(("tikz-graphs", "assets"))
+
+    assert (graphs / "graph.tex").read_bytes() == b"revised"
+    assert (graphs / "new.svg").read_bytes() == b"new"
+    assert not (graphs / "graph.svg").exists()
+    assert (graphs / "nested" / "old.svg").read_bytes() == b"untouched"
+    assert (graphs / "link.svg").is_symlink()
+    assert not (graphs / "alias.svg").exists()
+    assert (assets / "other.png").read_bytes() == b"other step"
+    assert (assets / "nested" / "new.png").read_bytes() == b"image"
+
+
+def test_workspace_empty_replacement_requires_declared_write(tmp_path: Path) -> None:
+    shared = PhaseWorkspace(tmp_path, "class", "note")
+    graphs = shared.resolve("tikz-graphs")
+    graphs.mkdir(parents=True)
+    (graphs / "old.svg").write_bytes(b"old")
+
+    with StepWorkspace(tmp_path, "class", "note", "write") as ws:
+        with pytest.raises(ValueError):
+            ws.replace_directory_on_commit("../outside")
+        ws.replace_directory_on_commit("tikz-graphs")
+        ws.path("tikz-graphs").mkdir()
+        ws.commit(())
+        assert (graphs / "old.svg").read_bytes() == b"old"
+        ws.commit(("tikz-graphs",))
+
+    assert not any(graphs.iterdir())
+
+
 def test_admitted_recognition_does_not_wait_for_download_workers(tmp_path):
     entered = threading.Event()
     engine = SchedulerEngine(tmp_path)

@@ -122,6 +122,7 @@ export interface RuntimeEventData {
   file?: string;
   path?: string;
   previous?: string;
+  deleted?: boolean;
   reviewer_id?: string;
   round?: number;
   stale?: boolean;
@@ -348,7 +349,7 @@ export interface CreateSessionInput {
   readonly?: string[];
   tools?: string[];
   compaction?: CompactionOverrides;
-  meta?: { review?: ReviewOptions; review_targets?: string[] };
+  meta?: { review?: ReviewOptions; review_targets?: string[]; changed_targets?: string[] };
 }
 export interface IpcParams {
   [IpcMethod.PING]: object;

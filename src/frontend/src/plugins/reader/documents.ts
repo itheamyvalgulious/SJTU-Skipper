@@ -11,7 +11,8 @@ export function documentCategory(doc: DocEntry): string {
 }
 
 export function categoryTitle(doc: DocEntry): string {
-  return CATEGORIES.find(([filename]) => filename === documentCategory(doc))?.[1] ?? doc.title;
+  const category = documentCategory(doc);
+  return CATEGORIES.find(([filename]) => filename === category)?.[1] ?? doc.title;
 }
 
 export function documentGroupKey(doc: DocEntry): string {
@@ -77,12 +78,12 @@ export function groupDocuments(documents: readonly DocEntry[]) {
       groups.set(key, group);
     } else group.documents.push(doc);
   }
+  function rank(doc: DocEntry): number {
+    const category = documentCategory(doc);
+    return CATEGORIES.findIndex(([filename]) => filename === category);
+  }
   for (const group of groups.values()) {
-    group.documents.sort((left, right) => {
-      const rank = (doc: DocEntry) =>
-        CATEGORIES.findIndex(([filename]) => filename === documentCategory(doc));
-      return rank(left) - rank(right);
-    });
+    group.documents.sort((left, right) => rank(left) - rank(right));
   }
   return [...groups.values()].sort(
     (left, right) =>

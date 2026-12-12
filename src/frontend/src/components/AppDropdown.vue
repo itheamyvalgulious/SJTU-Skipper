@@ -48,17 +48,15 @@ function items(): HTMLElement[] {
       item.getClientRects().length > 0,
   );
 }
-function prepareItems(): HTMLElement[] {
-  const available = items();
+function prepareItems(available = items(), current: Element | null = document.activeElement): void {
   for (const item of available) {
     if (props.popupRole === "menu" && !item.hasAttribute("role"))
       item.setAttribute("role", "menuitem");
-    item.tabIndex = item === document.activeElement ? 0 : -1;
+    item.tabIndex = item === current ? 0 : -1;
   }
-  return available;
 }
-function focusItem(item: HTMLElement | undefined): void {
-  for (const candidate of prepareItems()) candidate.tabIndex = candidate === item ? 0 : -1;
+function focusItem(available: HTMLElement[], item: HTMLElement | undefined): void {
+  prepareItems(available, item ?? null);
   (item ?? popup.value)?.focus({ preventScroll: true });
   item?.scrollIntoView({ block: "nearest" });
 }
@@ -114,9 +112,10 @@ async function open(edge?: "first" | "last"): Promise<void> {
   await nextTick();
   if (!isOpen.value || !popup.value || !trigger.value) return;
   positionPopup();
-  const available = prepareItems();
+  const available = items();
   const selected = available.find((item) => item.getAttribute("aria-selected") === "true");
   focusItem(
+    available,
     edge === "last"
       ? available.at(-1)
       : edge === "first"
@@ -156,7 +155,10 @@ function onTriggerKeydown(event: KeyboardEvent): void {
   event.preventDefault();
   if (isOpen.value) {
     const available = items();
-    focusItem(event.key === "ArrowUp" || event.key === "End" ? available.at(-1) : available[0]);
+    focusItem(
+      available,
+      event.key === "ArrowUp" || event.key === "End" ? available.at(-1) : available[0],
+    );
   } else {
     void open(
       event.key === "End" || (event.key === "ArrowUp" && props.popupRole === "menu")
@@ -176,10 +178,11 @@ function onPopupKeydown(event: KeyboardEvent): void {
   event.preventDefault();
   const available = items();
   const index = available.indexOf(document.activeElement as HTMLElement);
-  if (event.key === "Home") focusItem(available[0]);
-  else if (event.key === "End") focusItem(available.at(-1));
+  if (event.key === "Home") focusItem(available, available[0]);
+  else if (event.key === "End") focusItem(available, available.at(-1));
   else if (available.length)
     focusItem(
+      available,
       available[
         (index + (event.key === "ArrowDown" ? 1 : -1) + available.length) % available.length
       ],
@@ -242,7 +245,7 @@ defineExpose({ close, open });
       tabindex="-1"
       @keydown="onPopupKeydown"
       @click="onPopupClick"
-      @focusin="prepareItems"
+      @focusin="prepareItems()"
     >
       <slot :close="close" />
     </div>

@@ -32,6 +32,7 @@ export async function generate(
 ) {
   const systemPrompts = input.system_prompt ? [input.system_prompt] : [];
   const messages: Message[] = [];
+  let board = false;
   for (const message of input.messages) {
     if (message.role === "system") {
       systemPrompts.push(
@@ -47,6 +48,7 @@ export async function generate(
       for (const part of message.content) {
         if (part.type === "text") content.push({ type: "text", text: part.text });
         else {
+          board = true;
           const url = part.image_url.url;
           const separator = url.indexOf(",");
           content.push({
@@ -88,19 +90,17 @@ export async function generate(
         : input.reasoning,
     forceReasoningOff: input.reasoning === ReasoningMode.OFF,
   };
-  const board = messages.some(
-    (message) =>
-      Array.isArray(message.content) && message.content.some((part) => part.type === "image"),
-  );
-  let result: AssistantMessage;
+  if (board) signal.throwIfAborted();
+  const started = Date.now();
+  const events = streamSimple(model, context, options);
+  for await (const event of events) {
+    if (board) continue;
+    if (event.type === "text_delta") emit(RuntimeEvent.LLM_DELTA, { text: event.delta });
+    if (event.type === "thinking_delta") emit(RuntimeEvent.LLM_REASONING, { text: event.delta });
+  }
+  const result = await events.result();
+  onAttempt?.(result, Date.now() - started);
   if (board) {
-    signal.throwIfAborted();
-    const started = Date.now();
-    const events = streamSimple(model, context, options);
-    for await (const _event of events) {
-    }
-    result = await events.result();
-    onAttempt?.(result, Date.now() - started);
     const thinkingLoop =
       result.stopReason === "error" && AIError.is(result.errorId, AIError.Flag.ThinkingLoop);
     emit(RuntimeEvent.LLM_ATTEMPT, {
@@ -134,31 +134,16 @@ export async function generate(
         },
       };
     }
-  } else {
-    const started = Date.now();
-    const events = streamSimple(model, context, options);
-    for await (const event of events) {
-      if (event.type === "text_delta") emit(RuntimeEvent.LLM_DELTA, { text: event.delta });
-      if (event.type === "thinking_delta") emit(RuntimeEvent.LLM_REASONING, { text: event.delta });
-    }
-    result = await events.result();
-    onAttempt?.(result, Date.now() - started);
   }
   if (result.stopReason === "error" || result.stopReason === "aborted")
     throw new Error(result.errorMessage ?? result.stopReason);
-  if (board && result.stopReason === "stop") {
-    emit(RuntimeEvent.LLM_DELTA, {
-      text: result.content
-        .filter((p) => p.type === "text")
-        .map((p) => p.text)
-        .join("\n"),
-    });
-  }
+  const content = result.content
+    .filter((p) => p.type === "text")
+    .map((p) => p.text)
+    .join("\n");
+  if (board && result.stopReason === "stop") emit(RuntimeEvent.LLM_DELTA, { text: content });
   return {
-    content: result.content
-      .filter((p) => p.type === "text")
-      .map((p) => p.text)
-      .join("\n"),
+    content,
     model: result.model,
     provider: result.provider,
     finish_reason: result.stopReason,

@@ -22,6 +22,8 @@ import { ReviewGate } from "./review";
 import {
   extensionTools,
   completionHooks,
+  diagramStatus,
+  withoutToolImages,
   type RuntimeCallback,
   type ToolCallRecord,
   type ExtensionToolResult,
@@ -154,7 +156,6 @@ interface Conversation {
   run?: RunControl;
   closing?: Promise<void>;
   session: AgentSession;
-  steps: number;
   role: string;
   compactionError?: string;
   workspace: Workspace;
@@ -164,6 +165,9 @@ interface Conversation {
   taskPrompt?: string;
   extensions: SessionExtensions;
   reviewTargets?: string[];
+  changedTargets: string[];
+  failedTargets: Set<string>;
+  roundFailures?: Set<string>;
 }
 interface RunControl {
   acceptingMessages: boolean;
@@ -205,8 +209,10 @@ export class Runtime {
     for (const definition of BUILTIN_ROLES) roles.set(definition.id, definition);
     this.roleDefinitions = roles;
   }
-  private finalText(conversation: Conversation): string {
-    const last = conversation.session.messages.findLast((message) => message.role === "assistant");
+  private lastAssistant(conversation: Conversation) {
+    return conversation.session.messages.findLast((message) => message.role === "assistant");
+  }
+  private finalText(last: AgentSession["messages"][number] | undefined): string {
     return last?.role === "assistant"
       ? last.content
           .filter((part) => part.type === "text")
@@ -401,7 +407,6 @@ export class Runtime {
       selectors[role] = validate(agentRoleSchema, value, `role ${role}`);
     }
     for (const [provider, value] of Object.entries(parsed.providers)) {
-      if (!value.models?.length) throw new Error(`Provider ${provider} requires models`);
       if (
         "baseUrl" in value &&
         String(value.baseUrl).startsWith("https://opencode.ai/inference/go/")
@@ -575,18 +580,24 @@ export class Runtime {
     };
   }
 
+  private providerStatus(id: string, provider: ProviderDefinition) {
+    const auth = provider.auth ?? "apiKey";
+    return {
+      id,
+      auth,
+      // biome-ignore lint/style/noNonNullAssertion: Both callers load the configuration first.
+      configured: auth === "none" || !!provider.apiKey || this.auth!.credentials.list(id).length > 0,
+      source: provider.apiKey ? ProviderSource.CONFIG : ProviderSource.PROJECT,
+    };
+  }
+
   /** Structured configuration view for the settings UI. */
   private async catalog() {
     const { config, models, roles } = await this.definitions();
     const providers = Object.entries(models.providers).map(([id, provider]) => ({
-      id,
+      ...this.providerStatus(id, provider),
       api: String(provider.api ?? "openai-completions"),
-      auth: provider.auth ?? "apiKey",
       baseUrl: String(provider.baseUrl ?? ""),
-      configured:
-        // biome-ignore lint/style/noNonNullAssertion: definitions waits for initialization to open auth.
-        provider.auth === "none" || !!provider.apiKey || this.auth!.credentials.list(id).length > 0,
-      source: provider.apiKey ? ProviderSource.CONFIG : ProviderSource.PROJECT,
       models: provider.models,
     }));
     return {
@@ -610,8 +621,8 @@ export class Runtime {
   }
 
   private async discover(provider: string) {
-    const { models } = await this.definitions();
-    const definition = models.providers[provider];
+    const config = await this.load();
+    const definition = config.definitions.providers[provider];
     if (!definition) throw new Error(`Unknown provider: ${provider}`);
     const baseUrl = String(definition.baseUrl ?? "").replace(/\/+$/, "");
     return { base_url: baseUrl, models: await this.fetchModels(provider, baseUrl) };
@@ -640,14 +651,9 @@ export class Runtime {
 
   private async info() {
     const config = await this.load();
-    const definitions = config.definitions;
-    const providers = Object.entries(definitions.providers).map(([id, p]) => ({
-      id,
-      auth: p.auth ?? "apiKey",
-      // biome-ignore lint/style/noNonNullAssertion: load waits for initialization to open auth.
-      configured: p.auth === "none" || !!p.apiKey || this.auth!.credentials.list(id).length > 0,
-      source: p.apiKey ? ProviderSource.CONFIG : ProviderSource.PROJECT,
-    }));
+    const providers = Object.entries(config.definitions.providers).map(([id, provider]) =>
+      this.providerStatus(id, provider),
+    );
     return {
       providers,
       role_definitions: [...this.roleDefinitions.values()],
@@ -887,83 +893,104 @@ export class Runtime {
             ]),
           ),
         });
-        const declaredReview = params.meta?.review;
-        const reviewOptions = declaredReview ? { ...declaredReview } : undefined;
+        const reviewOptions = params.meta?.review;
         if (reviewOptions) {
+          const files = workspace.entries(true);
           for (const name of [...reviewOptions.targets, ...reviewOptions.sources]) {
-            if (!workspace.files.has(path.resolve(cwd, name)))
-              throw new Error(`Unknown review file: ${name}`);
+            if (!files.has(name)) throw new Error(`Unknown review file: ${name}`);
           }
-          reviewOptions.prompt += `\n\nReview targets: ${JSON.stringify(reviewOptions.targets)}. Findings must use these exact file_path values.`;
         }
         const gate = reviewOptions
-          ? new ReviewGate(cwd, reviewOptions, async (role, prompt, files, signal, operation) => {
-              const child = `${id}-review`;
-              const reviewerEvent = (data: RuntimeEventData) =>
-                this.sessions.get(id)?.emit(RuntimeEvent.REVIEWER, {
-                  ...data,
-                  session_id: id,
-                  reviewer_id: child,
-                  role,
-                  round: operation.round,
-                  stale: operation.isStale(),
-                });
-              const childEvents: Emit = (name, data) => reviewerEvent({ ...data, event: name });
-              signal?.throwIfAborted();
-              let cancellation: Promise<{ ok: boolean }> | undefined;
-              let output: { final_message: string; final_message_block_ids: string[] } | undefined;
-              const abort = () => {
-                cancellation ??= this.dispatch(IpcMethod.CANCEL, { session_id: child }, emit);
-                void cancellation.catch(() => {});
-              };
-              signal?.addEventListener("abort", abort, { once: true });
-              try {
-                reviewerEvent({ finished: false });
-                const reviewer = this.sessions.get(child);
-                if (reviewer) {
-                  await reviewer.workspace.initialize(files, Object.keys(files));
-                } else {
-                  await this.dispatch(
-                    IpcMethod.CREATE_SESSION,
-                    {
-                      id: child,
-                      role,
-                      ...(classId !== undefined && { class_id: classId }),
-                      prompt: reviewOptions.system,
-                      files,
-                      readonly: Object.keys(files),
-                      tools: [WorkspaceTool.READ, WorkspaceTool.GREP, WorkspaceTool.GLOB],
-                      extensions: extensions.reviewer ?? {},
-                      meta: { review_targets: reviewOptions.targets },
-                    },
+          ? new ReviewGate(
+              cwd,
+              reviewOptions,
+              async (role, prompt, files, signal, operation) => {
+                const child = `${id}-review`;
+                const reviewerEvent = (data: RuntimeEventData) =>
+                  this.sessions.get(id)?.emit(RuntimeEvent.REVIEWER, {
+                    ...data,
+                    session_id: id,
+                    reviewer_id: child,
+                    role,
+                    round: operation.round,
+                    stale: operation.isStale(),
+                  });
+                const childEvents: Emit = (name, data) => reviewerEvent({ ...data, event: name });
+                signal?.throwIfAborted();
+                let cancellation: Promise<{ ok: boolean }> | undefined;
+                let output:
+                  | { final_message: string; final_message_block_ids: string[] }
+                  | undefined;
+                const abort = () => {
+                  cancellation ??= this.dispatch(IpcMethod.CANCEL, { session_id: child }, emit);
+                  void cancellation.catch(() => {});
+                };
+                signal?.addEventListener("abort", abort, { once: true });
+                try {
+                  reviewerEvent({ finished: false });
+                  const reviewer = this.sessions.get(child);
+                  if (reviewer) {
+                    await reviewer.workspace.initialize(files, Object.keys(files));
+                    reviewer.reviewTargets = operation.targets;
+                    reviewer.changedTargets = operation.changedTargets;
+                  } else {
+                    await this.dispatch(
+                      IpcMethod.CREATE_SESSION,
+                      {
+                        id: child,
+                        role,
+                        ...(classId !== undefined && { class_id: classId }),
+                        prompt: reviewOptions.system,
+                        files,
+                        readonly: Object.keys(files),
+                        tools: [WorkspaceTool.READ, WorkspaceTool.GREP, WorkspaceTool.GLOB],
+                        extensions: extensions.reviewer ?? {},
+                        meta: {
+                          review_targets: operation.targets,
+                          changed_targets: operation.changedTargets,
+                        },
+                      },
+                      childEvents,
+                    );
+                  }
+                  if (signal?.aborted) {
+                    await this.dispatch(IpcMethod.CANCEL, { session_id: child }, emit);
+                    signal.throwIfAborted();
+                  }
+                  const result = await this.dispatch(
+                    IpcMethod.RUN,
+                    { session_id: child, instruction: prompt },
                     childEvents,
                   );
+                  if (result.error) throw new Error(result.error);
+                  signal?.throwIfAborted();
+                  const childSession = this.sessions.get(child);
+                  const failures = childSession?.roundFailures;
+                  if (childSession && failures) {
+                    // Only a current, delivered round may replace the last valid render results.
+                    operation.onCurrent = () => {
+                      childSession.failedTargets = failures;
+                    };
+                  }
+                  output = result;
+                  return result.final_message;
+                } finally {
+                  signal?.removeEventListener("abort", abort);
+                  reviewerEvent({
+                    finished: true,
+                    ...(output && {
+                      content: output.final_message,
+                      block_ids: output.final_message_block_ids,
+                    }),
+                  });
+                  await cancellation;
                 }
-                if (signal?.aborted) {
-                  await this.dispatch(IpcMethod.CANCEL, { session_id: child }, emit);
-                  signal.throwIfAborted();
-                }
-                const result = await this.dispatch(
-                  IpcMethod.RUN,
-                  { session_id: child, instruction: prompt },
-                  childEvents,
-                );
-                if (result.error) throw new Error(result.error);
-                signal?.throwIfAborted();
-                output = result;
-                return result.final_message;
-              } finally {
-                signal?.removeEventListener("abort", abort);
-                reviewerEvent({
-                  finished: true,
-                  ...(output && {
-                    content: output.final_message,
-                    block_ids: output.final_message_block_ids,
-                  }),
-                });
-                await cancellation;
-              }
-            })
+              },
+              () =>
+                [...workspace.entries(true).keys()].filter(
+                  (name) => workspace.resolve(name)?.mutableName,
+                ),
+            )
           : undefined;
         const events: Emit = (name, data) => this.sessions.get(id)?.emit(name, data);
         const sessionHooks: ExtensionFactory = (api) => {
@@ -1041,39 +1068,29 @@ export class Runtime {
                 name,
                 arguments: {
                   parameters,
-                  workspace: Object.fromEntries(
-                    [...workspace.files.keys()].map((file) => [path.relative(cwd, file), file]),
-                  ),
+                  workspace: Object.fromEntries(workspace.entries(true)),
                 },
               },
               signal,
             )) as ExtensionToolResult;
           },
         );
-        for (const tool of extensions.tools ?? []) {
-          if (Object.values(WorkspaceTool).includes(tool.name as WorkspaceTool))
-            throw new Error(`Reserved tool name: ${tool.name}`);
-        }
-        if (gate) customTools.push(gate.tool());
-        const toolNames = [
-          ...new Set([...(params.tools ?? []), ...customTools.map((tool) => tool.name)]),
-        ];
-        const available = new Set([
-          ...Object.values(WorkspaceTool).filter((name) => name !== WorkspaceTool.REQUEST_REVIEW),
-          ...customTools.map((tool) => tool.name),
-        ]);
-        const unique = new Set<string>();
+        const builtins = new Set<string>(Object.values(WorkspaceTool));
         for (const tool of customTools) {
-          if (
-            unique.has(tool.name) ||
-            (Object.values(WorkspaceTool).includes(tool.name as WorkspaceTool) &&
-              tool.name !== WorkspaceTool.REQUEST_REVIEW)
-          )
-            throw new Error(`Duplicate tool: ${tool.name}`);
-          unique.add(tool.name);
+          if (builtins.has(tool.name)) throw new Error(`Reserved tool name: ${tool.name}`);
         }
+        builtins.delete(WorkspaceTool.REQUEST_REVIEW);
+        if (gate) customTools.push(gate.tool());
+        const customNames = new Set<string>();
+        for (const tool of customTools) {
+          if (customNames.has(tool.name)) throw new Error(`Duplicate tool: ${tool.name}`);
+          customNames.add(tool.name);
+        }
+        const toolNames = new Set(params.tools ?? []);
         for (const name of toolNames)
-          if (!available.has(name)) throw new Error(`Unknown tool: ${name}`);
+          if (!builtins.has(name) && !customNames.has(name))
+            throw new Error(`Unknown tool: ${name}`);
+        for (const name of customNames) toolNames.add(name);
         const manager = SessionManager.inMemory(cwd);
         const result = await createAgentSession({
           cwd,
@@ -1100,7 +1117,7 @@ export class Runtime {
           },
           thinkingLevel: resolved.thinkingLevel,
           sessionManager: manager,
-          toolNames,
+          toolNames: [...toolNames],
           restrictToolNames: true,
           allowRestrictedCustomTools: true,
           customTools: customTools.map((tool) =>
@@ -1134,7 +1151,7 @@ export class Runtime {
           },
         });
         for (const tool of result.session.agent.state.tools) {
-          if (unique.has(tool.name)) continue;
+          if (customNames.has(tool.name)) continue;
           const execute = tool.execute.bind(tool);
           Object.defineProperty(tool, "openArgStream", { value: undefined, configurable: true });
           tool.execute = async (callId, args, signal, onUpdate, context) => {
@@ -1149,7 +1166,17 @@ export class Runtime {
             );
             let failed = false;
             try {
-              return await execute(callId, args, signal, onUpdate, context);
+              const output = await execute(callId, args, signal, onUpdate, context);
+              if (tool.name !== WorkspaceTool.WRITE || output.isError) return output;
+              const details = output.details;
+              const diagnostics =
+                details && typeof details === "object" && "diagnostics" in details
+                  ? details.diagnostics
+                  : undefined;
+              output.content = diagnostics
+                ? [{ type: "text", text: JSON.stringify(diagnostics) }]
+                : [];
+              return output;
             } catch (error) {
               failed = true;
               throw error;
@@ -1168,7 +1195,6 @@ export class Runtime {
         }
         this.sessions.set(id, {
           session: result.session,
-          steps: 0,
           role,
           compactionError,
           workspace,
@@ -1178,6 +1204,8 @@ export class Runtime {
           taskPrompt,
           extensions,
           reviewTargets: params.meta?.review_targets,
+          changedTargets: params.meta?.changed_targets ?? [],
+          failedTargets: new Set(),
         });
         return { id, model: result.session.model?.id ?? "" };
       } finally {
@@ -1230,6 +1258,15 @@ export class Runtime {
       let steps = 0;
       const stopExecution = observeExecution(conversation.session, emit, id);
       const toolCalls: ToolCallRecord[] = [];
+      const diagramReview = conversation.reviewTargets && {
+        changedTargets: conversation.changedTargets,
+        failedTargets: [...conversation.failedTargets].filter(
+          (file) =>
+            conversation.reviewTargets?.includes(file) &&
+            !conversation.changedTargets.includes(file),
+        ),
+        toolCalls,
+      };
       const pendingTools = new Map<string, Pick<ToolCallRecord, "name" | "arguments">>();
       const unsubscribe = conversation.session.subscribe((event) => {
         const base = { session_id: id, step: steps };
@@ -1243,25 +1280,26 @@ export class Runtime {
           if (change.type === "thinking_delta")
             emit(RuntimeEvent.REASONING, { ...base, text: change.delta, delta: change.delta });
         }
-        if (event.type === "tool_execution_start")
+        if (event.type === "tool_execution_start") {
           pendingTools.set(event.toolCallId, { name: event.toolName, arguments: event.args });
-        if (event.type === "tool_execution_start")
           emit(RuntimeEvent.TOOL_CALL, {
             ...base,
             name: event.toolName,
             arguments: event.args,
             tool_call_id: event.toolCallId,
           });
+        }
         if (event.type === "tool_execution_end") {
+          const result = withoutToolImages(event.result);
           const call = pendingTools.get(event.toolCallId);
           if (call) {
-            toolCalls.push({ ...call, result: event.result });
+            toolCalls.push({ ...call, result });
             pendingTools.delete(event.toolCallId);
           }
           emit(RuntimeEvent.TOOL_RESULT, {
             ...base,
             name: event.toolName,
-            result: event.result,
+            result,
             tool_call_id: event.toolCallId,
           });
         }
@@ -1300,9 +1338,7 @@ export class Runtime {
                 });
               }
             } catch (error) {
-              const last = conversation.session.messages.findLast(
-                (message) => message.role === "assistant",
-              );
+              const last = this.lastAssistant(conversation);
               const aborted =
                 (error instanceof Error && error.name === "AbortError") ||
                 (last?.role === "assistant" && last.stopReason === "aborted");
@@ -1311,9 +1347,7 @@ export class Runtime {
             await this.settleRun(conversation, control);
             for (const change of await conversation.workspace.changes())
               emit(RuntimeEvent.FILE, { session_id: id, ...change });
-            const last = conversation.session.messages.findLast(
-              (message) => message.role === "assistant",
-            );
+            const last = this.lastAssistant(conversation);
             if (last?.role === "assistant" && last.stopReason === "error")
               throw new Error(last.errorMessage ?? "Model run failed");
             if (control.cancelled) throw new Error("Agent run cancelled");
@@ -1354,16 +1388,14 @@ export class Runtime {
           )
             continue;
           if (!reviewPassed) {
-            if (conversation.review?.exhausted())
-              throw new Error("The saved files did not pass review within the round limit.");
             prompts = [
-              "The saved files do not have a passing review. Call request_review. Address its findings. Obtain approval for the saved files before you finish.",
+              "Call request_review for the saved files. Address the findings and obtain a passing review.",
             ];
             continue;
           }
           if (conversation.reviewTargets || conversation.extensions.completion_hooks?.length) {
             const reasons = await completionHooks(
-              this.finalText(conversation),
+              this.finalText(this.lastAssistant(conversation)),
               conversation.reviewTargets,
               conversation.extensions.completion_hooks ?? [],
               async (name) => {
@@ -1375,19 +1407,15 @@ export class Runtime {
                     kind: "completion_hook",
                     name,
                     arguments: {
-                      text: this.finalText(conversation),
+                      text: this.finalText(this.lastAssistant(conversation)),
                       tool_calls: toolCalls,
-                      workspace: Object.fromEntries(
-                        [...conversation.workspace.files.keys()].map((file) => [
-                          path.relative(conversation.workspace.cwd, file),
-                          file,
-                        ]),
-                      ),
+                      workspace: Object.fromEntries(conversation.workspace.entries(true)),
                     },
                   },
                   control.controller.signal,
                 )) as CompletionHookResult | null;
               },
+              diagramReview,
             );
             if (control.cancelled) throw new Error("Agent run cancelled");
             if (generation !== control.generation || control.inbox.length || control.barrier)
@@ -1396,19 +1424,18 @@ export class Runtime {
               prompts = [reasons.join("\n\n")];
               continue;
             }
+            if (diagramReview && conversation.reviewTargets)
+              conversation.roundFailures = diagramStatus(
+                conversation.reviewTargets,
+                diagramReview,
+              ).failed;
           }
           control.acceptingMessages = false;
           break;
         }
         const messages = conversation.session.messages;
-        const last = [...messages].reverse().find((m) => m.role === "assistant");
-        const text =
-          last?.role === "assistant"
-            ? last.content
-                .filter((p) => p.type === "text")
-                .map((p) => p.text)
-                .join("\n")
-            : "";
+        const last = messages.findLast((message) => message.role === "assistant");
+        const text = this.finalText(last);
         const error =
           last?.role === "assistant" && last.stopReason !== "stop"
             ? (last.errorMessage ?? `Model run did not finish: ${last.stopReason}`)

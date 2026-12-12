@@ -19,7 +19,7 @@ import AgentLogButton from "../../components/AgentLogButton.vue";
 import AppDropdown from "../../components/AppDropdown.vue";
 import AppSplitButton from "../../components/AppSplitButton.vue";
 
-import { documentTitle, groupDocuments } from "../reader/documents";
+import { documentGroupKey, documentTitle, groupDocuments } from "../reader/documents";
 type Doc = DocEntry;
 const classId = computed(() => appStore.state.selectedClassId);
 const logSteps = computed(() =>
@@ -100,9 +100,8 @@ async function refresh(): Promise<void> {
   }
 }
 function openDoc(doc: Doc): void {
-  const directory = doc.path.slice(0, doc.path.lastIndexOf("/") + 1);
   appStore.openPage({
-    id: `reader:${classId.value}:${doc.source_kind}:${doc.phase}:${directory}`,
+    id: `reader:${classId.value}:${documentGroupKey(doc)}`,
     title: documentTitle(doc),
     kind: "reader",
     props: { classId: classId.value, activeKey: doc.key },

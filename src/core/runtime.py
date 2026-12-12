@@ -148,9 +148,7 @@ class Runtime:
         return registered
 
     def load_plugin(self, plugin_or_spec: Plugin | type[Plugin] | str) -> Plugin:
-        if not self._started:
-            return self.add_plugin(plugin_or_spec)
-        return self.plugins.load_plugin(plugin_or_spec)
+        return self.add_plugin(plugin_or_spec)
 
     def unload_plugin(self, plugin_id: str, *, cascade: bool = False) -> list[str]:
         return self.plugins.unload(plugin_id, cascade=cascade)

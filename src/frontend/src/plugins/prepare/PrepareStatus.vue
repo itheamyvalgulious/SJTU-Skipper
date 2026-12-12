@@ -1,0 +1,31 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { appStore } from "../../stores/app";
+import PrepareProgress from "./PrepareProgress.vue";
+
+const props = defineProps<{ classId: string }>();
+const prepare = computed(() =>
+  appStore.state.schedulerState.phases.find(
+    (phase) => phase.class_id === props.classId && phase.phase === "prepare",
+  ),
+);
+</script>
+
+<template>
+  <section v-if="prepare">
+    <PrepareProgress :phase="prepare" />
+    <p
+      v-for="step in prepare.groups.flatMap((group) => group.steps).filter((step) => step.error)"
+      :key="step.id"
+      role="alert"
+    >
+      {{ step.id }}：{{ step.error }}
+    </p>
+  </section>
+</template>
+
+<style scoped>
+[role="alert"] {
+  color: var(--error);
+}
+</style>

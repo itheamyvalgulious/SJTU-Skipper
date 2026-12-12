@@ -177,6 +177,7 @@ export interface ClassDocumentsResponse {
 
 export interface DocumentContentResponse {
   markdown: string;
+  graph_versions: Record<string, string>;
   qa_items: QaItem[];
   readonly: boolean;
 }

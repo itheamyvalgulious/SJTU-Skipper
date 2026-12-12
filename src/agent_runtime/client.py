@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -51,15 +51,17 @@ class RuntimeClient:
         self._roles_ready = threading.Event()
         self._roles_ready.set()
 
-    def _load_role_selectors(self) -> dict[str, str]:
+    def _load_role_selectors(self, settings=None) -> dict[str, str]:
         if self._saved_role_selectors is None:
-            settings = self._settings or self._settings_store()
+            if settings is None:
+                settings = self._settings or self._settings_store()
             self._saved_role_selectors = dict(settings.get("llm.roles") or {})
         return self._saved_role_selectors
 
     @staticmethod
     def _selector_alias(pattern: str) -> tuple[str | None, str]:
-        target, separator, level = pattern.strip().rpartition(":")
+        pattern = pattern.strip()
+        target, separator, level = pattern.rpartition(":")
         suffix = ""
         if separator and level in (
             "off",
@@ -73,8 +75,6 @@ class RuntimeClient:
         ):
             pattern = target
             suffix = f":{level}"
-        else:
-            pattern = pattern.strip()
         if pattern == "*":
             return "default", suffix
         if pattern.startswith("@"):
@@ -99,46 +99,40 @@ class RuntimeClient:
                     candidates = []
                     for item in value.split(","):
                         _, previous_suffix = self._selector_alias(item)
-                        candidates.append(
-                            (
-                                item.removesuffix(previous_suffix)
-                                if previous_suffix
-                                else item
-                            )
-                            + suffix
-                        )
+                        candidates.append(item.removesuffix(previous_suffix) + suffix)
                     value = ",".join(candidates)
                 patterns.append(value)
             return ",".join(patterns)
 
         return expand("default", set())
 
+    def _affected_roles(
+        self, selectors: dict[str, str], removed: Collection[str] | None = None
+    ) -> set[str]:
+        # Follow aliases back from missing roles at startup or from an unloaded owner.
+        dependents: dict[str, list[str]] = {}
+        affected = set(removed or ())
+        for role, selector in selectors.items():
+            for part in selector.split(","):
+                target, _ = self._selector_alias(part)
+                if target is None:
+                    continue
+                dependents.setdefault(target, []).append(role)
+                if removed is None and target not in self._roles:
+                    affected.add(role)
+        pending = list(affected)
+        while pending:
+            for role in dependents.get(pending.pop(), ()):
+                if role not in affected:
+                    affected.add(role)
+                    pending.append(role)
+        return affected
+
     def _role_selectors(self) -> dict[str, str]:
         saved = self._load_role_selectors()
         selectors = {role: saved.get(role, "@default") for role in self._roles}
         self._deferred_role_selectors = {}
-        deferred = {
-            role
-            for role, selector in selectors.items()
-            if any(
-                target is not None and target not in self._roles
-                for part in selector.split(",")
-                for target, _ in (self._selector_alias(part),)
-            )
-        }
-        while True:
-            dependent = {
-                role
-                for role, selector in selectors.items()
-                if any(
-                    self._selector_alias(part)[0] in deferred
-                    for part in selector.split(",")
-                )
-            }
-            if dependent <= deferred:
-                break
-            deferred.update(dependent)
-        for role in deferred:
+        for role in self._affected_roles(selectors):
             replacement = (
                 self._default_selector(saved) if role == "default" else "@default"
             )
@@ -217,19 +211,7 @@ class RuntimeClient:
                     return
                 saved = self._load_role_selectors()
                 previous = {role: saved[role] for role in removed if role in saved}
-                affected = set(removed)
-                while True:
-                    dependent = {
-                        role
-                        for role, selector in saved.items()
-                        if any(
-                            self._selector_alias(part)[0] in affected
-                            for part in selector.split(",")
-                        )
-                    }
-                    if dependent <= affected:
-                        break
-                    affected.update(dependent)
+                affected = self._affected_roles(saved, removed)
                 default_selector = (
                     self._default_selector(saved) if "default" in affected else None
                 )
@@ -271,7 +253,7 @@ class RuntimeClient:
         auth_path = self.data_dir / "auth.json"
         auth = json.loads(auth_path.read_text("utf-8")) if auth_path.exists() else {}
         with self._roles_lock:
-            saved = self._load_role_selectors()
+            saved = self._load_role_selectors(settings)
             bootstrap = {
                 "credentials": auth.get("llm", {}),
                 "registered_roles": self.list_roles(),

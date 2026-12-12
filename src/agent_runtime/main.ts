@@ -97,7 +97,6 @@ const requests = new Set<Promise<void>>();
 try {
   for await (const line of input) {
     let request: IpcRequest;
-    let requestId: string | undefined;
     try {
       const input = JSON.parse(line) as
         | IpcRequest
@@ -110,10 +109,9 @@ try {
         }
         continue;
       }
-      requestId = input.id;
       request = input;
     } catch {
-      send({ id: requestId, type: IpcResponseType.ERROR, error: "Invalid IPC request" });
+      send({ type: IpcResponseType.ERROR, error: "Invalid IPC request" });
       continue;
     }
     const operation = (async () => {

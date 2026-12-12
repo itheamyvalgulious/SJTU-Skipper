@@ -521,8 +521,8 @@ class CanvasClient:
             if response is not None:
                 response.close()
 
-        if expected_size and destination.stat().st_size != expected_size:
+        if expected_size and (size := destination.stat().st_size) != expected_size:
             raise DownloadError(
                 f"Downloaded size mismatch for {display_name}: "
-                f"expected {expected_size}, got {destination.stat().st_size}."
+                f"expected {expected_size}, got {size}."
             )

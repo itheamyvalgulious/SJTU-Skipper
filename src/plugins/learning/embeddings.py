@@ -94,27 +94,6 @@ class EmbeddingSettings:
         )
 
 
-def _normalize_base_url(value: Any) -> str:
-    if isinstance(value, str):
-        value = value.strip()
-        if not value:
-            return ""
-        try:
-            url = httpx2.URL(value)
-        except httpx2.InvalidURL:
-            pass
-        else:
-            if (
-                url.scheme in ("http", "https")
-                and url.host
-                and not (url.username or url.password or "?" in value or "#" in value)
-            ):
-                return str(url).rstrip("/")
-    raise EmbeddingError(
-        "请输入 HTTP 或 HTTPS 向量端点地址．地址不能包含凭据、查询参数或片段．"
-    )
-
-
 class EmbeddingClient:
     def __init__(self, *, transport: httpx2.BaseTransport | None = None) -> None:
         self._http = httpx2.Client(

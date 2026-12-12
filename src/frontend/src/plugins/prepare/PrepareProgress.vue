@@ -9,20 +9,10 @@ const stages: Record<string, string> = {
   probe: "正在获取媒体时长",
   materialize: "正在建立处理步骤",
 };
-function measure(steps: StepDetail[]): ProgressValue {
+function measure(steps: StepDetail[], received: number | undefined): ProgressValue {
   let completed = 0,
     total = 0;
   let known = true;
-  const received =
-    props.phase.meta.mode === "live"
-      ? Math.max(
-          0,
-          ...props.phase.groups
-            .flatMap((group) => group.steps)
-            .filter((step) => step.id === "ingest")
-            .map((step) => step.meta.progress?.completed ?? 0),
-        )
-      : 0;
   for (const step of steps) {
     const reported = step.meta.progress;
     const value = reported?.unit === "seconds" ? reported : undefined;
@@ -31,7 +21,7 @@ function measure(steps: StepDetail[]): ProgressValue {
         ? Math.max(0, step.meta.end - step.meta.start)
         : undefined;
     const size =
-      props.phase.meta.mode === "live"
+      received !== undefined
         ? Math.max(received, value?.total ?? 0) || undefined
         : (span ?? value?.total ?? undefined);
     const done = step.state === "completed" && !step.error && !props.phase.meta.cancelled;
@@ -44,6 +34,13 @@ function measure(steps: StepDetail[]): ProgressValue {
 }
 const rows = computed(() => {
   const steps = props.phase.groups.flatMap((group) => group.steps);
+  let received: number | undefined;
+  if (props.phase.meta.mode === "live") {
+    received = 0;
+    for (const step of steps) {
+      if (step.id === "ingest") received = Math.max(received, step.meta.progress?.completed ?? 0);
+    }
+  }
   const result: { id: string; label: string; value: ProgressValue }[] = [];
   for (const [id, label, prefix] of [
     ["video", "视频处理进度", "video_"],
@@ -59,7 +56,7 @@ const rows = computed(() => {
         (id === "note" && step.id === "live_notes"),
     );
     if (!selected.length) continue;
-    const value = measure(selected);
+    const value = measure(selected, received);
     result.push({ id, label, value });
   }
   const download = props.phase.meta.progress?.download;

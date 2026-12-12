@@ -2,6 +2,11 @@ import { shallowReactive, type Component } from "vue";
 
 export type SidebarSide = "left" | "right";
 
+interface ClassPanelRegistration {
+  id: string;
+  component: Component;
+}
+
 export interface TabRegistration {
   id: string;
   title: string;
@@ -48,6 +53,7 @@ export interface SettingsSectionRegistration {
 }
 
 export interface FrontendPluginContext {
+  registerClassPanel(panel: ClassPanelRegistration): void;
   registerTab(tab: TabRegistration): void;
   registerPage(page: PageRegistration): void;
   registerCommand(command: CommandRegistration): void;
@@ -61,6 +67,7 @@ export interface FrontendPlugin {
 }
 
 export const tabs = shallowReactive<TabRegistration[]>([]);
+export const classPanels = shallowReactive<ClassPanelRegistration[]>([]);
 export const pages = shallowReactive<PageRegistration[]>([]);
 export const commands = shallowReactive<CommandRegistration[]>([]);
 export const selectionActions = shallowReactive<SelectionActionRegistration[]>([]);
@@ -69,6 +76,7 @@ export const settingsSections = shallowReactive<SettingsSectionRegistration[]>([
 const pluginLoaders: Record<string, () => Promise<{ default: FrontendPlugin }>> = {
   scheduler: () => import("../plugins/scheduler"),
   input: () => import("../plugins/input"),
+  prepare: () => import("../plugins/prepare"),
   notes: () => import("../plugins/notes"),
   reader: () => import("../plugins/reader"),
   ask: () => import("../plugins/ask"),
@@ -82,6 +90,7 @@ const pluginLoaders: Record<string, () => Promise<{ default: FrontendPlugin }>> 
 };
 
 const context: FrontendPluginContext = {
+  registerClassPanel: (panel) => classPanels.push(panel),
   registerTab: (tab) => tabs.push(tab),
   registerPage: (page) => pages.push(page),
   registerCommand: (command) => commands.push(command),
@@ -91,6 +100,7 @@ const context: FrontendPluginContext = {
 
 export async function mountEnabledPlugins(enabledIds: readonly string[]): Promise<void> {
   tabs.length = 0;
+  classPanels.length = 0;
   pages.length = 0;
   commands.length = 0;
   selectionActions.length = 0;

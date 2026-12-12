@@ -15,6 +15,7 @@ from integrations.sjtu_canvas import InputError, SJTUCatalog
 from plugins.input import InputPlugin
 from plugins.input.catalog import Catalog
 from plugins.input.plugin import _INPUT_SETTINGS
+from plugins.prepare.plugin import PreparePlugin, PrepareService
 from plugins.settings import SettingsPlugin
 from tests.support import FakeSettings
 
@@ -75,7 +76,8 @@ def course_api(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(Catalog, "list_lives", lives)
     monkeypatch.setattr(SJTUCatalog, "_video_client_for", reject_video_auth)
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path), plugins=[SettingsPlugin(), InputPlugin()]
+        AppConfig(data_dir=tmp_path),
+        plugins=[SettingsPlugin(), InputPlugin(), PreparePlugin()],
     )
     with TestClient(create_app(runtime)) as client:
         state.client = client
@@ -302,9 +304,9 @@ def test_auto_note_controls_note_generation(course_api, monkeypatch, auto_note):
         scheduled.append(meta)
         return {"ok": True}
 
-    monkeypatch.setattr(InputPlugin, "_schedule", capture)
+    monkeypatch.setattr(PrepareService, "_schedule", capture)
     response = course_api.client.post(
-        "/api/input/classes/42-20240101-0800/start", json={"auto_note": auto_note}
+        "/api/prepare/classes/42-20240101-0800/start", json={"auto_note": auto_note}
     )
     assert response.status_code == 200
     assert len(scheduled) == 1
@@ -361,7 +363,7 @@ def test_start_publishes_before_blocked_media_work(
     with ThreadPoolExecutor(max_workers=2) as pool:
         start = pool.submit(
             course_api.client.post,
-            f"/api/input/classes/{class_id}/start",
+            f"/api/prepare/classes/{class_id}/start",
             json={"auto_note": False},
         )
         try:
@@ -381,7 +383,7 @@ def test_start_publishes_before_blocked_media_work(
             assert metadata.status_code == 200
             assert metadata.json()["class_id"] == class_id
             duplicate = course_api.client.post(
-                f"/api/input/classes/{class_id}/start", json={"auto_note": False}
+                f"/api/prepare/classes/{class_id}/start", json={"auto_note": False}
             )
             assert duplicate.status_code == 409
             cancel = pool.submit(

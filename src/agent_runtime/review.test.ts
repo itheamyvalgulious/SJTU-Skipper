@@ -149,7 +149,7 @@ test("snapshot changes mark reviewer events stale", async () => {
     let stale = false;
     const gate = new ReviewGate(
       directory,
-      { prompt: "Review", system: "Review", maxRounds: 1, ...reviewScope },
+      { prompt: "Review", system: "Review", maxRounds: 0, ...reviewScope },
       async (_role, _prompt, files, _signal, operation) => {
         expect(operation.round).toBe(1);
         expect(operation.isStale()).toBe(false);
@@ -248,6 +248,135 @@ test("added targets and source changes invalidate approval", async () => {
       "nested/appendix.md",
     );
     expect(() => parseReviewReport(finding, ["other.md"])).toThrow(Error);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("only a delivered current snapshot advances the diagram baseline", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "review-dynamic-"));
+  const a = "tikz-graphs/a.tex";
+  const b = "tikz-graphs/b.tex";
+  const graphs = new Set([a]);
+  const changes: string[][] = [];
+  const targets: string[][] = [];
+  const finish = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<void>();
+  try {
+    await reviewFiles(directory);
+    await Bun.write(path.join(directory, a), "A");
+    const gate = new ReviewGate(
+      directory,
+      { prompt: "Review", system: "Review", maxRounds: 0, ...reviewScope },
+      async (_role, _prompt, files, _signal, round) => {
+        changes.push(round.changedTargets);
+        targets.push(round.targets);
+        if (round.round === 2) {
+          started.resolve();
+          const result = await finish.promise;
+          expect(await Bun.file(files[a]).text()).toBe("B");
+          expect(round.isStale()).toBe(true);
+          return result;
+        }
+        return correct;
+      },
+      () => [...graphs],
+    );
+    const run = () => gate.tool().execute("r", {}, undefined, undefined, {} as never);
+    await run();
+    expect(await gate.satisfied()).toBe(true);
+    await Bun.write(path.join(directory, a), "B");
+    expect(await gate.satisfied()).toBe(false);
+    const pending = run();
+    await started.promise;
+    graphs.add(b);
+    await Bun.write(path.join(directory, b), "B");
+    finish.resolve(correct);
+    const late = await pending;
+    expect(late.content).toEqual([{ type: "text", text: expect.stringContaining('"stale":true') }]);
+    expect(await gate.satisfied()).toBe(false);
+    await run();
+    await Bun.write(path.join(directory, "note_notice.md"), "Revised");
+    await run();
+    graphs.delete(a);
+    await rm(path.join(directory, a));
+    expect(await gate.satisfied()).toBe(false);
+    await run();
+    graphs.add(a);
+    await Bun.write(path.join(directory, a), "B");
+    await run();
+    expect(changes).toEqual([[a], [a], [a, b], [], [], [a]]);
+    expect(targets[4]).toEqual([...reviewScope.targets, b]);
+    expect(targets[5]).toEqual([...reviewScope.targets, a, b]);
+  } finally {
+    finish.resolve(correct);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("only the final report and later requests tell the writer to finish", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "review-limit-"));
+  const finding = {
+    title: "Missing hypothesis",
+    body: "Include the continuity condition.",
+    priority: 1,
+    confidence: 1,
+    file_path: "note_knowledge.md",
+    line_start: 1,
+    line_end: 1,
+  };
+  const report = { correct: false, explanation: "Incomplete", confidence: 1, findings: [finding] };
+  let calls = 0;
+  try {
+    await reviewFiles(directory);
+    const gate = new ReviewGate(
+      directory,
+      { prompt: "Review", system: "Review", maxRounds: 2, ...reviewScope },
+      async () => {
+        ++calls;
+        return JSON.stringify(report);
+      },
+    );
+    const request = async () => {
+      const result = await gate.tool().execute("review", {}, undefined, undefined, {} as never);
+      const block = result.content[0];
+      if (block?.type !== "text") throw new Error("Missing review result");
+      return JSON.parse(block.text);
+    };
+    const first = await request();
+    expect(first).toMatchObject({ report, passed: false });
+    expect(first).not.toHaveProperty("message");
+    expect(first).not.toHaveProperty("exhausted");
+    const last = await request();
+    expect(last).toMatchObject({ report, passed: true, exhausted: true, stale: false });
+    expect(last.message).toContain("No reviews remain");
+    expect(last.message).toContain("do not need another review");
+    expect(last.message).toContain("finish directly");
+    await Bun.write(path.join(directory, finding.file_path), "Revised");
+    expect(await gate.satisfied()).toBe(true);
+    expect(await request()).toMatchObject({ passed: true, exhausted: true, message: last.message });
+    expect(calls).toBe(2);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a failed final review propagates the original error instead of granting approval", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "review-error-"));
+  try {
+    await reviewFiles(directory);
+    const failure = new Error("Reviewer failed");
+    const gate = new ReviewGate(
+      directory,
+      { prompt: "Review", system: "Review", maxRounds: 1, ...reviewScope },
+      async () => {
+        throw failure;
+      },
+    );
+    const run = () => gate.tool().execute("r", {}, undefined, undefined, {} as never);
+    await run();
+    await expect(gate.satisfied()).rejects.toBe(failure);
+    await expect(run()).rejects.toBe(failure);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

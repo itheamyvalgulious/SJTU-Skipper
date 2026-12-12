@@ -181,6 +181,6 @@ class PreferencePlugin(Plugin):
                 "isError": True,
             }
         return {
-            "content": [{"type": "text", "text": "已提交偏好建议，等待确认．"}],
+            "content": [],
             "details": {"id": suggestion},
         }

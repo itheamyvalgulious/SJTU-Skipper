@@ -122,10 +122,9 @@ def _record(plugin, context: dict[str, Any]) -> dict[str, Any]:
     except LearningError as error:
         return _error(error)
     return {
-        "content": [{"type": "text", "text": "已保存学情记录．"}],
+        "content": [],
         "details": {
             "record_id": saved["id"],
             "created": saved["created"],
-            "status": "saved",
         },
     }

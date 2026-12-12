@@ -179,14 +179,15 @@ class SchedulerEngine:
                 or not replace_completed
             ):
                 raise RuntimeError("phase already exists")
-            downstream = self._downstream(class_id, phase) - {phase}
-            if existing is not None and any(
-                record.class_id == class_id
-                and record.phase in downstream
-                and record.state != TaskState.COMPLETED
-                for record in self._phases.values()
-            ):
-                raise RuntimeError("Cannot replace output used by an active phase")
+            if existing is not None:
+                downstream = self._downstream(class_id, phase) - {phase}
+                if any(
+                    record.class_id == class_id
+                    and record.phase in downstream
+                    and record.state != TaskState.COMPLETED
+                    for record in self._phases.values()
+                ):
+                    raise RuntimeError("Cannot replace output used by an active phase")
             record = PhaseRecord(
                 class_id=class_id,
                 phase=phase,
@@ -230,10 +231,12 @@ class SchedulerEngine:
         group_ids = {group.id for group in groups}
         if len(group_ids) != len(groups):
             raise ValueError("duplicate group id")
+        graph = {}
         for group in groups:
-            if set(group.depends_on) - group_ids:
+            dependencies = set(group.depends_on)
+            if not dependencies <= group_ids:
                 raise ValueError("unknown group dependency")
-        graph = {g.id: set(g.depends_on) for g in groups}
+            graph[group.id] = dependencies
         visited: set[str] = set()
         active: set[str] = set()
 
@@ -323,14 +326,24 @@ class SchedulerEngine:
         self._workers.add(worker)
         worker.start()
 
+    def _dependencies_ready(self, key: PhaseKey, phase: PhaseRecord) -> bool:
+        for name in phase.depends_on:
+            dependency = self._phases.get(PhaseKey(class_id=key.class_id, phase=name))
+            if (
+                dependency is None
+                or dependency.state != TaskState.COMPLETED
+                or dependency.meta.get("cancelled")
+            ):
+                return False
+        return True
+
     def _schedule(self) -> None:
         with self._lock:
             if self._stopping or not self._started:
                 return
             used = {pool_id: pool["used"] for pool_id, pool in self._pools.items()}
             blocked = []
-            for phase in self._phases.values():
-                key = PhaseKey(class_id=phase.class_id, phase=phase.phase)
+            for key, phase in self._phases.items():
                 if (
                     not phase.groups
                     and key in self._specs
@@ -360,17 +373,7 @@ class SchedulerEngine:
                 if key in self._initializing:
                     continue
                 if key not in self._specs:
-                    if any(
-                        (
-                            dependency := self._phases.get(
-                                PhaseKey(class_id=key.class_id, phase=dep)
-                            )
-                        )
-                        is None
-                        or dependency.state != TaskState.COMPLETED
-                        or dependency.meta.get("cancelled")
-                        for dep in phase.depends_on
-                    ):
+                    if not self._dependencies_ready(key, phase):
                         blocked.append(f"{key.class_id}/{key.phase}")
                         continue
                     factory = self._factories.get(key.phase)
@@ -402,29 +405,17 @@ class SchedulerEngine:
                 ) and not any(active_key == key for active_key, _ in self._active):
                     phase.state = TaskState.COMPLETED
                     continue
-                if any(
-                    (
-                        dependency := self._phases.get(
-                            PhaseKey(class_id=key.class_id, phase=dep)
-                        )
-                    )
-                    is None
-                    or dependency.state != TaskState.COMPLETED
-                    or dependency.meta.get("cancelled")
-                    for dep in phase.depends_on
-                ):
+                if not self._dependencies_ready(key, phase):
                     blocked.append(f"{key.class_id}/{key.phase}: 前置阶段未完成")
                     continue
-                specs = self._specs.get(key, {})
+                specs = self._specs[key]
+                completed_groups = {
+                    g.id for g in phase.groups if g.state == TaskState.COMPLETED
+                }
                 for group in phase.groups:
                     if group.state != TaskState.PENDING:
                         continue
-                    if any(step.error for step in group.steps):
-                        blocked.extend(step.error for step in group.steps if step.error)
-                        continue
-                    if not set(group.depends_on) <= {
-                        g.id for g in phase.groups if g.state == TaskState.COMPLETED
-                    }:
+                    if not completed_groups.issuperset(group.depends_on):
                         blocked.append(
                             f"{key.class_id}/{key.phase}/{group.id}: 前置步骤组未完成"
                         )
@@ -478,9 +469,9 @@ class SchedulerEngine:
                                 quotas[pool_id] = quotas.get(pool_id, 0) + max(
                                     0, amount
                                 )
-                            group.steps[len(contexts) - 1].quota = dict(quota)
+                            step_record.quota = dict(quota)
                         except Exception as exc:  # noqa: BLE001
-                            group.steps[len(contexts) - 1].error = str(exc)
+                            step_record.error = str(exc)
                             break
                     if any(step.error for step in group.steps):
                         channel.close_all()
@@ -501,16 +492,18 @@ class SchedulerEngine:
                         channel.close_all()
                         continue
                     try:
-                        for workspace in workspaces:
+                        for index, workspace in enumerate(workspaces):
                             workspace.prepare()
                     except Exception as exc:  # noqa: BLE001
-                        group.steps[workspaces.index(workspace)].error = str(exc)
+                        group.steps[index].error = str(exc)
                         for prepared in workspaces:
                             prepared.cleanup()
                         channel.close_all()
                         blocked.append(str(exc))
                         continue
-                    resources = self._resources.setdefault(key, PhaseResources())
+                    resources = self._resources.get(key)
+                    if resources is None:
+                        self._resources[key] = resources = PhaseResources()
                     for context in contexts:
                         context.resources = resources
                     for pool_id, amount in quotas.items():
@@ -903,7 +896,7 @@ class SchedulerEngine:
             ]
             if set(order) != set(expected) or len(order) != len(expected):
                 raise ValueError("order must be a permutation of active phases")
-            self._phase_order = list(order)
+            self._phase_order = order
             self._persist_locked()
         self._schedule()
         return self.snapshot()
@@ -914,11 +907,10 @@ class SchedulerEngine:
         while changed:
             changed = False
             for record in self._phases.values():
-                upstream = set(record.depends_on)
                 if (
                     record.class_id == class_id
                     and record.phase not in names
-                    and names.intersection(upstream)
+                    and not names.isdisjoint(record.depends_on)
                 ):
                     names.add(record.phase)
                     changed = True
@@ -950,28 +942,29 @@ class SchedulerEngine:
         self, class_id: str, phase: str, step_id: str, rel_path: str
     ) -> bytes | None:
         with self._lock:
-            workspaces = [
-                ws
-                for (key, _), (_, _, workspaces, _) in self._active.items()
-                if key == PhaseKey(class_id=class_id, phase=phase)
-                for ws in workspaces
-                if ws.step_id == step_id
-            ]
-            for workspace in workspaces:
-                result = workspace.read_draft(rel_path)
-                if result is not None:
-                    return result
+            if not self._active:
+                return None
+            key = PhaseKey(class_id=class_id, phase=phase)
+            for (active_key, _), (_, _, workspaces, _) in self._active.items():
+                if active_key != key:
+                    continue
+                for workspace in workspaces:
+                    if workspace.step_id == step_id:
+                        result = workspace.read_draft(rel_path)
+                        if result is not None:
+                            return result
         return None
 
     def snapshot(self) -> SchedulerStateSnapshot:
         with self._lock:
-            return SchedulerStateSnapshot(
-                pools=self.list_pools(),
-                phase_order=list(self._phase_order),
-                phases=[
-                    record.model_copy(deep=True) for record in self._phases.values()
-                ],
-            )
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> SchedulerStateSnapshot:
+        return SchedulerStateSnapshot(
+            pools=self.list_pools(),
+            phase_order=list(self._phase_order),
+            phases=[record.model_copy(deep=True) for record in self._phases.values()],
+        )
 
     def _persist(self) -> None:
         with self._lock:
@@ -979,11 +972,7 @@ class SchedulerEngine:
 
     def _persist_locked(self) -> None:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
-        snapshot = SchedulerStateSnapshot(
-            pools=self.list_pools(),
-            phase_order=list(self._phase_order),
-            phases=[record.model_copy(deep=True) for record in self._phases.values()],
-        )
+        snapshot = self._snapshot_locked()
         temp = self._state_path.with_suffix(".tmp")
         temp.write_text(snapshot.model_dump_json(), encoding="utf-8")
         temp.replace(self._state_path)

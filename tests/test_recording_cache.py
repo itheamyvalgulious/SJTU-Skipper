@@ -15,27 +15,28 @@ from core.scheduler import (
     StepContext,
 )
 from core.scheduler.models import CancellationEvent
-from plugins.input.plugin import _INPUT_SETTINGS, InputPlugin
+from plugins.input.plugin import InputPlugin, InputService
+from plugins.prepare.plugin import _PREPARE_SETTINGS, PrepareService
 from tests.support import FakeSettings
 
 
 def make_plugin(tmp_path):
-    plugin = InputPlugin()
-    plugin._lock = threading.RLock()
-    plugin._closed = False
-    plugin._settings = FakeSettings(
-        {"prepare.download_chunk_seconds": 5}, specs=_INPUT_SETTINGS
+    settings = FakeSettings(
+        {"prepare.download_chunk_seconds": 5}, specs=_PREPARE_SETTINGS
     )
     scheduler = SchedulerEngine(tmp_path)
-    scheduler.register_pool("input", "download", "Download", default_limit=2)
-    scheduler.register_pool("input", "ffmpeg", "Media", default_limit=2)
-    plugin._ctx = SimpleNamespace(
+    scheduler.register_pool("prepare", "download", "Download", default_limit=2)
+    scheduler.register_pool("prepare", "ffmpeg", "Media", default_limit=2)
+    ctx = SimpleNamespace(
         data_dir=tmp_path,
         scheduler=scheduler,
         service=lambda name: None,
         events=SimpleNamespace(emit=lambda *args, **kwargs: None),
     )
-    return plugin
+    source = InputPlugin()
+    source._ctx = ctx
+    ctx.require = {"settings": settings, "input": InputService(source)}.__getitem__
+    return PrepareService(ctx)
 
 
 def recording_meta():
@@ -94,7 +95,7 @@ def test_chunks_share_streaming_source_and_close_cache(tmp_path, monkeypatch, fa
             raise subprocess.CalledProcessError(1, command)
         return SimpleNamespace(stdout=b"")
 
-    monkeypatch.setattr("plugins.input.plugin.MediaDownloader.start", start)
+    monkeypatch.setattr("plugins.input.download.MediaDownloader.start", start)
     monkeypatch.setattr(StepContext, "run_process", run)
     engine = plugin._ctx.scheduler
     engine._on_state_change = lambda state: (
@@ -136,7 +137,7 @@ def test_chunks_share_streaming_source_and_close_cache(tmp_path, monkeypatch, fa
 def test_recording_run_reuses_complete_cache(tmp_path, monkeypatch):
     plugin = make_plugin(tmp_path)
     meta = recording_meta()
-    cached = plugin._recording_path(meta, 0, meta["sources"][0])
+    cached = plugin._input.cache_path(meta, 0, meta["sources"][0])
     cached.parent.mkdir(parents=True)
     cached.write_bytes(b"complete recording")
     commands = []
@@ -175,7 +176,7 @@ def test_recording_probe_reuses_cache_with_renewed_signed_url(tmp_path, monkeypa
         "sources": ["https://video.test/part?token=new"],
         "videos": ["v1"],
     }
-    path = plugin._recording_path(meta, 0, "https://video.test/part?token=old")
+    path = plugin._input.cache_path(meta, 0, "https://video.test/part?token=old")
     path.parent.mkdir(parents=True)
     path.write_bytes(b"original media")
     commands = []

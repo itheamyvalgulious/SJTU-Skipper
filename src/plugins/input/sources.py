@@ -48,6 +48,11 @@ def _decode(command: list[str], ctx: StepContext, *, video=False):
         remove()
 
 
+def _seek(command: list[str], start: float) -> None:
+    index = command.index("-i")
+    command[index:index] = ["-seek_timestamp", "1", "-ss", str(start)]
+
+
 def read_video(
     path: str,
     start: float,
@@ -60,12 +65,7 @@ def read_video(
     from plugins.vlm.plugin import VideoFrame
 
     command = build_video_cmd(path, fps=fps, width=0, extra_args=["-t", str(duration)])
-    command[command.index("-i") : command.index("-i")] = [
-        "-seek_timestamp",
-        "1",
-        "-ss",
-        str(start),
-    ]
+    _seek(command, start)
     with closing(_decode(command, ctx, video=True)) as decoded:
         for index, image in enumerate(decoded):
             yield VideoFrame(image, offset + index / fps)
@@ -73,12 +73,7 @@ def read_video(
 
 def read_audio(path: str, start: float, duration: float, *, ctx: StepContext):
     command = build_audio_cmd(path, extra_args=["-t", str(duration)])
-    command[command.index("-i") : command.index("-i")] = [
-        "-seek_timestamp",
-        "1",
-        "-ss",
-        str(start),
-    ]
+    _seek(command, start)
     remaining = round(duration * 16000) * 2
     pending = b""
     with closing(_decode(command, ctx)) as decoded:
@@ -301,30 +296,27 @@ class FFmpegSource:
                 live=True,
             )
         )
-        samples = []
+        # The window is capped at the interval, so only one can be open.
+        sampler = None
         next_start = 0.0
         index = 0
         try:
             for image in _video_frames(process.stdout, self.ctx):
                 stamp = index / self.fps
                 if stamp >= next_start:
-                    samples.append(
-                        FrameSampler(
-                            next_start,
-                            next_start + self.video_seconds,
-                            self.max_frames,
-                            last_only=not self.fusion or self.max_frames in (1, 2),
-                        )
+                    sampler = FrameSampler(
+                        next_start,
+                        next_start + self.video_seconds,
+                        self.max_frames,
+                        last_only=not self.fusion or self.max_frames in (1, 2),
                     )
                     next_start += self.video_interval
-                for sampler in samples:
-                    if sampler.start <= stamp < sampler.end:
-                        sampler.add(stamp, image)
+                if sampler is not None and sampler.start <= stamp < sampler.end:
+                    sampler.add(stamp, image)
                 index += 1
                 received = index / self.fps
                 self._report_received(received)
-                while samples and received >= samples[0].end:
-                    sampler = samples.pop(0)
+                if sampler is not None and received >= sampler.end:
                     if not channel.put(
                         {
                             "frames": sampler.frames,
@@ -335,16 +327,16 @@ class FFmpegSource:
                     ):
                         self.stop()
                         return
-            for sampler in samples:
-                if sampler.frames and not self.ctx.is_cancelled():
-                    channel.put(
-                        {
-                            "frames": sampler.frames,
-                            "start": sampler.start,
-                            "end": index / self.fps,
-                        },
-                        self.ctx.cancel_event,
-                    )
+                    sampler = None
+            if sampler is not None and sampler.frames and not self.ctx.is_cancelled():
+                channel.put(
+                    {
+                        "frames": sampler.frames,
+                        "start": sampler.start,
+                        "end": index / self.fps,
+                    },
+                    self.ctx.cancel_event,
+                )
             code = process.wait()
             if code and not self.ctx.is_cancelled():
                 raise OSError(f"Video decoder exited with status {code}")

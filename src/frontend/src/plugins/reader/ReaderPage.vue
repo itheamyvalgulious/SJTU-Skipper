@@ -33,11 +33,10 @@ type DocumentItem = DocEntry;
 const classId = computed(() => props.classId ?? appStore.state.selectedClassId);
 const documents = ref<DocumentItem[]>([]);
 const selectedPath = ref("");
-const content = ref<DocumentContentResponse>({
-  markdown: "",
-  qa_items: [],
-  readonly: false,
-});
+function emptyContent(): DocumentContentResponse {
+  return { markdown: "", graph_versions: {}, qa_items: [], readonly: false };
+}
+const content = ref<DocumentContentResponse>(emptyContent());
 const loading = ref(false);
 const error = ref("");
 const selectedText = ref("");
@@ -46,14 +45,13 @@ const selectedAfter = ref("");
 const selectedDoc = computed(() => documents.value.find((item) => item.key === selectedPath.value));
 const markdown = computed(() => content.value.markdown);
 const qaItems = computed(() => content.value.qa_items);
-const actions = computed(() => selectionActions);
 
 const documentGroups = computed(() => groupDocuments(documents.value));
-const selectedGroup = computed(() =>
-  documentGroups.value.find(
-    (group) => group.key === (selectedDoc.value && documentGroupKey(selectedDoc.value)),
-  ),
-);
+const selectedGroup = computed(() => {
+  if (!selectedDoc.value) return;
+  const key = documentGroupKey(selectedDoc.value);
+  return documentGroups.value.find((group) => group.key === key);
+});
 function selectGroup(key: string): void {
   const group = documentGroups.value.find((item) => item.key === key);
   const category = selectedDoc.value && documentCategory(selectedDoc.value);
@@ -73,7 +71,7 @@ async function loadDocuments(): Promise<void> {
   const requestedClassId = classId.value;
   if (!classId.value) {
     documents.value = [];
-    content.value = { markdown: "", qa_items: [], readonly: false };
+    content.value = emptyContent();
     return;
   }
   try {
@@ -83,7 +81,7 @@ async function loadDocuments(): Promise<void> {
     );
     if (requestedClassId !== classId.value) return;
     documents.value = [...response.published, ...response.chunks, ...response.drafts];
-    if (!documents.value.some((item) => item.key === selectedPath.value))
+    if (!selectedDoc.value)
       selectedPath.value =
         documents.value.find((item) => item.key === props.activeKey)?.key ??
         documentGroups.value[0]?.documents[0]?.key ??
@@ -96,7 +94,7 @@ async function loadDocuments(): Promise<void> {
 async function loadContent(): Promise<void> {
   const doc = selectedDoc.value;
   if (!doc || !classId.value) {
-    content.value = { markdown: "", qa_items: [], readonly: false };
+    content.value = emptyContent();
     return;
   }
   const requestedKey = `${classId.value}:${doc.key}`;
@@ -220,6 +218,22 @@ const baseUrl = computed(() => {
   if (!doc?.phase || doc.source_kind === "draft") return undefined;
   return `/api/files/${encodeURIComponent(classId.value)}/${encodeURIComponent(doc.phase)}/${doc.path.split("/").map(encodeURIComponent).join("/")}`;
 });
+const graphUrls = computed(() => {
+  const doc = selectedDoc.value;
+  if (
+    doc?.phase !== "note" ||
+    !(doc.source_kind === "published" || (doc.source_kind === "draft" && doc.step_id === "write"))
+  )
+    return undefined;
+  const root = `/api/files/${encodeURIComponent(classId.value)}/note/`;
+  const urls: Record<string, string> = {};
+  for (const [path, version] of Object.entries(content.value.graph_versions)) {
+    const params = new URLSearchParams({ v: version });
+    if (doc.source_kind === "draft") params.set("step_id", "write");
+    urls[path] = `${root}${path.split("/").map(encodeURIComponent).join("/")}?${params}`;
+  }
+  return urls;
+});
 function publishToc(): void {
   if (!isActive.value) return;
   readerNavigation.pageId = appStore.state.activePageId;
@@ -243,7 +257,7 @@ const { schedule } = useViewUpdates(
     (event.type === "reader.updated" || event.type === "scheduler.updated") &&
     (!event.payload.class_id || event.payload.class_id === classId.value),
 );
-watch(classId, schedule, { immediate: true });
+schedule();
 watch(
   () => props.activeKey,
   (key) => {
@@ -252,6 +266,7 @@ watch(
   { immediate: true },
 );
 watch([selectedPath, classId], () => {
+  content.value = emptyContent();
   selectedText.value = "";
   asking.value = false;
   syncNavigation();
@@ -307,6 +322,7 @@ onUnmounted(() => {
         <MarkdownView
           :source="markdown"
           :base-url="baseUrl"
+          :graph-urls="graphUrls"
           :heading-prefix="headingPrefix"
           @toc="updateToc"
           :anchors="qaItems.filter((item) => !item.parent_qa_id)"
@@ -322,12 +338,12 @@ onUnmounted(() => {
           </template>
         </MarkdownView>
         <div
-          v-if="selectedText && actions.length && !content.readonly && !asking"
+          v-if="selectedText && selectionActions.length && !content.readonly && !asking"
           class="selection-popover"
           role="toolbar"
         >
           <button
-            v-for="action in actions"
+            v-for="action in selectionActions"
             :key="action.id"
             type="button"
             @click="runAction(action)"

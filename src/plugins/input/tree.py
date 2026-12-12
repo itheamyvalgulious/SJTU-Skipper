@@ -107,21 +107,32 @@ def merge_periods(
     where ``parts`` keeps the original recording dicts in chronological order.
     """
 
-    items = [r for r in recordings if parse_time(r.get("begin")) is not None]
-    items.sort(key=lambda r: parse_time(r.get("begin")) or datetime.min)
+    return _merge_periods(recordings, max_gap_minutes, max_parts, live=False)
+
+
+def _merge_periods(
+    periods: Iterable[dict[str, Any]], max_gap_minutes: int, max_parts: int, *, live: bool
+) -> list[dict[str, Any]]:
+    items = [
+        (begin, item)
+        for item in periods
+        if (begin := parse_time(item.get("begin"))) is not None
+    ]
+    items.sort(key=lambda pair: pair[0])
     max_gap = timedelta(minutes=max(0, int(max_gap_minutes)))
 
     groups: list[dict[str, Any]] = []
-    for item in items:
-        begin = parse_time(item.get("begin"))
+    for begin, item in items:
         end = parse_time(item.get("end")) or begin
-        assert begin is not None and end is not None
         if groups:
             last = groups[-1]
-            same_day = begin.date() == last["begin"].date()
             if (
-                same_day
-                and begin <= last["end"] + max_gap
+                begin.date() == last["begin"].date()
+                and (
+                    timedelta(0) <= begin - last["end"] <= max_gap
+                    if live
+                    else begin <= last["end"] + max_gap
+                )
                 and len(last["parts"]) < max(1, int(max_parts))
             ):
                 last["parts"].append(item)
@@ -223,29 +234,7 @@ def merge_live_periods(
     one.  Mirrors :func:`merge_periods` for recordings.
     """
 
-    items = [item for item in lives if parse_time(item.get("begin")) is not None]
-    items.sort(key=lambda item: parse_time(item.get("begin")) or datetime.min)
-    max_gap = timedelta(minutes=max(0, int(max_gap_minutes)))
-
-    groups: list[dict[str, Any]] = []
-    for item in items:
-        begin = parse_time(item.get("begin"))
-        end = parse_time(item.get("end")) or begin
-        assert begin is not None and end is not None
-        if groups:
-            last = groups[-1]
-            gap = begin - last["end"]
-            same_day = begin.date() == last["begin"].date()
-            if (
-                same_day
-                and timedelta(0) <= gap <= max_gap
-                and len(last["parts"]) < max(1, int(max_parts))
-            ):
-                last["parts"].append(item)
-                last["end"] = max(last["end"], end)
-                continue
-        groups.append({"parts": [item], "begin": begin, "end": end})
-    return groups
+    return _merge_periods(lives, max_gap_minutes, max_parts, live=True)
 
 
 def _live_group_child(
@@ -263,22 +252,16 @@ def _live_group_child(
     live = LiveState.LIVE in states
 
     # Open the part that is live now, else the next upcoming one, else the last.
-    active = None
-    for part, part_state in zip(parts, states):
-        if part_state == LiveState.LIVE:
-            active = part
-            break
-    if active is None:
-        for part, part_state in zip(parts, states):
-            if part_state == LiveState.UPCOMING:
-                active = part
-                break
-    if active is None:
+    if live:
+        active = parts[states.index(LiveState.LIVE)]
+    elif LiveState.UPCOMING in states:
+        active = parts[states.index(LiveState.UPCOMING)]
+    else:
         active = parts[-1]
 
     begin = group["begin"]
     end = group["end"]
-    label = f"{begin:%m-%d %H:%M}-{end:%H:%M}"
+    label = _class_label(begin, end)
     classrooms = [str(p.get("classroom", "") or "") for p in parts]
     subtitle = ", ".join(
         part

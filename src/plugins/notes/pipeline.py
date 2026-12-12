@@ -16,9 +16,13 @@ from core.scheduler import (
 from core.settings_spec import SettingsSpec, SettingType
 from core.workspace import FileWorkspace
 
+from .diagrams import Diagrams, diagram_extension
+from .frames import frame_extension
 from .prompts import (
     CHUNK,
     CHUNK_SYSTEM,
+    DIAGRAM_REVIEW,
+    DIAGRAM_WRITER,
     LABELS,
     MODE_LABELS,
     NOTE_HEADERS,
@@ -43,6 +47,7 @@ class NotesPipeline:
         self.agent = ctx.require("agent")
         self._lock = threading.RLock()
         self._active: dict[str, str] = {}
+        self._diagrams: dict[str, Diagrams] = {}
         self._closed = False
         self._live_condition = threading.Condition()
         self._live_progress = {}
@@ -55,6 +60,8 @@ class NotesPipeline:
             ("note_review", "笔记审阅"),
         ):
             ctx.llm.register_role(self.id, role, title)
+        self.agent.register_extension(self.id, frame_extension(ctx))
+        self.agent.register_extension(self.id, diagram_extension(self._diagrams.get))
         for key, default, kind, label, options, section, order in (
             (
                 "chunks_enabled",
@@ -176,12 +183,12 @@ class NotesPipeline:
     def setting(self, key):
         return self.settings.get(key)
 
-    def _phase(self, class_id):
+    def _phase(self, class_id, phase):
         return next(
             (
                 p
                 for p in self.ctx.scheduler.snapshot().phases
-                if p.class_id == class_id and p.phase == "note"
+                if p.class_id == class_id and p.phase == phase
             ),
             None,
         )
@@ -194,16 +201,9 @@ class NotesPipeline:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Notes service is closed")
-            prepare = next(
-                (
-                    p
-                    for p in self.ctx.scheduler.snapshot().phases
-                    if p.class_id == class_id and p.phase == "prepare"
-                ),
-                None,
-            )
-            prepare_root = PhaseWorkspace(self.ctx.data_dir, class_id, "prepare")
+            prepare = self._phase(class_id, "prepare")
             if prepare is None:
+                prepare_root = PhaseWorkspace(self.ctx.data_dir, class_id, "prepare")
                 chunk_paths = {
                     name
                     for name in prepare_root.list_files()
@@ -233,6 +233,7 @@ class NotesPipeline:
                 ),
             )
             writer_reads = [FileSpec(phase="note", path="lecture_source.md")]
+            writer_reads.append(FileSpec(phase="note", path="tikz-graphs"))
             writer_reads.extend(
                 FileSpec(phase="prepare", path=name) for name in sorted(chunk_paths)
             )
@@ -250,7 +251,7 @@ class NotesPipeline:
                         "write",
                         write,
                         reads=tuple(writer_reads),
-                        writes=tuple(NOTE_HEADERS),
+                        writes=("tikz-graphs", *NOTE_HEADERS),
                         quota_fn=lambda ctx: {"llm": 1},
                     ),
                 ),
@@ -264,7 +265,8 @@ class NotesPipeline:
         def run(ctx):
             duration = end - start if end is not None else None
             ctx.report_progress(0, duration, "seconds")
-            self._chunk(ctx, index, start, end, context_start, reads)
+            records = self._material(ctx, reads)
+            self._chunk(ctx, index, start, end, context_start, records)
             if not ctx.is_cancelled() and duration is not None:
                 ctx.report_progress(duration, duration, "seconds")
 
@@ -353,18 +355,16 @@ class NotesPipeline:
             while not ctx.is_cancelled():
                 with self._live_condition:
                     progress = self._live_progress[ctx.class_id]
+                    boundary = (index + 1) * seconds
 
-                    def ready(progress=progress, index=index):
+                    def ready(progress=progress, boundary=boundary):
                         return (
                             ctx.is_cancelled()
                             or self._closed
-                            or not progress
-                            or all(value[1] for value in progress.values())
-                            or min(
-                                value[0] if not value[1] else float("inf")
-                                for value in progress.values()
+                            or all(
+                                done or received >= boundary
+                                for received, done in progress.values()
                             )
-                            >= (index + 1) * seconds
                         )
 
                     self._live_condition.wait_for(ready)
@@ -374,23 +374,17 @@ class NotesPipeline:
                     end = (
                         max((value[0] for value in progress.values()), default=0.0)
                         if final
-                        else (index + 1) * seconds
+                        else boundary
                     )
                 start = index * seconds
                 if end <= start:
                     return
-                finish = min((index + 1) * seconds, end)
+                finish = min(boundary, end)
                 names = tuple(f"chunks/{index:04d}/{name}" for name in NOTE_HEADERS)
                 if not all(published.resolve(name).is_file() for name in names):
                     records = collect_material(self.ctx, ctx.class_id)
                     self._chunk(
-                        ctx,
-                        index,
-                        start,
-                        finish,
-                        max(0, start - overlap),
-                        (),
-                        records=records,
+                        ctx, index, start, finish, max(0, start - overlap), records
                     )
                     if ctx.is_cancelled():
                         return
@@ -448,17 +442,24 @@ class NotesPipeline:
         return {"ok": True, "phase": record.model_dump()}
 
     def _source(self, ctx: StepContext):
-        records = self._material(
-            ctx,
-            (
-                FileSpec(phase="prepare", path="transcript.jsonl"),
-                FileSpec(phase="prepare", path="visual.jsonl"),
-            ),
-        )
+        records = self._material(ctx, ctx.workspace.reads)
         if not records:
             raise RuntimeError("No lecture material is available")
+        parts = ()
+        media = self.ctx.service("input")
+        if media is not None:
+            try:
+                meta = media.get_class(ctx.class_id, resolve_media=False)
+                if meta.get("mode") == "live":
+                    media.recording_path(ctx.class_id, 1)
+                    parts = ({"start": 0, "end": float("inf")},)
+                else:
+                    parts = meta.get("parts", ())
+            except (KeyError, OSError, ValueError):
+                # Material remains usable without local recording metadata.
+                pass
         ctx.workspace.path("lecture_source.md").write_text(
-            render(records), encoding="utf-8"
+            render(records, parts=parts), encoding="utf-8"
         )
 
     def _run_agent(
@@ -469,6 +470,7 @@ class NotesPipeline:
         system: str,
         prompt: str,
         review=None,
+        diagrams: Diagrams | None = None,
     ):
         with self._lock:
             if self._closed or ctx.is_cancelled():
@@ -488,12 +490,16 @@ class NotesPipeline:
             }
             session = self.agent.create_session(**arguments)
             self._active[session.id] = ctx.class_id
+            if diagrams is not None:
+                self._diagrams[session.id] = diagrams
         remove_cancel = ctx.on_cancel(lambda: self.agent.cancel(session.id))
 
         def on_event(event):
             if ctx.is_cancelled():
                 self.agent.cancel(session.id)
             if event.type == AgentEventType.FILE:
+                if diagrams is not None:
+                    diagrams.changed(event.data["file"])
                 self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
 
         try:
@@ -502,16 +508,16 @@ class NotesPipeline:
                 raise RuntimeError(result.error)
             if review and not result.review_passed:
                 raise RuntimeError("The saved notes do not have a passing review")
-            return result
         finally:
             remove_cancel()
-            self.agent.close(session.id)
             with self._lock:
                 self._active.pop(session.id, None)
+                self._diagrams.pop(session.id, None)
+            if diagrams is not None:
+                diagrams.close()
+            self.agent.close(session.id)
 
-    def _chunk(self, ctx, index, start, end, context_start, reads, *, records=None):
-        if records is None:
-            records = self._material(ctx, reads)
+    def _chunk(self, ctx, index, start, end, context_start, records):
         if end is None:
             end = max(
                 (float(row.get("end") or row.get("start") or 0) for row in records),
@@ -539,11 +545,12 @@ class NotesPipeline:
             files[name] = ctx.workspace.path(name)
             files[name].write_text(content, encoding="utf-8")
         readonly = tuple(files)
+        directory = ctx.workspace.path(f"chunks/{index:04d}")
+        directory.mkdir(parents=True, exist_ok=True)
         for name, header in NOTE_HEADERS.items():
-            files[name] = ctx.workspace.path(f"chunks/{index:04d}/{name}")
-            files[name].parent.mkdir(parents=True, exist_ok=True)
+            files[name] = directory / name
             files[name].write_text(header, encoding="utf-8")
-        ctx.workspace.path(f"chunks/{index:04d}/interval.json").write_text(
+        (directory / "interval.json").write_text(
             json.dumps({"start": start, "end": end}), encoding="utf-8"
         )
         if core:
@@ -571,6 +578,10 @@ class NotesPipeline:
             files[name] = ctx.workspace.path(name)
             if not files[name].is_file():
                 files[name].write_text(header, encoding="utf-8")
+        diagrams = Diagrams(
+            ctx, lambda: self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
+        )
+        files["tikz-graphs/*.tex"] = diagrams.root
         scope = note_scope(str(self.setting("notes.generation_mode")))
         supplement = supplement_scope(str(self.setting("notes.supplement_level")))
         requirements = f"{scope}\n\n{supplement}"
@@ -579,7 +590,7 @@ class NotesPipeline:
             review = {
                 "prompt": REVIEW,
                 "role": "note_review",
-                "system": f"{self.setting('notes.reviewer_prompt')}\n\n{requirements}",
+                "system": f"{self.setting('notes.reviewer_prompt')}\n\n{requirements}\n\n{DIAGRAM_REVIEW}",
                 "maxRounds": int(self.setting("notes.review_max_rounds")),
                 "targets": list(NOTE_HEADERS),
                 "sources": ["lecture_source.md"],
@@ -593,11 +604,13 @@ class NotesPipeline:
             ctx,
             FileWorkspace(files, readonly=readonly),
             "note_writer",
-            f"{self.setting('notes.system_prompt')}\n\n{requirements}",
+            f"{self.setting('notes.system_prompt')}\n\n{requirements}\n\n{DIAGRAM_WRITER}",
             prompt,
             review,
+            diagrams,
         )
         self._validate(files)
+        diagrams.finish()
         self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
 
     @staticmethod
@@ -612,7 +625,7 @@ class NotesPipeline:
             raise RuntimeError("The note agent produced no body text")
 
     def status(self, class_id=None):
-        phase = self._phase(class_id) if class_id else None
+        phase = self._phase(class_id, "note") if class_id else None
         return {
             "generation_state": GenerationState.GENERATING
             if phase and phase.state != TaskState.COMPLETED
@@ -645,6 +658,7 @@ class NotesPipeline:
         with self._lock:
             self._closed = True
             sessions = tuple(self._active)
+        self.agent.unregister_extensions(self.id)
         with self._live_condition:
             self._live_condition.notify_all()
         for session in sessions:

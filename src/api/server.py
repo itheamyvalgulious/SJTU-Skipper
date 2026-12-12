@@ -6,17 +6,18 @@ import logging
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx2
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from config import SHUTDOWN_TIMEOUT
+from core.events import Event
 from core.runtime import Runtime
 from core.services import ServiceNotFound
 
@@ -105,18 +106,6 @@ def _stop_runtime(runtime: Runtime, timeout: float = SHUTDOWN_TIMEOUT) -> None:
         logger.warning("runtime stop still running after %ss", timeout)
 
 
-def _json(value: Any) -> Any:
-    if hasattr(value, "model_dump"):
-        return value.model_dump(mode="json")
-    if is_dataclass(value):
-        return _json(asdict(value))
-    if isinstance(value, dict):
-        return {str(k): _json(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json(v) for v in value]
-    return value
-
-
 def _call(service: Any, method: str, *args: Any, **kwargs: Any) -> Any:
     func = getattr(service, method, None)
     if func is None:
@@ -144,22 +133,22 @@ def _service(runtime: Runtime, name: str) -> Any:
 
 def create_app(runtime: Runtime) -> FastAPI:
     clients: set[WebSocket] = set()
-    lock = threading.Lock()
     event_loop: asyncio.AbstractEventLoop | None = None
 
-    def publish(payload: dict[str, Any]) -> None:
+    def publish(event: Event) -> None:
         if event_loop is None:
             return
 
         async def send() -> None:
-            with lock:
-                current = list(clients)
-            for ws in current:
+            if not clients:
+                return
+            data = event.get("state") if event.type == "scheduler.updated" else event.payload
+            payload = {"type": event.type, "payload": jsonable_encoder(data)}
+            for ws in tuple(clients):
                 try:
                     await ws.send_json(payload)
                 except (WebSocketDisconnect, OSError, RuntimeError):
-                    with lock:
-                        clients.discard(ws)
+                    clients.discard(ws)
 
         asyncio.run_coroutine_threadsafe(send(), event_loop)
 
@@ -175,33 +164,19 @@ def create_app(runtime: Runtime) -> FastAPI:
         )
         if owns:
             runtime.start()
-        subscriptions = []
-        for topic, event_type in (
-            ("scheduler.updated", "scheduler.updated"),
-            ("scheduler.progress", "scheduler.progress"),
-            ("agent.log.updated", "agent.log.updated"),
-            ("reader.updated", "reader.updated"),
-            ("stt.updated", "stt.updated"),
-            ("vlm.updated", "vlm.updated"),
-            ("settings.updated", "settings.updated"),
-            ("toast", "toast"),
-        ):
-            subscriptions.append(
-                runtime.bus.on(
-                    topic,
-                    lambda event, t=event_type: publish(
-                        {
-                            "type": t,
-                            "payload": _json(
-                                event.get("state")
-                                if t == "scheduler.updated"
-                                else dict(event.payload)
-                            ),
-                        }
-                    ),
-                    plugin_id="server",
-                )
+        subscriptions = [
+            runtime.bus.on(topic, publish, plugin_id="server")
+            for topic in (
+                "scheduler.updated",
+                "scheduler.progress",
+                "agent.log.updated",
+                "reader.updated",
+                "stt.updated",
+                "vlm.updated",
+                "settings.updated",
+                "toast",
             )
+        ]
         try:
             yield
         finally:
@@ -229,20 +204,20 @@ def create_app(runtime: Runtime) -> FastAPI:
         return {
             "plugins": list(runtime.plugins.loaded),
             "classes": classes,
-            "scheduler": _json(runtime.scheduler.snapshot()),
+            "scheduler": jsonable_encoder(runtime.scheduler.snapshot()),
         }
 
     @app.get("/api/scheduler/state", response_model=SchedulerState)
     def scheduler_state() -> Any:
-        return _json(runtime.scheduler.snapshot())
+        return runtime.scheduler.snapshot()
 
     @app.post("/api/scheduler/phases/reorder", response_model=SchedulerState)
     def reorder(req: ReorderPhasesRequest) -> Any:
-        return _json(_call(runtime.scheduler, "reorder_phases", req.order))
+        return _call(runtime.scheduler, "reorder_phases", req.order)
 
     @app.post("/api/scheduler/phases/{class_id}/{phase}/cancel")
     def cancel_phase(class_id: str, phase: str) -> Any:
-        return _json(_call(runtime.scheduler, "cancel_phase", class_id, phase))
+        return _call(runtime.scheduler, "cancel_phase", class_id, phase)
 
     @app.delete("/api/scheduler/classes/{class_id}/phases/{phase}/output")
     def clear_output(class_id: str, phase: str) -> dict[str, bool]:
@@ -260,7 +235,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def input_tree() -> Any:
-        return _json(_call(_service(runtime, "input"), "get_tree"))
+        return _call(_service(runtime, "input"), "get_tree")
 
     @app.post(
         "/api/input/refresh",
@@ -268,7 +243,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def input_refresh() -> Any:
-        return _json(_call(_service(runtime, "input"), "refresh_tree"))
+        return _call(_service(runtime, "input"), "refresh_tree")
 
     @app.get(
         "/api/input/courses/{course_id}/classes",
@@ -276,14 +251,12 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def input_course_classes(course_id: str) -> Any:
-        return _json(_call(_service(runtime, "input"), "get_course_classes", course_id))
+        return _call(_service(runtime, "input"), "get_course_classes", course_id)
 
     @app.get("/api/input/classes/{class_id}")
     def input_class(class_id: str, resolve_media: bool = True) -> Any:
         _safe_component(class_id)
-        return _json(
-            _call(_service(runtime, "input"), "get_class", class_id, resolve_media)
-        )
+        return _call(_service(runtime, "input"), "get_class", class_id, resolve_media)
 
     @app.get("/api/input/classes/{class_id}/media")
     def input_local_media(class_id: str, part: int = 0) -> FileResponse:
@@ -302,18 +275,16 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=404, detail="Media file not found")
         return FileResponse(media)
 
-    @app.post("/api/input/classes/{class_id}/start")
-    def input_start(class_id: str, req: StartClassRequest) -> Any:
+    @app.post("/api/prepare/classes/{class_id}/start")
+    def prepare_start(class_id: str, req: StartClassRequest) -> Any:
         _safe_component(class_id)
-        return _json(
-            _call(_service(runtime, "input"), "start_class", class_id, req.auto_note)
+        return _call(
+            _service(runtime, "prepare"), "start_class", class_id, req.auto_note
         )
 
-    @app.post("/api/input/manual")
-    def input_manual(req: ManualSourceRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "input"), "create_manual", **req.model_dump())
-        )
+    @app.post("/api/prepare/manual")
+    def prepare_manual(req: ManualSourceRequest) -> Any:
+        return _call(_service(runtime, "prepare"), "create_manual", **req.model_dump())
 
     @app.get(
         "/api/reader/documents/{class_id}",
@@ -321,7 +292,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_none=True,
     )
     def documents(class_id: str) -> Any:
-        return _json(_call(_service(runtime, "reader"), "list_documents", class_id))
+        return _call(_service(runtime, "reader"), "list_documents", class_id)
 
     @app.get("/api/reader/content", response_model=DocumentContentResponse)
     def content(
@@ -331,51 +302,47 @@ def create_app(runtime: Runtime) -> FastAPI:
         path: str,
         step_id: str | None = None,
     ) -> Any:
-        return _json(
-            _call(
-                _service(runtime, "reader"),
-                "get_content",
-                class_id,
-                source_kind,
-                phase,
-                path,
-                step_id=step_id,
-            )
+        return _call(
+            _service(runtime, "reader"),
+            "get_content",
+            class_id,
+            source_kind,
+            phase,
+            path,
+            step_id=step_id,
         )
 
     @app.post("/api/notes/{class_id}/generate")
     def generate_notes(class_id: str, req: NoteGenerateRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "notes"), "generate", class_id, **req.model_dump())
+        return _call(
+            _service(runtime, "notes"), "generate", class_id, **req.model_dump()
         )
 
     @app.post("/api/ask/{class_id}")
     def ask(class_id: str, req: AskRequest) -> Any:
-        return _json(_call(_service(runtime, "ask"), "ask", class_id, req.model_dump()))
+        return _call(_service(runtime, "ask"), "ask", class_id, req.model_dump())
 
     @app.post("/api/ask/{class_id}/{qa_id}/collapse")
     def collapse(class_id: str, qa_id: str, req: CollapseRequest) -> Any:
-        return _json(
-            _call(
-                _service(runtime, "ask"),
-                "toggle_collapse",
-                class_id,
-                qa_id,
-                req.collapsed,
-            )
+        return _call(
+            _service(runtime, "ask"),
+            "toggle_collapse",
+            class_id,
+            qa_id,
+            req.collapsed,
         )
 
     @app.delete("/api/ask/{class_id}/{qa_id}")
     def delete_qa(class_id: str, qa_id: str) -> Any:
-        return _json(_call(_service(runtime, "ask"), "delete_qa", class_id, qa_id))
+        return _call(_service(runtime, "ask"), "delete_qa", class_id, qa_id)
 
     @app.get("/api/stt/{class_id}", response_model=STTFeedResponse)
     def stt_feed(class_id: str) -> Any:
-        return _json(_call(_service(runtime, "stt"), "get_feed", class_id))
+        return _call(_service(runtime, "stt"), "get_feed", class_id)
 
     @app.get("/api/vlm/{class_id}", response_model=VLMFeedResponse)
     def vlm_feed(class_id: str) -> Any:
-        return _json(_call(_service(runtime, "vlm"), "get_feed", class_id))
+        return _call(_service(runtime, "vlm"), "get_feed", class_id)
 
     @app.get("/api/settings", response_model=SettingsResponse)
     def settings_get() -> Any:
@@ -401,7 +368,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def llm_catalog() -> Any:
-        return _json(_call(_service(runtime, "llm"), "catalog"))
+        return _call(_service(runtime, "llm"), "catalog")
 
     @app.put(
         "/api/llm/configuration",
@@ -409,9 +376,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def llm_configure(req: LLMConfigurationRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "llm"), "configure", req.models, req.roles)
-        )
+        return _call(_service(runtime, "llm"), "configure", req.models, req.roles)
 
     @app.post(
         "/api/llm/providers",
@@ -438,7 +403,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def llm_discover(req: LLMProviderRequest) -> Any:
-        return _json(_call(_service(runtime, "llm"), "discover", req.provider))
+        return _call(_service(runtime, "llm"), "discover", req.provider)
 
     @app.put(
         "/api/llm/models",
@@ -461,36 +426,32 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.post("/api/llm/credentials")
     def llm_credentials(req: LLMCredentialsRequest) -> Any:
-        return _json(
-            _call(
-                _service(runtime, "llm"), "set_credentials", req.provider, req.api_key
-            )
+        return _call(
+            _service(runtime, "llm"), "set_credentials", req.provider, req.api_key
         )
 
     @app.delete("/api/llm/credentials/{provider}")
     def llm_credentials_delete(provider: str) -> Any:
-        return _json(_call(_service(runtime, "llm"), "delete_credentials", provider))
+        return _call(_service(runtime, "llm"), "delete_credentials", provider)
 
     @app.post("/api/llm/opencode/login", response_model=LLMLoginResponse)
     def llm_login(req: LLMLoginRequest) -> Any:
-        return _json(
-            _call(
-                _service(runtime, "llm"),
-                "opencode_login",
-                req.provider,
-                force=req.force,
-            )
+        return _call(
+            _service(runtime, "llm"),
+            "opencode_login",
+            req.provider,
+            force=req.force,
         )
 
     @app.delete("/api/llm/opencode/login", response_model=LLMLoginResponse)
     def llm_login_cancel() -> Any:
-        return _json(_call(_service(runtime, "llm"), "opencode_cancel"))
+        return _call(_service(runtime, "llm"), "opencode_cancel")
 
     @app.get("/api/learning")
     def learning_get(q: str = "") -> Any:
         service = _service(runtime, "learning")
         if q.strip():
-            return _json(_call(service, "search", q))
+            return _call(service, "search", q)
         return [
             {
                 "id": record.id,
@@ -503,35 +464,31 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.post("/api/learning")
     def learning_put(req: LearningUpsertRequest) -> Any:
-        return _json(_call(_service(runtime, "learning"), "upsert", **req.model_dump()))
+        return _call(_service(runtime, "learning"), "upsert", **req.model_dump())
 
     @app.delete("/api/learning/{record_id}")
     def learning_delete(record_id: str) -> Any:
-        return _json(_call(_service(runtime, "learning"), "delete", record_id))
+        return _call(_service(runtime, "learning"), "delete", record_id)
 
     @app.post("/api/learning/rebuild")
     def learning_rebuild() -> Any:
-        return _json(_call(_service(runtime, "learning"), "rebuild"))
+        return _call(_service(runtime, "learning"), "rebuild")
 
     @app.get("/api/preferences")
     def preferences_get() -> Any:
-        return _json(_call(_service(runtime, "preference"), "list_all"))
+        return _call(_service(runtime, "preference"), "list_all")
 
     @app.post("/api/preferences")
     def preferences_post(req: PreferenceCreateRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "preference"), "create", **req.model_dump())
-        )
+        return _call(_service(runtime, "preference"), "create", **req.model_dump())
 
     @app.post("/api/preferences/{pref_id}/resolve")
     def preferences_resolve(pref_id: str, req: PreferenceResolveRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "preference"), "resolve", pref_id, req.accept)
-        )
+        return _call(_service(runtime, "preference"), "resolve", pref_id, req.accept)
 
     @app.delete("/api/preferences/{pref_id}")
     def preferences_delete(pref_id: str) -> Any:
-        return _json(_call(_service(runtime, "preference"), "delete", pref_id))
+        return _call(_service(runtime, "preference"), "delete", pref_id)
 
     @app.get(
         "/api/agent/logs/{class_id}/{phase}/{step_id}",
@@ -542,9 +499,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(class_id)
         _safe_component(phase)
         _safe_component(step_id)
-        return _json(
-            _call(_service(runtime, "agent"), "get_log", class_id, phase, step_id)
-        )
+        return _call(_service(runtime, "agent"), "get_log", class_id, phase, step_id)
 
     @app.post("/api/agent/logs/{class_id}/{phase}/{step_id}/message")
     def agent_message(
@@ -553,15 +508,13 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(class_id)
         _safe_component(phase)
         _safe_component(step_id)
-        return _json(
-            _call(
-                _service(runtime, "agent"),
-                "send_message",
-                class_id,
-                phase,
-                step_id,
-                req.message,
-            )
+        return _call(
+            _service(runtime, "agent"),
+            "send_message",
+            class_id,
+            phase,
+            step_id,
+            req.message,
         )
 
     @app.api_route("/api/media", methods=["GET", "HEAD"])
@@ -599,7 +552,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     @app.get("/api/files/{class_id}/{phase}/{subpath:path}")
     def files(
         class_id: str, phase: str, subpath: str, step_id: str | None = None
-    ) -> FileResponse:
+    ) -> Response:
         _safe_component(class_id)
         _safe_component(phase)
         if (
@@ -608,29 +561,44 @@ def create_app(runtime: Runtime) -> FastAPI:
             or "\0" in subpath
         ):
             raise HTTPException(status_code=404, detail="file not found")
-        root = (runtime.data_dir / "classes" / class_id / "phases" / phase).resolve()
-        path = (root / subpath).resolve()
+        relative = Path(subpath)
+        graph = (
+            phase == "note"
+            and relative.parent == Path("tikz-graphs")
+            and relative.suffix == ".svg"
+        )
+        headers = None
+        if graph:
+            headers = {
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            }
         if step_id:
             data = runtime.scheduler.read_draft(class_id, phase, step_id, subpath)
             if data is None:
                 raise HTTPException(status_code=404, detail="draft not found")
-            return StreamingResponse(
-                iter([data]), media_type="application/octet-stream"
+            return Response(
+                data,
+                media_type="image/svg+xml" if graph else "application/octet-stream",
+                headers=headers,
             )
+        root = (runtime.data_dir / "classes" / class_id / "phases" / phase).resolve()
+        path = (root / subpath).resolve()
         if not str(path).startswith(str(root) + "/") or not path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
-        return FileResponse(path)
+        return FileResponse(
+            path, media_type="image/svg+xml" if graph else None, headers=headers
+        )
 
     @app.websocket("/ws")
     async def websocket(ws: WebSocket) -> None:
         await ws.accept()
-        with lock:
-            clients.add(ws)
+        clients.add(ws)
         try:
             await ws.send_json(
                 {
                     "type": "scheduler.updated",
-                    "payload": _json(runtime.scheduler.snapshot()),
+                    "payload": jsonable_encoder(runtime.scheduler.snapshot()),
                 }
             )
             while True:
@@ -638,7 +606,6 @@ def create_app(runtime: Runtime) -> FastAPI:
         except WebSocketDisconnect:
             pass
         finally:
-            with lock:
-                clients.discard(ws)
+            clients.discard(ws)
 
     return app

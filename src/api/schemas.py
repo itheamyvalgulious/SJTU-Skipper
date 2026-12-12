@@ -150,6 +150,7 @@ class ClassDocumentsResponse(APIModel):
 
 class DocumentContentResponse(APIModel):
     markdown: str = ""
+    graph_versions: dict[str, str] = Field(default_factory=dict)
     qa_items: list[QAItem] = Field(default_factory=list)
     readonly: bool = False
 

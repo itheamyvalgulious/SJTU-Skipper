@@ -404,7 +404,7 @@ class SettingsService:
             if not _values_equal(old, new):
                 self._emit_changed(key, old, new)
             self._notify(f"set:{key}")
-        return dict(pending)
+        return pending
 
     def reset(self, key: str) -> Any:
 
@@ -434,8 +434,8 @@ class SettingsService:
                 "options": list(spec.options),
                 "order": spec.order,
                 "placeholder": spec.placeholder,
-                "value": self.get(spec.key),
-                "is_set": self.get(spec.key) not in (None, ""),
+                "value": (value := self.get(spec.key)),
+                "is_set": value not in (None, ""),
             }
             for spec in self.specs()
         ]

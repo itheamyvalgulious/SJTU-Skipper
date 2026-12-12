@@ -100,7 +100,7 @@ def test_bounded_structured_retry(
             "Server disconnected without sending a response.",
             5,
         ),
-        (httpx2.RemoteProtocolError, "Invalid HTTP status line.", 1),
+        (httpx2.RemoteProtocolError, "Invalid HTTP status line.", 5),
         (httpx2.UnsupportedProtocol, "Unsupported protocol.", 1),
         (None, "invalid transcription", 1),
     ],

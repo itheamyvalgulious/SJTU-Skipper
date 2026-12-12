@@ -93,6 +93,16 @@ context.md 是左侧重叠原文，visual_history.md 是此前的板书增量．
 必须用本次课次的课堂来源核对前文笔记．
 lecture_source.md 保留截至本任务的课堂来源，可用于核对跨段依据．"""
 
+DIAGRAM_WRITER = r"""## 示意图
+抽象概念难以用文字说明时，可自行设计示意图．可删减、扩充、重排、合并或舍弃板书和课件中的图．不得把自创图说成课堂事实．没有合适的图时只写文字．
+参照原图时，按来源中的视频编号和视频内毫秒调用 get_video_frame(video_number, timestamp_ms)．先看识别窗口末段，再向后查找．若已擦除或切页，在前后两帧之间缩小范围，优先选画完的图．正文不写查图时间．取不到视频原帧时仍可依据课堂内容绘图．
+在 tikz-graphs 顶层为每幅图写一份 .tex 图源，用简短、表意的 kebab-case 名称．只写一个 tikzpicture 环境和必要的 \usetikzlibrary 声明．系统提供 amsmath、amssymb、tikz 和 xeCJK．用 render_tikz(name) 预览，修正遮挡和裁切．正文按此格式引用：![tikz-graphs/name.svg](tikz-graphs/name.svg)．"""
+
+DIAGRAM_REVIEW = """## 示意图审阅
+必须对本轮每份待查图源调用 render_tikz(name)，包括正文未引用的图源．依据课堂来源、图源、正文和渲染结果核对．不因未配图、自行简化或与板书不同扣分．
+编译或渲染失败一律判 P0，优先于其他分级规则．上轮未修复的硬错误仍判 P0．渲染成功但因文字重叠、裁切或布局混乱而不可读，判 P1．图内问题定位到 .tex 的对应行，引用错误定位到 Markdown．
+无法查看图片时仍须调用渲染工具，根据诊断、图源和正文判断，不得声称已目视检查．"""
+
 WRITER = """依据 lecture_source.md 生成三份完整笔记．参考底稿由 index.md 列出．
 若有 previous_notes.md，仅用同一课程较早课次的完整笔记理解术语和前置知识．
 不得用较早课次的完整笔记证明本次课次讲过某项内容．

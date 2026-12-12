@@ -84,7 +84,7 @@ async function start(): Promise<void> {
   busy.value = true;
   error.value = "";
   try {
-    await requestJson("POST", `/api/input/classes/${encodeURIComponent(classId.value)}/start`, {
+    await requestJson("POST", `/api/prepare/classes/${encodeURIComponent(classId.value)}/start`, {
       auto_note: autoNote.value,
     } satisfies StartClassRequest);
     appStore.state.schedulerState = await requestJson("GET", "/api/scheduler/state");

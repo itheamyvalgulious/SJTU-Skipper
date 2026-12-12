@@ -44,16 +44,15 @@ export function schemaMatches(schema: JsonSchema, value: SchemaValue, root: Json
   const type = schemaType(resolved, value);
   if (type === "array") return Array.isArray(value);
   if (type === "object") {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-    const record = value;
+    if (typeof value !== "object" || Array.isArray(value)) return false;
     return (
-      (resolved.required ?? []).every((key) => key in record) &&
+      (resolved.required ?? []).every((key) => key in value) &&
       Object.entries(resolved.properties ?? {}).every(
-        ([key, child]) => !(key in record) || schemaMatches(child, record[key], root),
+        ([key, child]) => !(key in value) || schemaMatches(child, value[key], root),
       )
     );
   }
-  if (type === "integer") return typeof value === "number" && Number.isInteger(value);
+  if (type === "integer") return Number.isInteger(value);
   return typeof value === type;
 }
 

@@ -202,15 +202,15 @@ const overrideSchema = computed(() =>
     providerSchema.value.properties?.modelOverrides ?? { type: "object", additionalProperties: {} },
   ),
 );
-const extensionsSchema = computed(() => ({
-  ...labelSchema(catalog.value.definition_schema),
-  properties: Object.fromEntries(
-    Object.entries(labelSchema(catalog.value.definition_schema).properties ?? {}).filter(
-      ([key]) => key !== "providers",
-    ),
-  ),
-  required: catalog.value.definition_schema.required?.filter((key) => key !== "providers"),
-}));
+const extensionsSchema = computed(() => {
+  const schema = labelSchema(catalog.value.definition_schema);
+  const { providers: _providers, ...properties } = schema.properties ?? {};
+  return {
+    ...schema,
+    properties,
+    required: catalog.value.definition_schema.required?.filter((key) => key !== "providers"),
+  };
+});
 const providerIds = computed(() => Object.keys(draft.value.models.providers).sort());
 const providerOptions = computed(() => providerIds.value.map((value) => ({ value, label: value })));
 const selectedProvider = computed(() => draft.value.models.providers[modelProvider.value]);

@@ -94,12 +94,9 @@ function preview(block: ExecutionBlock) {
     const text = blockText(block).trimEnd();
     return text.slice(text.lastIndexOf("\n") + 1);
   }
-  return (
-    blockText(block)
-      .trim()
-      .split("\n")
-      .find((line) => line.trim()) || ""
-  );
+  const text = blockText(block).trim();
+  const end = text.indexOf("\n");
+  return end < 0 ? text : text.slice(0, end);
 }
 const agents = computed(() => Object.values(log.value.agents));
 const selectedAgentId = ref("");

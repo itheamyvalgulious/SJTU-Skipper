@@ -61,7 +61,7 @@ class ServiceRegistry:
             return []
         with self._lock:
             removed = [
-                name for name, owner in list(self._owners.items()) if owner == plugin_id
+                name for name, owner in self._owners.items() if owner == plugin_id
             ]
             for name in removed:
                 self._services.pop(name, None)
@@ -88,7 +88,7 @@ class ServiceRegistry:
             )
         service = self.require(name)
         func = getattr(service, method, None)
-        if func is None or not callable(func):
+        if not callable(func):
             raise ServiceError(f"service {name!r} has no callable method {method!r}")
         return func(*args, **kwargs)
 

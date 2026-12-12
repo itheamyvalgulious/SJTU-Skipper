@@ -93,6 +93,26 @@
           python313
           uv
           ffmpeg
+          (pkgs.texliveSmall.withPackages (
+            ps: with ps; [
+              xetex
+              latex-bin
+              standalone
+              preview
+              pgf
+              amsmath
+              amsfonts
+              xcolor
+              fontspec
+              xecjk
+              fandol
+              lm
+            ]
+          ))
+          poppler-utils
+          librsvg
+          bubblewrap
+          util-linux
           pkg-config
           ty
           ruff

@@ -78,10 +78,9 @@ class TestPrompts:
 
 
 class TestTrivialBoardText:
-    def test_blank_marker_nontrivial(self):
-        # It is handled separately (== comparison); is_trivial_board_text
-        # is for hallucinated placeholder-only outputs.
-        assert not is_trivial_board_text("【黑板暂无板书】")
+    def test_empty_marker_requires_exact_match(self):
+        assert is_trivial_board_text("<NO_CHANGE>")
+        assert not is_trivial_board_text("<NO_CHANGE>\n$x=1$")
 
     def test_single_placeholder_is_trivial(self):
         assert is_trivial_board_text("![手绘示意图：复平面上的积分路径与区域]()")
@@ -114,7 +113,9 @@ class TestTrivialBoardText:
     "response,expected",
     [
         ({"content": "A theorem", "finish_reason": "stop"}, "A theorem"),
-        ({"content": "【黑板暂无板书】", "finish_reason": "stop"}, ""),
+        ({"content": "![示意图]()", "finish_reason": "stop"}, ""),
+        ({"content": "图示：两圆相交", "finish_reason": "stop"}, "图示：两圆相交"),
+        ({"content": "<NO_CHANGE>", "finish_reason": "stop"}, ""),
         ({"content": "Truncated", "finish_reason": "length"}, ""),
         ({"error": "Provider failed"}, ""),
         (
@@ -133,6 +134,7 @@ class TestTrivialBoardText:
 def test_recognition_publishes_only_complete_nonblank_output(
     tmp_path, response, expected
 ):
+    from core.class_material import read_log
     from core.scheduler import GroupChannel, StepContext, StepWorkspace
     from core.scheduler.models import CancellationEvent
     from plugins.vlm.board import BoardStore
@@ -165,6 +167,12 @@ def test_recognition_publishes_only_complete_nonblank_output(
             assert [row["text"] for row in result] == ([expected] if expected else [])
             if result:
                 assert workspace.path(result[0]["image_path"]).is_file()
+            if expected.startswith("图示："):
+                (row,) = result
+                changed = dict(row, start=2, end=3, text=expected + "，标出交点 A")
+                merged = plugin.merge_records([row, dict(row, start=1, end=2), changed])
+                plugin._write(ctx, "visual.jsonl", merged, notify=False)
+                assert read_log(workspace.path("visual.jsonl")) == [row, changed]
         assert plugin._requests == set()
     finally:
         plugin.teardown()

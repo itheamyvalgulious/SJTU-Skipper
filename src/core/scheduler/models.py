@@ -43,6 +43,15 @@ class PhaseKey(BaseModel):
         return value
 
 
+def normalize_rel_path(path: str) -> str:
+    if not path or path.startswith("/"):
+        raise ValueError("path must be a non-empty relative POSIX path")
+    normalized = posixpath.normpath(path)
+    if normalized in (".", "..") or normalized.startswith("../"):
+        raise ValueError("path must remain inside its root")
+    return normalized
+
+
 class FileSpec(BaseModel):
     phase: str
     path: str
@@ -50,12 +59,7 @@ class FileSpec(BaseModel):
     @field_validator("path")
     @classmethod
     def validate_path(cls, value: str) -> str:
-        if not value or value.startswith("/"):
-            raise ValueError("path must be a non-empty relative POSIX path")
-        normalized = posixpath.normpath(value)
-        if normalized == "." or normalized == ".." or normalized.startswith("../"):
-            raise ValueError("path must remain inside its root")
-        return normalized
+        return normalize_rel_path(value)
 
 
 class CancellationEvent(threading.Event):

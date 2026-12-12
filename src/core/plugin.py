@@ -71,10 +71,6 @@ class _ScopedEvents(EventBus):
             once=once,
         )
 
-    def once(self, event_type: Any, handler: Any, **kwargs: Any) -> Any:
-        kwargs["once"] = True
-        return self.on(event_type, handler, **kwargs)
-
 
 class _ScopedMeta(MetaRegistry):
     __slots__ = ("_scope_plugin_id",)
@@ -97,10 +93,6 @@ class _ScopedServices(ServiceRegistry):
     def get(self, name: str) -> Any | None:
         self._scope_ctx._check_access(name)
         return super().get(name)
-
-    def require(self, name: str) -> Any:
-        self._scope_ctx._check_access(name)
-        return super().require(name)
 
     def call(self, name: str, method: str, *args: Any, **kwargs: Any) -> Any:
         self._scope_ctx._check_access(name)
@@ -267,10 +259,10 @@ def resolve_plugin_spec(
         return spec, None
     if isinstance(spec, type) and issubclass(spec, Plugin):
         return _instantiate(spec, spec.__name__), None
-    if not isinstance(spec, str) or not spec.strip():
+    text = spec.strip() if isinstance(spec, str) else ""
+    if not text:
         raise PluginError(f"{spec!r} is not a plugin spec")
 
-    text = spec.strip()
     head, _, attr = text.partition(":")
     candidate = Path(head).expanduser()
     looks_like_path = (
@@ -279,45 +271,29 @@ def resolve_plugin_spec(
 
     if looks_like_path:
         module = _module_from_file(candidate)
-        if attr:
-            klass = getattr(module, attr, None)
-            if not (isinstance(klass, type) and issubclass(klass, Plugin)):
-                raise PluginError(f"{text!r}: {attr!r} is not a Plugin subclass")
-            return _instantiate(klass, text), text
-        classes = _plugin_classes(module)
-        if not classes:
-            raise PluginError(f"{text!r} defines no Plugin subclass")
-        if len(classes) > 1:
-            names = ", ".join(cls.__name__ for cls in classes)
-            raise PluginError(
-                f"{text!r} defines several Plugin classes ({names}); use 'file.py:Class'"
-            )
-        return _instantiate(classes[0], text), text
-
-    module_name = head
-    try:
-        module = importlib.import_module(module_name)
-    except ImportError as exc:
-        raise PluginError(
-            f"cannot import plugin module {module_name!r}: {exc}"
-        ) from exc
-    if reload_module:
-        module = importlib.reload(module)
+    else:
+        try:
+            module = importlib.import_module(head)
+        except ImportError as exc:
+            raise PluginError(f"cannot import plugin module {head!r}: {exc}") from exc
+        if reload_module:
+            module = importlib.reload(module)
     if attr:
         klass = getattr(module, attr, None)
         if not (isinstance(klass, type) and issubclass(klass, Plugin)):
             raise PluginError(f"{text!r}: {attr!r} is not a Plugin subclass")
         return _instantiate(klass, text), text
     classes = _plugin_classes(module)
-    if not classes:
-        raise PluginError(f"module {module_name!r} defines no Plugin subclass")
-    if len(classes) > 1:
+    if len(classes) != 1:
+        source = repr(text) if looks_like_path else f"module {head!r}"
+        if not classes:
+            raise PluginError(f"{source} defines no Plugin subclass")
         names = ", ".join(cls.__name__ for cls in classes)
+        hint = "file.py:Class" if looks_like_path else "module:Class"
         raise PluginError(
-            f"module {module_name!r} defines several Plugin classes ({names}); "
-            "use 'module:Class'"
+            f"{source} defines several Plugin classes ({names}); use {hint!r}"
         )
-    return _instantiate(classes[0], module_name), text
+    return _instantiate(classes[0], text if looks_like_path else head), text
 
 
 class PluginManager:
@@ -368,13 +344,13 @@ class PluginManager:
 
     def _make_context(self, plugin: Plugin) -> PluginContext:
         ctx = self._context_factory(plugin.id)
-        if getattr(ctx, "allowed_dependencies", None) is None:
+        if ctx.allowed_dependencies is None:
             ctx.allowed_dependencies = {
                 plugin.id,
                 *plugin.requires,
                 *plugin.optional_requires,
             }
-        if not getattr(ctx, "declared_provides", ()):
+        if not ctx.declared_provides:
             ctx.declared_provides = tuple(plugin.provides)
         return ctx
 
@@ -388,7 +364,7 @@ class PluginManager:
                 deps.append(dep)
         return deps
 
-    def _sort(self) -> list[str]:
+    def _sort(self, *, added: str | None = None) -> list[str]:
         plugins = self._plugins
         state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
         order: list[str] = []
@@ -403,50 +379,33 @@ class PluginManager:
                 raise PluginError(f"plugin dependency cycle: {cycle}")
             state[pid] = 1
             stack.append(pid)
-            plugin = plugins[pid]
-            for dep in plugin.requires:
-                if dep not in plugins:
-                    raise PluginError(f"plugin {pid!r} requires missing plugin {dep!r}")
-            for dep in self._predecessors(plugin, plugins):
-                visit(dep)
-            stack.pop()
-            state[pid] = 2
-            order.append(pid)
-
-        for pid in sorted(plugins):
-            visit(pid)
-        return order
-
-    def _check_cycle_from(self, pid: str) -> None:
-        """Reject a cycle introduced by adding/loading a single plugin."""
-
-        plugins = self._plugins
-        state: dict[str, int] = {}
-        stack: list[str] = []
-
-        def visit(current: str) -> None:
-            status = state.get(current, 0)
-            if status == 2:
-                return
-            if status == 1:
-                cycle = " -> ".join(stack[stack.index(current) :] + [current])
-                raise PluginError(f"plugin dependency cycle: {cycle}")
-            state[current] = 1
-            stack.append(current)
-            plugin = plugins.get(current)
+            if added is None:
+                plugin = plugins[pid]
+                for dep in plugin.requires:
+                    if dep not in plugins:
+                        raise PluginError(
+                            f"plugin {pid!r} requires missing plugin {dep!r}"
+                        )
+            else:
+                plugin = plugins.get(pid)
             if plugin is not None:
                 for dep in self._predecessors(plugin, plugins):
                     visit(dep)
+                if added is None:
+                    order.append(pid)
             stack.pop()
-            state[current] = 2
+            state[pid] = 2
 
-        visit(pid)
-        # A new plugin may also close a cycle through plugins that depend on it.
-        for other, plugin in plugins.items():
-            if other == pid:
-                continue
-            if pid in self._predecessors(plugin, plugins):
-                visit(other)
+        if added is None:
+            for pid in sorted(plugins):
+                visit(pid)
+        else:
+            # Hot loading checks only the affected graph, not unrelated registrations.
+            visit(added)
+            for other, plugin in plugins.items():
+                if other != added and added in self._predecessors(plugin, plugins):
+                    visit(other)
+        return order
 
     @property
     def order(self) -> list[str]:
@@ -502,7 +461,6 @@ class PluginManager:
                     return existing
             else:
                 self._plugins[pid] = plugin
-                plugin = self._plugins[pid]
                 if origin:
                     self._origins[pid] = origin
 
@@ -525,7 +483,7 @@ class PluginManager:
                 f"plugin {pid!r} requires plugins that are not loaded: {missing}"
             )
         try:
-            self._check_cycle_from(pid)
+            self._sort(added=pid)
         except PluginError:
             _rollback()
             raise

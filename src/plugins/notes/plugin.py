@@ -43,7 +43,7 @@ class NotesService:
 class NotesPlugin(Plugin):
     id = "notes"
     requires = ("settings", "agent", "reader")
-    optional_requires = ("stt", "vlm", "telemetry")
+    optional_requires = ("input", "stt", "vlm", "telemetry")
     provides = ("notes",)
 
     def setup(self, ctx):

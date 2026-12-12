@@ -131,7 +131,6 @@ class LLMPlugin(Plugin):
     provides = ("llm",)
 
     def __init__(self) -> None:
-        self._settings: Any = None
         self._runtime: RuntimeClient | None = None
         self._telemetry: Any = None
         self._unsubscribe_telemetry = None
@@ -140,13 +139,12 @@ class LLMPlugin(Plugin):
         self._login_status = ""
 
     def setup(self, ctx: PluginContext) -> None:
-        self._settings = ctx.require("settings")
+        settings = ctx.require("settings")
         ctx.scheduler.register_pool(self.id, "llm", "LLM", default_limit=32)
         self._telemetry = ctx.service("telemetry")
-        runtime = RuntimeClient(
-            ctx.data_dir, settings=self._settings, telemetry=self._telemetry
+        self._runtime = RuntimeClient(
+            ctx.data_dir, settings=settings, telemetry=self._telemetry
         )
-        self._runtime = runtime
         service = LLMService(self)
         if self._telemetry is not None:
             self._unsubscribe_telemetry = self._telemetry.on_config_change(
@@ -156,11 +154,7 @@ class LLMPlugin(Plugin):
         ctx.register_service("llm", service)
 
     def catalog(self) -> dict[str, Any]:
-        result = self._call(IPCMethod.CATALOG)
-        with self._login_lock:
-            result["login"] = self._login_state()
-            result["login_status"] = self._login_status
-        return result
+        return self._with_login_state(self._call(IPCMethod.CATALOG))
 
     def discover(self, provider: str) -> dict[str, Any]:
         return self._call(IPCMethod.DISCOVER, provider=provider)
@@ -207,11 +201,7 @@ class LLMPlugin(Plugin):
         return self._call(IPCMethod.LOGOUT, provider=provider)
 
     def opencode_login(self, provider: str, *, force: bool = False) -> dict[str, Any]:
-        result = self._start_login(provider, force=force)
-        with self._login_lock:
-            result["login"] = self._login_state()
-            result["login_status"] = self._login_status
-        return result
+        return self._with_login_state(self._start_login(provider, force=force))
 
     def opencode_cancel(self) -> dict[str, Any]:
         self._cancel_login()
@@ -251,22 +241,22 @@ class LLMPlugin(Plugin):
 
     # --------------------------------------------------------- opencode login
 
-    def _login_state(self) -> dict[str, Any] | None:
-        """What the settings page needs to finish an authorization in flight."""
-
+    def _with_login_state(self, result: dict[str, Any]) -> dict[str, Any]:
         with self._login_lock:
             login = self._login
-            if login is None:
-                return None
-            remaining = login.expires_at - time.monotonic()
-            if remaining <= 0:
-                return None
-            return {
-                "provider": login.provider,
-                "uri": login.flow.verification_uri_complete,
-                "code": login.flow.user_code,
-                "valid_for": remaining,
-            }
+            result["login"] = None
+            if (
+                login is not None
+                and (remaining := login.expires_at - time.monotonic()) > 0
+            ):
+                result["login"] = {
+                    "provider": login.provider,
+                    "uri": login.flow.verification_uri_complete,
+                    "code": login.flow.user_code,
+                    "valid_for": remaining,
+                }
+            result["login_status"] = self._login_status
+        return result
 
     def _cancel_login(self) -> None:
         with self._login_lock:
@@ -296,21 +286,18 @@ class LLMPlugin(Plugin):
                 }
             with self._login_lock:
                 login = self._login
-                active = (
+                if (
                     login is not None
                     and not force
                     and login.expires_at > time.monotonic()
-                )
-                if active and login is not None and login.provider == provider:
+                ):
                     return {
                         "ok": True,
-                        "message": "授权仍在进行．请打开授权链接并输入验证码．",
-                        "refresh": True,
-                    }
-                if active and login is not None:
-                    return {
-                        "ok": True,
-                        "message": f"{login.provider} 的授权仍在进行．请先取消授权．",
+                        "message": (
+                            "授权仍在进行．请打开授权链接并输入验证码．"
+                            if login.provider == provider
+                            else f"{login.provider} 的授权仍在进行．请先取消授权．"
+                        ),
                         "refresh": True,
                     }
                 if login is not None:

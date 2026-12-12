@@ -22,12 +22,11 @@ from __future__ import annotations
 
 import base64
 import io
-import logging
 import os
 import threading
 import wave
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
@@ -44,25 +43,15 @@ from .client import (
 from .credentials import GoogleTokenProvider
 from .errors import STTError
 
-logger = logging.getLogger("lecture_agent.plugin.stt")
-
 DEFAULT_LOCATION = "us"
 DEFAULT_MODEL = "chirp_3"
-# ``chirp_*`` models are not served from the ``global`` endpoint; they live in
-# regional ones.  When a chirp model is paired with ``global`` we retry against
-# this region before giving up.
-CHIRP_FALLBACK_LOCATION = "us"
-# Last-resort model: it exists in every location and supports the languages we
-# care about (including cmn-Hans-CN), so transcripts keep flowing even when the
-# requested model/region pair is rejected.
-FALLBACK_MODEL = "long"
 # v2 synchronous Recognize accepts one payload of at most ~60 seconds.
 MAX_WINDOW_SECONDS = 55.0
 
 MODEL_OPTIONS: tuple[tuple[str, str], ...] = (
     (DEFAULT_MODEL, "chirp_3（最新多语言模型，推荐）"),
     ("chirp_2", "chirp_2（上一代多语言模型）"),
-    (FALLBACK_MODEL, "long（长音频）"),
+    ("long", "long（长音频）"),
     ("short", "short（短音频）"),
     ("telephony", "telephony（电话音频）"),
     ("telephony_short", "telephony_short（电话短音频）"),
@@ -102,20 +91,13 @@ class GoogleSpeechClient:
         *,
         transport: httpx2.BaseTransport | None = None,
     ) -> None:
-        self._config = config
+        self.config = config
         self._access_token = access_token
-        self._used_config: SpeechConfig = config
         self._cancel = threading.Event()
         self._client = httpx2.Client(
             timeout=max(1.0, float(config.timeout)),
             transport=transport,
         )
-
-    @property
-    def used_config(self) -> SpeechConfig:
-        """The model/location actually accepted by the last request."""
-
-        return self._used_config
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -130,110 +112,16 @@ class GoogleSpeechClient:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
-    # ------------------------------------------------------------------
-    # URLs
-    # ------------------------------------------------------------------
-    @property
-    def location(self) -> str:
-        return self._config.location.strip() or DEFAULT_LOCATION
-
-    def endpoint_base(self, location: str | None = None) -> str:
-        location = (location or self.location).strip().lower() or DEFAULT_LOCATION
-        if location == "global":
-            return "https://speech.googleapis.com"
-        return f"https://{location}-speech.googleapis.com"
-
-    def recognize_url(self, config: SpeechConfig | None = None) -> str:
-        config = config or self._config
-        project = config.project_id.strip()
+    def recognize_url(self) -> str:
+        project = self.config.project_id.strip()
         if not project:
             raise STTError("缺少 Google Cloud project ID（凭据里没有或设置项为空）")
-        location = config.location.strip() or DEFAULT_LOCATION
+        location = self.config.location.strip() or DEFAULT_LOCATION
+        prefix = "" if location.lower() == "global" else f"{location.lower()}-"
         return (
-            f"{self.endpoint_base(location)}/v2/projects/{project}"
+            f"https://{prefix}speech.googleapis.com/v2/projects/{project}"
             f"/locations/{location}/recognizers/_:recognize"
         )
-
-    def _candidates(self) -> list[SpeechConfig]:
-        """Configurations to try, in order.
-
-        Google rejects a model that is not served in the configured location
-        with HTTP 400.  ``chirp_*`` models are regional, so a stored
-        ``global`` location silently breaks transcription.  Retry with a
-        regional endpoint and finally with the always-available ``long``
-        model so audio is still transcribed.
-        """
-
-        config = self._config
-        model = config.model.strip() or DEFAULT_MODEL
-        location = config.location.strip() or DEFAULT_LOCATION
-        out: list[SpeechConfig] = [replace(config, model=model, location=location)]
-        if model.lower().startswith("chirp") and location.lower() == "global":
-            out.append(replace(config, model=model, location=CHIRP_FALLBACK_LOCATION))
-        if model.lower() != FALLBACK_MODEL:
-            out.append(replace(config, model=FALLBACK_MODEL, location=location))
-        seen: set[tuple[str, str]] = set()
-        unique: list[SpeechConfig] = []
-        for candidate in out:
-            key = (candidate.location.lower(), candidate.model.lower())
-            if key in seen:
-                continue
-            seen.add(key)
-            unique.append(candidate)
-        return unique
-
-    # ------------------------------------------------------------------
-    # Request
-    # ------------------------------------------------------------------
-    def recognize_with_config(
-        self,
-        wav: bytes,
-        *,
-        duration: float | None = None,
-        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-    ) -> tuple[list[SpeechSegment], SpeechConfig]:
-        """Transcribe a WAV container and return ``(segments, used_config)`` thread-safely."""
-
-        if not wav:
-            return [], self._config
-        candidates = iter(self._candidates())
-        config = next(candidates)
-        content = base64.b64encode(wav).decode("ascii")
-        attempt = 1
-        while True:
-            if self._cancel.is_set():
-                raise STTError(CANCELLED)
-            token = str(self._access_token() or "").strip()
-            if not token:
-                raise STTError("未获取到 Google OAuth token")
-            try:
-                data = self._post(config, token, content)
-            except STTError as exc:
-                if attempt >= max_attempts:
-                    raise
-                if retryable(exc):
-                    if self._cancel.wait(retry_delay(attempt)):
-                        raise STTError(CANCELLED) from exc
-                elif exc.status_code == 400 and _is_model_location_error(str(exc)):
-                    following = next(candidates, None)
-                    if following is None:
-                        raise
-                    logger.warning(
-                        "STT %s@%s unavailable (%s). Trying %s@%s.",
-                        config.model,
-                        config.location,
-                        exc,
-                        following.model,
-                        following.location,
-                    )
-                    config = following
-                else:
-                    raise
-                attempt += 1
-                continue
-            segments = _parse_results(data, duration)
-            self._used_config = config
-            return segments, config
 
     def recognize(
         self,
@@ -243,12 +131,29 @@ class GoogleSpeechClient:
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     ) -> list[SpeechSegment]:
         """Transcribe a WAV container."""
-        segments, _ = self.recognize_with_config(
-            wav, duration=duration, max_attempts=max_attempts
-        )
-        return segments
+        if not wav:
+            return []
+        content = base64.b64encode(wav).decode("ascii")
+        attempt = 1
+        while True:
+            if self._cancel.is_set():
+                raise STTError(CANCELLED)
+            token = str(self._access_token() or "").strip()
+            if not token:
+                raise STTError("未获取到 Google OAuth token")
+            try:
+                data = self._post(token, content)
+            except STTError as exc:
+                if attempt >= max_attempts or not retryable(exc):
+                    raise
+                if self._cancel.wait(retry_delay(attempt)):
+                    raise STTError(CANCELLED) from exc
+                attempt += 1
+                continue
+            return _parse_results(data, duration)
 
-    def _post(self, config: SpeechConfig, token: str, content: str) -> Any:
+    def _post(self, token: str, content: str) -> Any:
+        config = self.config
         payload = {
             "config": {
                 "autoDecodingConfig": {},
@@ -262,7 +167,7 @@ class GoogleSpeechClient:
         }
         try:
             response = self._client.post(
-                self.recognize_url(config),
+                self.recognize_url(),
                 json=payload,
                 headers={
                     "Authorization": f"Bearer {token}",
@@ -355,13 +260,13 @@ class GoogleProvider:
         client = self._speech_client(language)
         if self._cancel.is_set():
             raise STTError(CANCELLED)
-        segments, used = client.recognize_with_config(
+        segments = client.recognize(
             wav, duration=duration, max_attempts=attempt_limit(self._get)
         )
         return {
             "duration_ms": round(duration * 1000),
-            "model": used.model,
-            "language": used.language_code,
+            "model": client.config.model,
+            "language": client.config.language_code,
             "segments": [
                 {
                     "start_ms": round(segment.start * 1000),
@@ -369,7 +274,6 @@ class GoogleProvider:
                     "text": segment.text,
                 }
                 for segment in segments
-                if segment.text
             ],
         }
 
@@ -495,20 +399,6 @@ def _parse_json(response: httpx2.Response) -> Any:
         ) from exc
 
 
-def _is_model_location_error(text: str) -> bool:
-    """True when Google rejected the model/region combination."""
-
-    message = str(text).lower()
-    markers = (
-        "does not exist in the location",
-        "not supported in the location",
-        "is not available in",
-        "unsupported model",
-        "unknown model",
-    )
-    return any(marker in message for marker in markers)
-
-
 def _error_message(status: int, data: Any, body: str) -> str:
     message = ""
     if isinstance(data, dict):
@@ -547,13 +437,7 @@ def _parse_results(data: Any, duration: float | None) -> list[SpeechSegment]:
     for result in results:
         if not isinstance(result, dict):
             continue
-        # v2 uses resultEndOffset; keep resultEndTime as a defensive fallback.
-        end = (
-            _parse_duration(
-                result.get("resultEndOffset") or result.get("resultEndTime")
-            )
-            or chunk_end
-        )
+        end = _parse_duration(result.get("resultEndOffset")) or chunk_end
         end = max(end, previous_end)
         start = previous_end
         previous_end = end

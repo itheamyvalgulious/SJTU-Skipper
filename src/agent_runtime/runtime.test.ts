@@ -1,7 +1,8 @@
 import { test, expect, spyOn } from "bun:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { hashlineFileHash } from "@oh-my-pi/pi-natives";
 import { wrapSteeringForModel } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { Effort, type AuthStorageData } from "@oh-my-pi/pi-ai";
 import { registerOAuthProvider, unregisterOAuthProvider } from "@oh-my-pi/pi-ai/oauth";
@@ -668,7 +669,7 @@ function sse(text: string) {
 async function localRuntime(
   respond: (body: ModelRequest) => Response | Promise<Response>,
   callback?: RuntimeCallback,
-  options?: { priced?: boolean },
+  options?: { priced?: boolean; textOnly?: boolean },
 ) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -678,7 +679,10 @@ async function localRuntime(
     },
   });
   const root = await mkdtemp(path.join(tmpdir(), "runtime-live-"));
-  const runtime = new Runtime(root, undefined, callback, registeredRoles);
+  const roles = options?.textOnly
+    ? registeredRoles.filter((role) => !role.input.includes("image"))
+    : registeredRoles;
+  const runtime = new Runtime(root, undefined, callback, roles);
   await runtime.dispatch(
     IpcMethod.CONFIGURE,
     {
@@ -693,7 +697,7 @@ async function localRuntime(
                 id: "proof",
                 reasoning: false,
                 compat: { supportsDeveloperRole: false },
-                input: ["text", "image"],
+                input: options?.textOnly ? ["text"] : ["text", "image"],
                 contextWindow: 128000,
                 maxTokens: 4096,
                 ...(options?.priced && {
@@ -704,7 +708,11 @@ async function localRuntime(
           },
         },
       }),
-      roles: Bun.YAML.stringify(fixedRoles("local/proof:off")),
+      roles: Bun.YAML.stringify(
+        Object.fromEntries(
+          roles.map(({ id }) => [id, id === AgentRole.DEFAULT ? "local/proof:off" : "@default"]),
+        ),
+      ),
     },
     () => {},
   );
@@ -885,6 +893,310 @@ const reviewScope = {
   sources: ["lecture_source.md"],
 };
 
+const renderTool = {
+  name: "render_tikz",
+  description: "Render a diagram.",
+  parameters: {
+    type: "object",
+    properties: { name: { type: "string" } },
+    required: ["name"],
+    additionalProperties: false,
+  },
+};
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const preview = { type: "image" as const, data: png, mimeType: "image/png" };
+const graph = (name: string) => `tikz-graphs/${name}.tex`;
+const selector = graph("*");
+const hook = { owner: "test", id: "inspect", priority: 0 };
+
+async function mappedNotes(root: string) {
+  const files: Record<string, string> = { [selector]: path.join(root, "graphs") };
+  for (const name of [...reviewScope.sources, ...reviewScope.targets]) {
+    files[name] = path.join(root, "step", name);
+    await Bun.write(files[name], "Original");
+  }
+  return files;
+}
+
+test.each([false, true])(
+  "model tool images stay out of events and hooks (textOnly=%s)",
+  async (textOnly) => {
+    const events: RuntimeEventData[] = [];
+    const hooks: CompletionCallbackRequest[] = [];
+    const requests: ModelRequest[] = [];
+    const details = { file: graph("a"), ok: true };
+    const text = { type: "text" as const, text: "Rendered A" };
+    const fixture = await localRuntime(
+      (body) => {
+        requests.push(body);
+        return sse(
+          requests.length === 1 ? modelTool("render_tikz", { name: "a" }, "a") : modelText("Done"),
+        );
+      },
+      async (request) => {
+        if (request.kind === "tool") return { content: [text, preview], details };
+        if (request.kind === "completion_hook") hooks.push(request);
+        return null;
+      },
+      { textOnly },
+    );
+    try {
+      await fixture.runtime.dispatch(
+        IpcMethod.CREATE_SESSION,
+        {
+          id: "images",
+          role: "note_writer",
+          extensions: { tools: [renderTool], completion_hooks: [hook] },
+        },
+        () => {},
+      );
+      await fixture.runtime.dispatch(
+        IpcMethod.RUN,
+        { session_id: "images", instruction: "Preview" },
+        (_, data) => events.push(data),
+      );
+      const wire = JSON.stringify(requests[1]?.messages);
+      expect(wire).toContain(text.text);
+      expect(wire.includes(`data:image/png;base64,${png}`)).toBe(!textOnly);
+      expect(JSON.stringify([hooks, events])).not.toContain(png);
+      const projected = { content: [text], details };
+      expect(hooks[0]?.arguments.tool_calls[0]?.result).toMatchObject(projected);
+      expect(
+        events.find((event) => event.name === "render_tikz")?.result ??
+          events.find((event) => event.result)?.result,
+      ).toMatchObject(projected);
+    } finally {
+      await fixture.close();
+    }
+  },
+);
+
+test("workspace events distinguish empty creation, rename, deletion and remapped files", async () => {
+  const diffs: RuntimeEventData[] = [];
+  const seen: string[][] = [];
+  const a = graph("a");
+  const b = graph("b");
+  const c = graph("c");
+  const edit = (file: string, text: string, action: string) => ({
+    input: `*** Begin Patch\n[${file}#${hashlineFileHash(text)}]\n${action}\n*** End Patch`,
+  });
+  const steps = [
+    modelTool("write", { path: "note_knowledge.md", content: "Updated" }, "note"),
+    modelTool("write", { path: a, content: "New" }, "update"),
+    modelTool("write", { path: b, content: "" }, "empty"),
+    modelTool("read", { path: a }, "read"),
+    modelTool("edit", edit(a, "New", `MV ${c}`), "move"),
+    modelTool("read", { path: c }, "read-moved"),
+    modelTool("edit", edit(c, "New", "REM"), "delete"),
+    modelTool("write", { path: "lecture_source.md", content: "Invalid" }, "readonly"),
+    modelTool("edit", edit("note_knowledge.md", "Updated", "REM"), "required"),
+    modelTool("edit", edit(b, "", "MV ../outside.tex"), "outside"),
+  ];
+  const fixture = await localRuntime(
+    () => sse(steps.shift() ?? modelText("Done")),
+    async (request) => {
+      if (request.kind === "completion_hook") {
+        const writes = request.arguments.tool_calls.filter((call) => call.name === "write");
+        for (const call of writes.slice(0, 3)) expect(call.result).toMatchObject({ content: [] });
+        seen.push(Object.keys(request.arguments.workspace).sort());
+      }
+      return null;
+    },
+  );
+  try {
+    const files = await mappedNotes(fixture.root);
+    const dir = files[selector];
+    await Bun.write(path.join(dir, "a.tex"), "Original");
+    await Bun.write(path.join(dir, "ignore.svg"), "SVG");
+    await Bun.write(path.join(dir, "nested/ignore.tex"), "Nested");
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: "mapped",
+        files,
+        readonly: reviewScope.sources,
+        tools: [WorkspaceTool.READ, WorkspaceTool.WRITE, WorkspaceTool.EDIT],
+        extensions: { completion_hooks: [hook] },
+      },
+      () => {},
+    );
+    await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "mapped", instruction: "Edit" },
+      (event, data) => {
+        if (event === RuntimeEvent.FILE) diffs.push(data);
+      },
+    );
+    expect(diffs.map(({ session_id: _, ...change }) => change)).toEqual([
+      {
+        file: "note_knowledge.md",
+        path: files["note_knowledge.md"],
+        previous: "Original",
+        content: "Updated",
+      },
+      { file: a, path: path.join(dir, "a.tex"), previous: "Original", content: "New" },
+      { file: b, path: path.join(dir, "b.tex"), content: "" },
+      { file: a, path: path.join(dir, "a.tex"), previous: "New", deleted: true },
+      { file: c, path: path.join(dir, "c.tex"), content: "New" },
+      { file: c, path: path.join(dir, "c.tex"), previous: "New", deleted: true },
+    ]);
+    expect(seen).toEqual([[...reviewScope.sources, ...reviewScope.targets, b].sort()]);
+    expect(await Bun.file(files["lecture_source.md"]).text()).toBe("Original");
+    expect(await Bun.file(path.join(dir, "a.tex")).text()).toBe("Original");
+    await symlink(files["lecture_source.md"], path.join(dir, "alias.tex"));
+    await expect(
+      fixture.runtime.dispatch(
+        IpcMethod.CREATE_SESSION,
+        {
+          id: "linked",
+          files,
+          readonly: reviewScope.sources,
+        },
+        () => {},
+      ),
+    ).rejects.toThrow(Error);
+  } finally {
+    await fixture.close();
+  }
+});
+
+function diagramReport(name?: string, priority = 0) {
+  return JSON.stringify({
+    correct: !name,
+    explanation: "Checked",
+    confidence: 1,
+    findings: name
+      ? [
+          {
+            title: "Fix diagram",
+            body: "Check labels",
+            priority,
+            confidence: 1,
+            file_path: graph(name),
+            line_start: 1,
+            line_end: 1,
+          },
+        ]
+      : [],
+  });
+}
+
+test("reviewer renders changed diagrams and carries a failed render across text edits", async () => {
+  const a = graph("a");
+  const b = graph("b");
+  const writer = [
+    modelTool("render_tikz", { name: "b" }, "writer-b"),
+    modelTool("request_review", {}, "r1"),
+    modelTool("write", { path: "note_notice.md", content: "Text" }, "text"),
+    modelTool("request_review", {}, "r2"),
+    modelTool("write", { path: b, content: "Repaired" }, "repair"),
+    modelTool("request_review", {}, "r3"),
+    modelTool("read", { path: a }, "read-a"),
+    modelTool(
+      "edit",
+      { input: `*** Begin Patch\n[${a}#${hashlineFileHash("A")}]\nREM\n*** End Patch` },
+      "remove-a",
+    ),
+    modelTool("request_review", {}, "r4"),
+    modelText("Done"),
+  ];
+  const reviewer = [
+    modelTool("render_tikz", { name: "a" }, "review-a"),
+    modelText(diagramReport()),
+    modelTool("render_tikz", { name: "b" }, "review-b"),
+    modelText(diagramReport("b", 1)),
+    modelText(diagramReport("b")),
+    modelText(diagramReport()),
+    modelText(diagramReport("b")),
+    modelTool("render_tikz", { name: "b" }, "review-repair"),
+    modelText(diagramReport("a", 1)),
+    modelText(diagramReport()),
+  ];
+  const renders: string[] = [];
+  const rounds: number[] = [];
+  const passed: boolean[] = [];
+  const hooks: CompletionCallbackRequest[] = [];
+  const fixture = await localRuntime(
+    (body) => {
+      const calls = JSON.stringify(body.messages).includes("GRAPH_REVIEW") ? reviewer : writer;
+      return calls.length
+        ? sse(String(calls.shift()))
+        : Response.json({ error: { message: "Unexpected turn" } }, { status: 400 });
+    },
+    async (request) => {
+      if (request.kind === "completion_hook") hooks.push(structuredClone(request));
+      if (request.kind !== "tool") return null;
+      const file = graph((request.arguments.parameters as { name: string }).name);
+      const source = await Bun.file(request.arguments.workspace[file]).text();
+      renders.push(`${request.role}:${source}`);
+      const ok = source !== "Broken";
+      return {
+        content: ok
+          ? [{ type: "text", text: "Rendered" }, preview]
+          : [{ type: "text", text: "Failed" }],
+        details: { file, ok },
+        isError: !ok,
+      };
+    },
+  );
+  try {
+    const files = await mappedNotes(fixture.root);
+    await Bun.write(path.join(files[selector], "a.tex"), "A");
+    await Bun.write(path.join(files[selector], "b.tex"), "Broken");
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: "diagrams",
+        role: "note_writer",
+        files,
+        readonly: reviewScope.sources,
+        tools: [WorkspaceTool.WRITE, WorkspaceTool.READ, WorkspaceTool.EDIT],
+        extensions: {
+          tools: [renderTool],
+          reviewer: { tools: [renderTool], completion_hooks: [hook] },
+        },
+        meta: {
+          review: { ...reviewScope, prompt: "Review", system: "GRAPH_REVIEW", maxRounds: 0 },
+        },
+      },
+      () => {},
+    );
+    const result = await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "diagrams", instruction: "Write" },
+      (name, event) => {
+        if (name === RuntimeEvent.REVIEWER && event.finished) rounds.push(Number(event.round));
+        if (name === RuntimeEvent.TOOL_RESULT && event.name === "request_review") {
+          const block = (event.result as { content: { text: string }[] }).content[0];
+          passed.push(JSON.parse(block.text).passed);
+        }
+      },
+    );
+    expect(result.final_message).toBe("Done");
+    expect(rounds).toEqual([1, 2, 3, 4]);
+    expect(passed).toEqual([false, false, false, true]);
+    expect(renders).toEqual([
+      "note_writer:Broken",
+      "note_review:A",
+      "note_review:Broken",
+      "note_review:Repaired",
+    ]);
+    expect(hooks.map((request) => request.arguments.tool_calls.length)).toEqual([
+      1, 2, 2, 0, 0, 1, 0,
+    ]);
+    expect(JSON.stringify(hooks)).not.toContain(png);
+    const first = hooks[0].arguments.workspace;
+    const last = hooks[hooks.length - 1].arguments.workspace;
+    expect(first[a]).toBeDefined();
+    expect(last[a]).toBeUndefined();
+    expect(await Bun.file(first[a]).exists()).toBe(false);
+    expect(await Bun.file(last[b]).text()).toBe("Repaired");
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("writer cannot complete before a passing review", async () => {
   let writerCalls = 0;
   let reviewerCalls = 0;
@@ -950,62 +1262,82 @@ test("writer cannot complete before a passing review", async () => {
   }
 });
 
-test.each([false, undefined])("writer cannot finish without approval (%s)", async (correct) => {
-  const events: RuntimeEventData[] = [];
-  let writerCalls = 0;
-  const fixture = await localRuntime((body) => {
-    if (JSON.stringify(body.messages).includes("REJECT_REVIEW")) {
-      if (correct === undefined)
-        return Response.json({ error: { message: "Reviewer unavailable" } }, { status: 400 });
-      return sse(
-        modelText(
-          JSON.stringify({ correct, explanation: "Fix notes", confidence: 1, findings: [] }),
-        ),
-      );
-    }
-    return ++writerCalls === 1
-      ? sse(modelTool("request_review", {}, "review-rejected"))
-      : sse(modelText("Premature completion"));
-  });
-  try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
-    await fixture.runtime.dispatch(
-      IpcMethod.CREATE_SESSION,
-      {
-        id: "rejected",
-        files,
-        meta: {
-          review: { system: "REJECT_REVIEW", prompt: "Review", maxRounds: 1, ...reviewScope },
+test.each([false, undefined])(
+  "last review distinguishes rejection from failure (%s)",
+  async (correct) => {
+    const events: RuntimeEventData[] = [];
+    const deliveries: unknown[] = [];
+    let writerCalls = 0;
+    const fixture = await localRuntime((body) => {
+      if (JSON.stringify(body.messages).includes("REJECT_REVIEW")) {
+        if (correct === undefined)
+          return Response.json({ error: { message: "Reviewer unavailable" } }, { status: 400 });
+        return sse(
+          modelText(
+            JSON.stringify({ correct, explanation: "Fix notes", confidence: 1, findings: [] }),
+          ),
+        );
+      }
+      ++writerCalls;
+      if (writerCalls === 1) return sse(modelTool("request_review", {}, "review-rejected"));
+      if (correct === false) {
+        if (writerCalls === 2)
+          return sse(modelTool("write", { path: "note_notice.md", content: "Revision" }, "revise"));
+        if (writerCalls === 3) return sse(modelTool("request_review", {}, "extra-review"));
+      }
+      return sse(modelText("Final revision"));
+    });
+    try {
+      const files: Record<string, string> = {};
+      for (const name of [
+        "lecture_source.md",
+        "note_knowledge.md",
+        "note_gossip.md",
+        "note_notice.md",
+      ]) {
+        files[name] = path.join(fixture.root, name);
+        await Bun.write(files[name], "Notes");
+      }
+      await fixture.runtime.dispatch(
+        IpcMethod.CREATE_SESSION,
+        {
+          id: "rejected",
+          tools: [WorkspaceTool.WRITE],
+          files,
+          meta: {
+            review: { system: "REJECT_REVIEW", prompt: "Review", maxRounds: 1, ...reviewScope },
+          },
         },
-      },
-      () => {},
-    );
-    await expect(
-      fixture.runtime.dispatch(
+        () => {},
+      );
+      const run = fixture.runtime.dispatch(
         IpcMethod.RUN,
         { session_id: "rejected", instruction: "Write notes" },
         (name, data) => {
+          if (name === RuntimeEvent.TOOL_RESULT && data.name === "request_review") {
+            const block = (data.result as { content: { text: string }[] }).content[0];
+            deliveries.push(JSON.parse(block.text));
+          }
           if (name === RuntimeEvent.REVIEWER && typeof data.finished === "boolean")
             events.push(data);
         },
-      ),
-    ).rejects.toThrow(Error);
-    expect(events.map((event) => event.finished)).toEqual([false, true]);
-    if (correct === undefined) expect(events[1]).not.toHaveProperty("content");
-    else expect(JSON.parse(String(events[1]?.content)).correct).toBe(false);
-  } finally {
-    await fixture.close();
-  }
-});
+      );
+      if (correct === undefined) await expect(run).rejects.toThrow(Error);
+      else {
+        expect(await run).toMatchObject({ review_passed: true, final_message: "Final revision" });
+        expect(deliveries).toMatchObject([
+          { passed: true, report: { correct: false }, stale: false },
+          { passed: true, exhausted: true },
+        ]);
+      }
+      expect(events.map((event) => event.finished)).toEqual([false, true]);
+      if (correct === undefined) expect(events[1]).not.toHaveProperty("content");
+      else expect(JSON.parse(String(events[1]?.content)).correct).toBe(false);
+    } finally {
+      await fixture.close();
+    }
+  },
+);
 
 test("an accepted review survives a harmless user message", async () => {
   const writerStarted = Promise.withResolvers<void>();

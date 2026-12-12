@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,9 @@ class ReaderPlugin(Plugin):
         ctx.register_service("reader", ReaderService(self))
 
     def list_documents(self, class_id: str) -> dict[str, list[dict[str, Any]]]:
-        class_id = normalize_rel_path(class_id)
+        return self._list_documents(normalize_rel_path(class_id))
+
+    def _list_documents(self, class_id: str) -> dict[str, list[dict[str, Any]]]:
         result: dict[str, list[dict[str, Any]]] = {
             "published": [],
             "chunks": [],
@@ -64,9 +67,9 @@ class ReaderPlugin(Plugin):
             if not phase_root.is_dir():
                 continue
             for path in sorted(phase_root.rglob("*.md")):
-                relative = path.relative_to(phase_root).as_posix()
                 if not path.name.startswith(("note_", "chunk_note_")):
                     continue
+                relative = path.relative_to(phase_root).as_posix()
                 kind = (
                     "chunk"
                     if relative.startswith("chunks/")
@@ -85,20 +88,20 @@ class ReaderPlugin(Plugin):
                 if not step_root.is_dir():
                     continue
                 for path in sorted(step_root.rglob("*.md")):
-                    relative = path.relative_to(step_root).as_posix()
                     if not path.name.startswith(("note_", "chunk_note_")):
                         continue
+                    relative = path.relative_to(step_root).as_posix()
                     if relative.startswith("_deps/"):
                         continue
-                    item = self._document_item(relative, phase_root.name, "draft")
                     if (
                         relative.startswith("chunks/")
                         and (root / phase_root.name / relative).is_file()
                     ):
                         continue
+                    item = self._document_item(
+                        f"{step_root.name}/{relative}", phase_root.name, "draft"
+                    )
                     item["step_id"] = step_root.name.rsplit("-", 1)[0]
-                    item["path"] = f"{step_root.name}/{relative}"
-                    item["key"] = f"{phase_root.name}:{item['path']}"
                     self._document_timing(item, path, phases.get(phase_root.name))
                     result["drafts"].append(item)
         return result
@@ -141,6 +144,20 @@ class ReaderPlugin(Plugin):
         ]
 
     @staticmethod
+    def _graph_versions(directory: Path) -> dict[str, str]:
+        versions: dict[str, str] = {}
+        if directory.is_symlink():
+            return versions
+        for graph in directory.glob("*.svg"):
+            try:
+                info = graph.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                versions[f"tikz-graphs/{graph.name}"] = str(info.st_mtime_ns)
+        return versions
+
+    @staticmethod
     def _document_item(path: str, phase: str, kind: str) -> dict[str, Any]:
         title = Path(path).stem
         return {
@@ -161,20 +178,15 @@ class ReaderPlugin(Plugin):
         step_id: str | None = None,
     ) -> dict[str, Any]:
         class_id = normalize_rel_path(class_id)
-        documents = self.list_documents(class_id)
-        document = next(
-            (
-                item
-                for group in documents.values()
-                for item in group
-                if item["path"] == path
-                and item["phase"] == phase
-                and item["source_kind"] == source_kind
-                and item.get("step_id") == step_id
-            ),
-            None,
-        )
-        if document is None:
+        documents = self._list_documents(class_id)
+        if not any(
+            item["path"] == path
+            and item["phase"] == phase
+            and item["source_kind"] == source_kind
+            and item.get("step_id") == step_id
+            for group in documents.values()
+            for item in group
+        ):
             raise ValueError("Unknown reader document")
         if source_kind == "draft":
             resolved = self.ctx.data_dir / "tmp" / class_id / phase / path
@@ -184,6 +196,12 @@ class ReaderPlugin(Plugin):
             )
         with publication_lock(resolved.parent), path_lock(resolved):
             content = resolved.read_text("utf-8")
+        graph_versions = {}
+        if phase == "note" and (
+            source_kind == "published"
+            or (source_kind == "draft" and step_id == "write")
+        ):
+            graph_versions = self._graph_versions(resolved.parent / "tikz-graphs")
         qa_path = (
             self.ctx.data_dir / "classes" / class_id / "phases" / "ask" / "qa.json"
         )
@@ -195,6 +213,7 @@ class ReaderPlugin(Plugin):
             qa_items = [item for item in items if item.get("target_path") == path]
         return {
             "markdown": content,
+            "graph_versions": graph_versions,
             "qa_items": qa_items,
             "readonly": source_kind == "draft",
         }

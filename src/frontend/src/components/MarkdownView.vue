@@ -8,6 +8,7 @@ import "katex/dist/katex.min.css";
 const props = defineProps<{
   source: string;
   baseUrl?: string | undefined;
+  graphUrls?: Record<string, string> | undefined;
   headingPrefix?: string | undefined;
   anchors?: { id: string; anchor_quote?: string; before?: string; after?: string }[];
 }>();
@@ -31,17 +32,15 @@ function placeAnchors(): void {
     text += node.data;
   }
   const placed = new Map<Element, HTMLElement>();
-  targets.value = (props.anchors ?? []).map((anchor) => {
+  targets.value = props.anchors.map((anchor) => {
     const quote = anchor.anchor_quote?.trim() ?? "";
     let offset = quote ? text.indexOf(quote) : -1;
     if (quote && (anchor.before || anchor.after)) {
       let candidate = offset;
       while (candidate >= 0) {
-        const before = text.slice(0, candidate);
-        const after = text.slice(candidate + quote.length);
         if (
-          (!anchor.before || before.endsWith(anchor.before)) &&
-          (!anchor.after || after.startsWith(anchor.after))
+          (!anchor.before || text.endsWith(anchor.before, candidate)) &&
+          (!anchor.after || text.startsWith(anchor.after, candidate + quote.length))
         ) {
           offset = candidate;
           break;
@@ -107,8 +106,8 @@ const html = computed(() => {
         renderer(token) {
           const label = String(token.label);
           if (!footnotes.has(label)) return token.raw;
-          if (!references.includes(label)) references.push(label);
-          const index = references.indexOf(label) + 1;
+          const existing = references.indexOf(label);
+          const index = existing < 0 ? references.push(label) : existing + 1;
           return `<sup><a href="#${footnotePrefix}-footnote-${index}">[${index}]</a></sup>`;
         },
       },
@@ -186,11 +185,24 @@ const html = computed(() => {
     rendered += `<section class="footnotes"><hr><ol>${references.map((label, index) => `<li id="${footnotePrefix}-footnote-${index + 1}">${parser.parse(footnotes.get(label) ?? "", { async: false })}</li>`).join("")}</ol></section>`;
   const clean = DOMPurify.sanitize(rendered);
   const document = new DOMParser().parseFromString(clean, "text/html");
-  if (props.baseUrl)
-    for (const image of document.querySelectorAll("img")) {
-      const src = image.getAttribute("src");
-      if (src) image.src = new URL(src, new URL(props.baseUrl, location.href)).href;
-    }
+  const base = props.baseUrl && new URL(props.baseUrl, location.href);
+  for (const image of document.querySelectorAll("img")) {
+    const src = image.getAttribute("src");
+    if (!src) continue;
+    const graph = /^(?:\.\/)?(tikz-graphs\/[^/?#]+\.svg)$/.exec(src)?.[1];
+    if (props.graphUrls && graph) {
+      let url = props.graphUrls[graph];
+      if (!url && graph.includes("%")) {
+        try {
+          url = props.graphUrls[decodeURIComponent(graph)];
+        } catch {
+          // A malformed escape has no matching graph. Keep the original alt text.
+        }
+      }
+      if (url) image.src = url;
+      else image.removeAttribute("src");
+    } else if (base) image.src = new URL(src, base).href;
+  }
   return document.body.innerHTML;
 });
 watch(

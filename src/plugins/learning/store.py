@@ -54,14 +54,12 @@ class VectorSpace:
         return self.endpoint, self.request_model, self.response_model, self.dimensions
 
 
-def _assessment(row: sqlite3.Row, prefix: str = "") -> Assessment:
-    return Assessment(
-        row[f"{prefix}topic"], Level(row[f"{prefix}level"]), row[f"{prefix}evidence"]
-    )
+def _assessment(row: sqlite3.Row) -> Assessment:
+    return Assessment(row["topic"], Level(row["level"]), row["evidence"])
 
 
 def _norm_topic(topic: str) -> str:
-    return " ".join(topic.strip().lower().split())
+    return " ".join(topic.lower().split())
 
 
 class LearningStore:
@@ -194,14 +192,17 @@ class LearningStore:
             ).rowcount:
                 raise LearningError("学情记录已删除．")
 
+    def _records(self) -> list[Record]:
+        return [
+            Record(row["id"], _assessment(row))
+            for row in self._connection().execute(
+                "SELECT * FROM assessments ORDER BY id"
+            )
+        ]
+
     def records(self) -> list[Record]:
         with self._lock:
-            return [
-                Record(row["id"], _assessment(row))
-                for row in self._connection().execute(
-                    "SELECT * FROM assessments ORDER BY id"
-                )
-            ]
+            return self._records()
 
     def begin_search(self) -> int | None:
         with self._lock:
@@ -220,12 +221,7 @@ class LearningStore:
     def all_records(self, generation: int) -> list[Record]:
         with self._lock:
             self._check_generation(generation)
-            return [
-                Record(row["id"], _assessment(row))
-                for row in self._connection().execute(
-                    "SELECT * FROM assessments ORDER BY id"
-                )
-            ]
+            return self._records()
 
     def indexed_records(
         self, space: VectorSpace, generation: int

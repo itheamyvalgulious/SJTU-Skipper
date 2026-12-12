@@ -137,8 +137,7 @@ class MediaDownloader:
         # A recording is renamed from ``.part`` to ``dest`` only after every
         # byte arrived.  Reuse it instead of downloading the same class again
         # after a restart or a failed recognition pass.
-        if dest.is_file() and dest.stat().st_size > 0:
-            size = dest.stat().st_size
+        if dest.is_file() and (size := dest.stat().st_size) > 0:
             if on_progress is not None:
                 on_progress(size, size)
             return DownloadHandle(None, str(dest))

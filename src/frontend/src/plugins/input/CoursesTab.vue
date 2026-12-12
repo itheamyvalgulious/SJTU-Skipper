@@ -4,7 +4,7 @@ import { ChevronDown, LoaderCircle, RefreshCw } from "@lucide/vue";
 import AppButton from "../../components/AppButton.vue";
 import { requestJson } from "../../api/client";
 import { appStore } from "../../stores/app";
-import type { CourseClassNode, CourseNode, CourseTreeResponse } from "../../api/schemas";
+import type { CourseClassNode, CourseNode, CourseTreeResponse, TaskState } from "../../api/schemas";
 
 const nodes = ref<CourseNode[]>([]);
 const loading = ref(false);
@@ -125,11 +125,24 @@ function select(node: CourseClassNode): void {
     props: { classId: value.id },
   });
 }
+const processingLabels: Record<TaskState, string> = {
+  running: "进行中",
+  pending: "未开始",
+  completed: "已完成",
+};
+const processingStates = computed(() => {
+  const states = new Map<string, TaskState>();
+  for (const { class_id, state } of appStore.state.schedulerState.phases) {
+    const previous = states.get(class_id);
+    if (previous === "running") continue;
+    if (state === "running" || state === "pending") states.set(class_id, state);
+    else if (!previous) states.set(class_id, "completed");
+  }
+  return states;
+});
 function processingLabel(id: string): string {
-  const phases = appStore.state.schedulerState.phases.filter((phase) => phase.class_id === id);
-  if (phases.some((phase) => phase.state === "running")) return "进行中";
-  if (phases.some((phase) => phase.state === "pending")) return "未开始";
-  return phases.length ? "已完成" : "";
+  const state = processingStates.value.get(id);
+  return state ? processingLabels[state] : "";
 }
 function refreshRequested(): void {
   void refresh();
@@ -201,7 +214,7 @@ onUnmounted(() => window.removeEventListener("input:refresh", refreshRequested))
             ><small v-if="item.subtitle">{{ item.subtitle }}</small></span
           >
           <span v-if="item.live" class="live">直播</span
-          ><span v-else-if="processingLabel(item.id)" class="processing">{{
+          ><span v-else-if="processingStates.has(item.id)" class="processing">{{
             processingLabel(item.id)
           }}</span>
         </button>

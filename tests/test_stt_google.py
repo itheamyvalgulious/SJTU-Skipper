@@ -111,54 +111,34 @@ def test_google_provider_returns_canonical_batch_result(
     assert payload["content"]
 
 
-def test_google_regional_fallback(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("field", ["config.model", "location"])
+def test_google_rejects_invalid_config(
+    monkeypatch: pytest.MonkeyPatch, field: str
 ) -> None:
-    urls: list[str] = []
+    requests = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        urls.append(str(request.url))
-        if len(urls) == 1:
-            return httpx2.Response(
-                400,
-                json={
-                    "error": {
-                        "message": (
-                            "Model chirp_3 does not exist in the location global."
-                        )
-                    }
-                },
-            )
-        return httpx2.Response(
-            200,
-            json={
-                "results": [
-                    {
-                        "resultEndOffset": "1s",
-                        "alternatives": [{"transcript": "降级成功"}],
-                    }
-                ]
-            },
-        )
+        requests.append(request)
+        detail = {
+            "@type": "type.googleapis.com/google.rpc.BadRequest",
+            "fieldViolations": [{"field": field}],
+        }
+        return httpx2.Response(400, json={"error": {"details": [detail]}})
 
-    values = {
-        "stt.google.credentials_json": "{}",
-        "stt.google.project_id": "proj",
-        "stt.google.location": "global",
-        "stt.google.model": "chirp_3",
-    }
     monkeypatch.setattr(google_cloud, "GoogleTokenProvider", FakeAuth)
-    provider = GoogleProvider(getter(values), transport=httpx2.MockTransport(handler))
+    provider = GoogleProvider(
+        getter({"stt.google.location": "global", "stt.google.model": "chirp_3"}),
+        transport=httpx2.MockTransport(handler),
+    )
     try:
-        result = provider.transcribe(make_wav(1.0), language="cmn-Hans-CN", context="")
+        with pytest.raises(STTError) as error:
+            provider.transcribe(make_wav(0.1), language="cmn-Hans-CN", context="")
+        assert error.value.status_code == 400
+        (request,) = requests
+        assert request.url.host == "speech.googleapis.com"
+        assert json.loads(request.content)["config"]["model"] == "chirp_3"
     finally:
         provider.close()
-
-    assert len(urls) == 2
-    assert "speech.googleapis.com/v2/projects/proj/locations/global" in urls[0]
-    assert "us-speech.googleapis.com/v2/projects/proj/locations/us" in urls[1]
-    assert result["model"] == "chirp_3"
-    assert result["segments"][0]["text"] == "降级成功"
 
 
 @pytest.mark.parametrize("limit", [None, 1, 2])
@@ -172,7 +152,7 @@ def test_google_regional_fallback(
         (403, 1),
         ("read", 5),
         ("write", 5),
-        ("protocol", 1),
+        ("protocol", 5),
         ("disconnect", 5),
         ("malformed JSON", 1),
         ("malformed results", 1),
@@ -220,38 +200,6 @@ def test_google_retries_only_temporary_failures(
             assert error.value.status_code == failure
         assert calls == attempts
         assert delays == [0.25 * 2**i for i in range(attempts - 1)]
-    finally:
-        provider.close()
-
-
-def test_google_fallback_shares_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hosts: list[str] = []
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        hosts.append(request.url.host)
-        if request.url.host == "speech.googleapis.com":
-            return httpx2.Response(
-                400,
-                json={
-                    "error": {"message": "Model does not exist in the location global."}
-                },
-            )
-        return httpx2.Response(503, text="Regional endpoint unavailable.")
-
-    monkeypatch.setattr(google_cloud, "GoogleTokenProvider", FakeAuth)
-    provider = GoogleProvider(
-        getter({"stt.google.location": "global"}),
-        transport=httpx2.MockTransport(handler),
-    )
-    speech = provider._speech_client("cmn-Hans-CN")
-    monkeypatch.setattr(speech._cancel, "wait", lambda _delay: False)
-    try:
-        with pytest.raises(STTError) as error:
-            provider.transcribe(make_wav(0.1), language="cmn-Hans-CN", context="")
-        assert error.value.status_code == 503
-        assert hosts == ["speech.googleapis.com", *["us-speech.googleapis.com"] * 4]
     finally:
         provider.close()
 

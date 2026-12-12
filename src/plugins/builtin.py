@@ -23,6 +23,7 @@ def builtin_plugins(config: AppConfig) -> list[Plugin]:
     from .llm_core.plugin import LLMPlugin
     from .notes import NotesPlugin
     from .preference.plugin import PreferencePlugin
+    from .prepare import PreparePlugin
     from .reader.plugin import ReaderPlugin
     from .settings.plugin import SettingsPlugin
     from .stt import STTPlugin
@@ -38,7 +39,7 @@ def builtin_plugins(config: AppConfig) -> list[Plugin]:
         AskPlugin(),
     ]
     if config.enable_input:
-        plugins.append(InputPlugin())
+        plugins.extend((InputPlugin(), PreparePlugin()))
     if config.enable_stt:
         plugins.append(STTPlugin())
     if config.enable_vlm:

@@ -18,7 +18,7 @@ async function submit(): Promise<void> {
   busy.value = true;
   error.value = "";
   try {
-    const result = await requestJson<{ class_id: string }>("POST", "/api/input/manual", {
+    const result = await requestJson<{ class_id: string }>("POST", "/api/prepare/manual", {
       title: title.value,
       source: source.value,
       kind: kind.value,

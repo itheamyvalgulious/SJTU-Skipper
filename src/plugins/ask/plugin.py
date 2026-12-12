@@ -102,25 +102,31 @@ class AskPlugin(Plugin):
     ) -> dict:
         path = self._qa_path(class_id)
         with path_lock(path):
-            items = self._read(path)
-            item = next((item for item in items if item["id"] == qa_id), None)
+            item = self._update_locked(path, qa_id, values, delete=delete)
             if item is None:
                 raise KeyError(qa_id)
-            if delete:
-                removed = {qa_id}
-                while (
-                    children := {
-                        q["id"] for q in items if q.get("parent_qa_id") in removed
-                    }
-                    - removed
-                ):
-                    removed.update(children)
-                items = [q for q in items if q["id"] not in removed]
-            else:
-                item.update(values)
-            self._write(path, items)
         self.ctx.events.emit("reader.updated", class_id=class_id)
         return {"ok": True, "data": item}
+
+    def _update_locked(
+        self, path: Path, qa_id: str, values: dict, *, delete: bool = False
+    ) -> dict | None:
+        items = self._read(path)
+        item = next((item for item in items if item["id"] == qa_id), None)
+        if item is None:
+            return None
+        if delete:
+            removed = {qa_id}
+            while (
+                children := {q["id"] for q in items if q.get("parent_qa_id") in removed}
+                - removed
+            ):
+                removed.update(children)
+            items = [q for q in items if q["id"] not in removed]
+        else:
+            item.update(values)
+        self._write(path, items)
+        return item
 
     def ask(self, class_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         question = str(payload.get("question") or "").strip()
@@ -128,27 +134,21 @@ class AskPlugin(Plugin):
             raise ValueError("Question must not be empty")
         target = str(payload.get("target_path") or "")
         documents = self.ctx.require("reader").list_documents(class_id)
-        document = next(
-            (
-                doc
-                for group in documents.values()
-                for doc in group
-                if doc["path"] == target and doc["source_kind"] != "draft"
-            ),
-            None,
-        )
-        if document is None:
+        if not any(
+            doc["path"] == target and doc["source_kind"] != "draft"
+            for group in documents.values()
+            for doc in group
+        ):
             raise ValueError("Unknown published document")
         path = self._qa_path(class_id)
+        before_limit = int(self._settings.get("ask.before_chars"))
         item = {
             "id": uuid.uuid4().hex,
             "parent_qa_id": payload.get("parent_qa_id"),
             "target_path": target,
             "anchor_quote": str(payload.get("anchor_quote") or ""),
-            "before": str(payload.get("before") or "")[
-                -max(0, int(self._settings.get("ask.before_chars"))) :
-            ]
-            if int(self._settings.get("ask.before_chars")) > 0
+            "before": str(payload.get("before") or "")[-before_limit:]
+            if before_limit > 0
             else "",
             "after": str(payload.get("after") or "")[
                 : max(0, int(self._settings.get("ask.after_chars")))
@@ -199,14 +199,14 @@ class AskPlugin(Plugin):
             if not pending:
                 return
             documents = self.ctx.require("reader").list_documents(class_id)
-            available = documents["published"] + documents["chunks"]
             targets = {item["target_path"] for item in pending}
             research = any(
                 item["intensity"] == AskIntensity.RESEARCH for item in pending
             )
             dependencies = {
                 document["phase"]
-                for document in available
+                for group in (documents["published"], documents["chunks"])
+                for document in group
                 if research or document["path"] in targets
             }
             if research:
@@ -256,6 +256,11 @@ class AskPlugin(Plugin):
             )
             for item in pending
         )
+
+    def _save_answer(self, ctx: StepContext, path: Path, qa_id: str, **values) -> None:
+        with path_lock(path):
+            if self._update_locked(path, qa_id, values) is not None:
+                self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
 
     def _run(self, ctx: StepContext) -> None:
         path = self._qa_path(ctx.class_id)
@@ -384,26 +389,20 @@ class AskPlugin(Plugin):
                     return
                 if result.error:
                     raise RuntimeError(result.error)
-                with path_lock(path):
-                    if any(q["id"] == item["id"] for q in self._read(path)):
-                        self.update_qa(
-                            ctx.class_id,
-                            item["id"],
-                            answer=result.final_message.strip(),
-                            status=QAStatus.DONE,
-                            collapsed=True,
-                        )
+                self._save_answer(
+                    ctx,
+                    path,
+                    item["id"],
+                    answer=result.final_message.strip(),
+                    status=QAStatus.DONE,
+                    collapsed=True,
+                )
             except Exception as exc:
                 self.ctx.logger.exception("Question answering failed")
                 if not ctx.is_cancelled():
-                    with path_lock(path):
-                        if any(q["id"] == item["id"] for q in self._read(path)):
-                            self.update_qa(
-                                ctx.class_id,
-                                item["id"],
-                                answer=str(exc),
-                                status=QAStatus.ERROR,
-                            )
+                    self._save_answer(
+                        ctx, path, item["id"], answer=str(exc), status=QAStatus.ERROR
+                    )
             finally:
                 if session is not None:
                     self._agent.close(session.id)

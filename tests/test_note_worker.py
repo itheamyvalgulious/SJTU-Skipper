@@ -14,8 +14,16 @@ class WritingAgent:
         self.error = error
         self.review_passed = review_passed
         self.body = body
-        self.prompts = []
+
         self.inputs = []
+        self.prompts = []
+        self.extensions = {}
+
+    def register_extension(self, owner, extension):
+        self.extensions[extension.id] = extension
+
+    def unregister_extensions(self, owner):
+        self.extensions.clear()
 
     def create_session(self, **kwargs):
         session = SimpleNamespace(id=f"writer-{len(self.sessions)}", **kwargs)
@@ -63,7 +71,7 @@ def test_writer_publishes_only_declared_notes(note_env, tmp_path):
             session.workspace.text("lecture_source.md")
             == workspace.path("lecture_source.md").read_text()
         )
-        assert agent.prompts == [instruction]
+        assert session.role == "note_writer"
         generated = {name: workspace.path(name).read_bytes() for name in NOTE_HEADERS}
     for name in NOTE_HEADERS:
         assert (

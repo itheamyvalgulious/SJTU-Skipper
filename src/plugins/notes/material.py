@@ -1,14 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import json
-
-
-def digest(records: list[dict]) -> str:
-    return hashlib.sha256(
-        json.dumps(records, ensure_ascii=False, sort_keys=True).encode()
-    ).hexdigest()
-
 
 def chunk_material(records: list[dict], start: float, end: float, overlap: float):
     core = [

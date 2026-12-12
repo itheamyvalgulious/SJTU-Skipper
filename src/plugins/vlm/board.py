@@ -25,16 +25,12 @@ def normalize_board_unit(unit: str) -> str:
     return _WS_AROUND_OP_RE.sub(r"\1", collapsed)
 
 
-def _transcript_overlap_score(transcript_hint: str, board_text: str) -> float:
-    if not transcript_hint.strip() or not board_text.strip():
-        return 0.0
-    hint_low = transcript_hint.lower()
-    board_low = board_text.lower()
-    tokens = {tok.lower() for tok in _LATEX_CMD_RE.findall(board_low) if len(tok) >= 2}
+def _transcript_overlap_score(hint_lower: str, board_text: str) -> float:
+    tokens = set(_LATEX_CMD_RE.findall(board_text.lower()))
     if not tokens:
         return 0.0
-    hits = sum(1 for tok in tokens if tok.lstrip("\\") in hint_low or tok in hint_low)
-    return hits / max(len(tokens), 1)
+    hits = sum(tok.lstrip("\\") in hint_lower for tok in tokens)
+    return hits / len(tokens)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,21 +87,7 @@ class BoardStore:
                 text = str(row.get("text") or "").strip()
                 if not text or row.get("error"):
                     continue
-                units = tuple(markdown_units(text))
-                if not units:
-                    continue
-                self._entries.append(
-                    BoardEntry(
-                        entry_id=self._next_id,
-                        start=float(row.get("start") or 0.0),
-                        end=float(row.get("end") or 0.0),
-                        text=text,
-                        units=units,
-                        norm_units=frozenset(normalize_board_unit(u) for u in units),
-                        grid_features=None,
-                    )
-                )
-                self._next_id += 1
+                self.record(row.get("start") or 0.0, row.get("end") or 0.0, text)
 
     def recall(
         self,
@@ -130,40 +112,37 @@ class BoardStore:
             return []
 
         n = len(candidates)
-        visual_scores = np.array(
-            [chalk_grid_similarity(grid_features, e.grid_features) for e in candidates],
-            dtype=np.float64,
-        )
-        recency_scores = np.array(
+
+        def ranks(scores):
+            order = np.argsort(-scores, kind="stable")
+            rank = np.empty(n, dtype=np.float64)
+            rank[order] = np.arange(n, dtype=np.float64)
+            return rank
+
+        recency = np.array(
             [1.0 / (1.0 + max(0.0, start - e.end) / 180.0) for e in candidates],
             dtype=np.float64,
         )
-        transcript_scores = np.array(
-            [_transcript_overlap_score(transcript_hint, e.text) for e in candidates],
-            dtype=np.float64,
-        )
+        rrf = 1.0 / (30.0 + ranks(recency))
+        if grid_features is not None:
+            visual = np.array(
+                [
+                    chalk_grid_similarity(grid_features, e.grid_features)
+                    for e in candidates
+                ],
+                dtype=np.float64,
+            )
+            if np.any(visual > 0.05):
+                rrf += np.where(visual > 0.05, 1.5 / (25.0 + ranks(visual)), 0.0)
 
-        rrf = np.zeros(n, dtype=np.float64)
-
-        # Channel 1: Temporal recency (always active)
-        rec_order = np.argsort(-recency_scores, kind="stable")
-        rec_rank = np.empty(n, dtype=np.float64)
-        rec_rank[rec_order] = np.arange(n, dtype=np.float64)
-        rrf += 1.0 / (30.0 + rec_rank)
-
-        # Channel 2: Graphical blackboard patch matching (when visual features exist)
-        if np.any(visual_scores > 0.05):
-            vis_order = np.argsort(-visual_scores, kind="stable")
-            vis_rank = np.empty(n, dtype=np.float64)
-            vis_rank[vis_order] = np.arange(n, dtype=np.float64)
-            rrf += np.where(visual_scores > 0.05, 1.5 / (25.0 + vis_rank), 0.0)
-
-        # Channel 3: Opportunistic transcript hint overlap
-        if np.any(transcript_scores > 0.0):
-            tr_order = np.argsort(-transcript_scores, kind="stable")
-            tr_rank = np.empty(n, dtype=np.float64)
-            tr_rank[tr_order] = np.arange(n, dtype=np.float64)
-            rrf += np.where(transcript_scores > 0.0, 0.9 / (35.0 + tr_rank), 0.0)
+        if transcript_hint.strip():
+            hint = transcript_hint.lower()
+            overlap = np.array(
+                [_transcript_overlap_score(hint, e.text) for e in candidates],
+                dtype=np.float64,
+            )
+            if np.any(overlap > 0.0):
+                rrf += np.where(overlap > 0.0, 0.9 / (35.0 + ranks(overlap)), 0.0)
 
         top_indices = np.argsort(-rrf, kind="stable")[:top_k]
         selected = sorted(
