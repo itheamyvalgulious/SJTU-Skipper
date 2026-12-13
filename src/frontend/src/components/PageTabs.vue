@@ -1,20 +1,42 @@
 <script setup lang="ts">
 import { X } from "@lucide/vue";
-import { ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { appStore } from "../stores/app";
 
 const draggedId = ref("");
+const menu = ref<{ pageId: string; x: number; y: number } | null>(null);
 let pointerId: number | undefined;
 let startX = 0;
 let moved = false;
+
+const hasRightTabs = computed(() => {
+  if (!menu.value) return false;
+  const idx = appStore.state.openPages.findIndex((page) => page.id === menu.value?.pageId);
+  return idx >= 0 && idx < appStore.state.openPages.length - 1;
+});
+
+function closeMenu(): void {
+  menu.value = null;
+}
+
+function openMenu(event: MouseEvent, id: string): void {
+  event.preventDefault();
+  event.stopPropagation();
+  const x = Math.min(event.clientX, Math.max(8, window.innerWidth - 156));
+  const y = Math.min(event.clientY, Math.max(8, window.innerHeight - 132));
+  menu.value = { pageId: id, x, y };
+}
+
 function startDrag(event: PointerEvent, id: string): void {
   if (event.button !== 0) return;
+  closeMenu();
   pointerId = event.pointerId;
   startX = event.clientX;
   moved = false;
   draggedId.value = id;
   (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 }
+
 function moveDrag(event: PointerEvent): void {
   if (event.pointerId !== pointerId || (!moved && Math.abs(event.clientX - startX) < 5)) return;
   moved = true;
@@ -33,6 +55,7 @@ function moveDrag(event: PointerEvent): void {
   if (from === destination) return;
   pages.splice(destination, 0, ...pages.splice(from, 1));
 }
+
 function finishDrag(event: PointerEvent): void {
   if (event.pointerId !== pointerId) return;
   pointerId = undefined;
@@ -41,9 +64,51 @@ function finishDrag(event: PointerEvent): void {
     moved = false;
   }, 0);
 }
+
 function selectPage(id: string): void {
   if (!moved) appStore.state.activePageId = id;
 }
+
+function handleCloseCurrent(): void {
+  const id = menu.value?.pageId;
+  closeMenu();
+  if (id) appStore.closePage(id);
+}
+
+function handleCloseRight(): void {
+  const id = menu.value?.pageId;
+  closeMenu();
+  if (id) appStore.closePagesToRight(id);
+}
+
+function handleCloseAll(): void {
+  closeMenu();
+  appStore.closeAllPages();
+}
+
+function onWindowKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") closeMenu();
+}
+
+function onWindowPointerDown(event: PointerEvent): void {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest(".page-tab-context-menu")) return;
+  closeMenu();
+}
+
+onMounted(() => {
+  window.addEventListener("pointerdown", onWindowPointerDown, true);
+  window.addEventListener("contextmenu", closeMenu);
+  window.addEventListener("keydown", onWindowKeydown);
+  window.addEventListener("scroll", closeMenu, true);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("pointerdown", onWindowPointerDown, true);
+  window.removeEventListener("contextmenu", closeMenu);
+  window.removeEventListener("keydown", onWindowKeydown);
+  window.removeEventListener("scroll", closeMenu, true);
+});
 </script>
 
 <template>
@@ -68,6 +133,7 @@ function selectPage(id: string): void {
         @pointermove="moveDrag"
         @pointerup="finishDrag"
         @pointercancel="finishDrag"
+        @contextmenu.prevent="openMenu($event, page.id)"
         @click="selectPage(page.id)"
       >
         {{ page.title }}
@@ -80,6 +146,20 @@ function selectPage(id: string): void {
       >
         <X :size="14" :stroke-width="1.75" aria-hidden="true" />
       </button>
+    </div>
+
+    <div
+      v-if="menu"
+      class="page-tab-context-menu"
+      role="menu"
+      data-testid="page-tab-context-menu"
+      :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+    >
+      <button type="button" role="menuitem" @click="handleCloseCurrent">关闭当前</button>
+      <button type="button" role="menuitem" :disabled="!hasRightTabs" @click="handleCloseRight">
+        关闭右侧
+      </button>
+      <button type="button" role="menuitem" @click="handleCloseAll">关闭全部</button>
     </div>
   </div>
 </template>
@@ -107,6 +187,10 @@ function selectPage(id: string): void {
 .page-tab.active {
   background: var(--surface);
   color: var(--accent);
+}
+.page-tab.dragging {
+  opacity: 0.65;
+  background: var(--hover);
 }
 .page-tab:hover {
   background: var(--hover);
@@ -162,6 +246,34 @@ button {
 }
 .page-tab button:last-child:hover {
   background: var(--accent-soft);
+}
+.page-tab-context-menu {
+  position: fixed;
+  z-index: 80;
+  display: grid;
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--layer, var(--surface));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.page-tab-context-menu button {
+  justify-content: flex-start;
+  padding: 7px 10px;
+  border-radius: 7px;
+  color: var(--fg);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.page-tab-context-menu button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.page-tab-context-menu button:disabled {
+  color: var(--muted);
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 @media (pointer: coarse) {
   .page-tab button:last-child {

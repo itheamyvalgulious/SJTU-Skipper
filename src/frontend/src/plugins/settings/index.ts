@@ -1,7 +1,7 @@
 import { Settings } from "@lucide/vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
-import SettingsPage from "./SettingsPage.vue";
 import { appStore } from "../../stores/app";
+import SettingsPage from "./SettingsPage.vue";
 
 const plugin: FrontendPlugin = {
   id: "settings",
@@ -11,7 +11,7 @@ const plugin: FrontendPlugin = {
       title: "设置",
       icon: Settings,
       component: SettingsPage,
-      menu: "view",
+      menu: "personalize",
     });
     context.registerCommand({
       id: "settings.open",

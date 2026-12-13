@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { Play } from "@lucide/vue";
 import { ref } from "vue";
-import type { ManualSourceRequest } from "../../api/schemas";
 import { requestJson } from "../../api/client";
-import VideoPlayer from "../../components/VideoPlayer.vue";
-import { appStore } from "../../stores/app";
+import type { ManualSourceRequest } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
 import AppSelect from "../../components/AppSelect.vue";
+import VideoPlayer from "../../components/VideoPlayer.vue";
+import { appStore } from "../../stores/app";
+
 const title = ref("");
 const source = ref("");
 const kind = ref<"recording" | "live">("recording");
@@ -41,15 +42,11 @@ async function submit(): Promise<void> {
 
 <template>
   <main class="manual-play">
-    <h1>手动播放</h1>
+    <h1>远程 URL 视频</h1>
     <form @submit.prevent="submit">
       <label>标题<input v-model="title" required></label>
       <label
-        >播放地址或本地路径<input
-          v-model="source"
-          required
-          placeholder="https://… 或 /path/video.mp4"
-        ></label
+        >远程视频 URL 或媒体路径<input v-model="source" required placeholder="https://…"></label
       >
       <label for="manual-source-kind"
         >来源类型<AppSelect

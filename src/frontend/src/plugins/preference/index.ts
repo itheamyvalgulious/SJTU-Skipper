@@ -11,7 +11,7 @@ const plugin: FrontendPlugin = {
       title: "偏好",
       icon: SlidersHorizontal,
       component: PreferencePage,
-      menu: "view",
+      menu: "personalize",
     });
     context.registerCommand({
       id: "preference.open",

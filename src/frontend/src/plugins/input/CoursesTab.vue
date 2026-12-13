@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
 import { ChevronDown, Link, LoaderCircle, RefreshCw, Trash2, Upload } from "@lucide/vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { requestJson, uploadMultipart } from "../../api/client";
+import type { CourseClassNode, CourseNode, CourseTreeResponse, TaskState } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
 import AppSelect from "../../components/AppSelect.vue";
-import { requestJson, uploadMultipart } from "../../api/client";
 import { appStore, phaseId, phaseKind } from "../../stores/app";
-import type { CourseClassNode, CourseNode, CourseTreeResponse, TaskState } from "../../api/schemas";
 
 const nodes = ref<CourseNode[]>([]);
 const loading = ref(false);
@@ -65,9 +65,11 @@ function applyDirectory(result: CourseTreeResponse): void {
   ];
   if (!initialized.value && saved.some((item) => item.id === selectedId.value))
     expanded.value.add("course:saved");
-  if (!initialized.value && isEmailMode.value) {
+  if (!initialized.value) {
     for (const course of result.tree) {
-      if (course.deletable) expanded.value.add(course.id);
+      if (course.deletable && (isEmailMode.value || course.children.length > 0)) {
+        expanded.value.add(course.id);
+      }
     }
   }
   initialized.value = true;
@@ -288,6 +290,7 @@ async function deleteContextCourse(): Promise<void> {
     for (const cid of removedClassIds) {
       appStore.closePage(`class:${cid}`);
     }
+    appStore.removeRecentClasses(removedClassIds);
     if (removedClassIds.has(appStore.state.selectedClassId)) {
       appStore.state.selectedClassId = "";
     }
@@ -368,7 +371,7 @@ onUnmounted(() => {
         class="sr-only"
         data-testid="local-video-file-input"
         @change="onFileSelected"
-      />
+      >
 
       <form
         v-if="urlFormOpen"
@@ -383,14 +386,14 @@ onUnmounted(() => {
           placeholder="https://example.com/lecture.mp4"
           :disabled="submittingUrl"
           aria-label="远程视频 URL"
-        />
+        >
         <input
           v-model="remoteTitle"
           type="text"
           placeholder="课程名称（可选）"
           :disabled="submittingUrl"
           aria-label="课程名称"
-        />
+        >
         <div class="remote-form-row">
           <AppSelect
             v-model="remoteKind"
@@ -402,7 +405,7 @@ onUnmounted(() => {
             aria-label="来源类型"
           />
           <label class="inline-check">
-            <input v-model="remoteAutoNote" type="checkbox" :disabled="submittingUrl" />
+            <input v-model="remoteAutoNote" type="checkbox" :disabled="submittingUrl">
             <span>自动笔记</span>
           </label>
         </div>

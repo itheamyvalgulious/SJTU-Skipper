@@ -18,6 +18,12 @@ import { WsClient } from "../api/ws";
 
 export type ThemeMode = "system" | "light" | "dark";
 
+export interface RecentClassItem {
+  classId: string;
+  courseId: string;
+  title: string;
+}
+
 export interface OpenPage {
   id: string;
   title: string;
@@ -47,6 +53,7 @@ const state = reactive({
   selectedClassId: "",
   selectedCourseId: "",
   classes: [] as ClassSummary[],
+  recentClasses: [] as RecentClassItem[],
   openPages: [] as OpenPage[],
   activePageId: "",
   themeMode: "system" as ThemeMode,
@@ -203,6 +210,58 @@ function handleWs(event: WsEvent): void {
   }
 }
 
+function recentStorageKey(uid: string): string {
+  return `sjtu-skipper.recent-classes.${uid}`;
+}
+
+function loadRecentClasses(uid: string): void {
+  if (!uid) {
+    state.recentClasses = [];
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(recentStorageKey(uid));
+    const parsed = raw ? JSON.parse(raw) : [];
+    state.recentClasses = Array.isArray(parsed)
+      ? parsed
+          .filter(
+            (item): item is RecentClassItem =>
+              Boolean(item) && typeof item.classId === "string" && typeof item.title === "string",
+          )
+          .slice(0, 5)
+      : [];
+  } catch {
+    state.recentClasses = [];
+  }
+}
+
+function persistRecentClasses(): void {
+  const uid = state.user?.id;
+  if (!uid) return;
+  try {
+    localStorage.setItem(recentStorageKey(uid), JSON.stringify(state.recentClasses.slice(0, 5)));
+  } catch {
+    /* Ignore storage quota errors. */
+  }
+}
+
+function recordRecentClass(item: RecentClassItem): void {
+  if (!item.classId) return;
+  const filtered = state.recentClasses.filter((existing) => existing.classId !== item.classId);
+  state.recentClasses = [item, ...filtered].slice(0, 5);
+  persistRecentClasses();
+}
+
+function removeRecentClasses(classIds: Iterable<string>): void {
+  const blocked = new Set(classIds);
+  if (!blocked.size) return;
+  const next = state.recentClasses.filter((item) => !blocked.has(item.classId));
+  if (next.length !== state.recentClasses.length) {
+    state.recentClasses = next;
+    persistRecentClasses();
+  }
+}
+
 function selectClass(classId: string, courseId?: string): void {
   state.selectedClassId = classId;
   const course = courseId || state.classes.find((item) => item.class_id === classId)?.course_id;
@@ -253,6 +312,7 @@ export const appStore = {
       agentEnabled = data.plugins.includes("agent");
       state.schedulerState = data.scheduler;
       state.user = data.user ?? null;
+      loadRecentClasses(state.user?.id ?? "");
       state.credits = data.credits ?? { stt: 0, llm: 0 };
       state.authenticated = true;
       return data;
@@ -301,6 +361,7 @@ export const appStore = {
     indexChanged = false;
     state.agentLogSessions = [];
     state.classes = [];
+    state.recentClasses = [];
     defaultClassId = "";
     state.paletteOpen = false;
     state.toasts = [];
@@ -404,6 +465,8 @@ export const appStore = {
     }
   },
   selectClass,
+  recordRecentClass,
+  removeRecentClasses,
   selectCourse(courseId: string): void {
     state.selectedCourseId = courseId;
   },
@@ -412,12 +475,32 @@ export const appStore = {
     if (existing >= 0) state.openPages.splice(existing, 1, page);
     else state.openPages.push(page);
     state.activePageId = page.id;
+    if (page.kind === "class-player" && page.props.classId) {
+      recordRecentClass({
+        classId: page.props.classId,
+        courseId: page.props.courseId ?? state.selectedCourseId ?? "",
+        title: page.title || page.props.classId,
+      });
+    }
   },
   closePage(pageId: string): void {
     const index = state.openPages.findIndex((page) => page.id === pageId);
     if (index < 0) return;
     state.openPages.splice(index, 1);
     if (state.activePageId === pageId) state.activePageId = state.openPages.at(-1)?.id ?? "";
+  },
+  closePagesToRight(pageId: string): void {
+    const index = state.openPages.findIndex((page) => page.id === pageId);
+    if (index < 0 || index >= state.openPages.length - 1) return;
+    state.openPages.splice(index + 1);
+    if (!state.openPages.some((page) => page.id === state.activePageId)) {
+      state.activePageId = state.openPages[index]?.id ?? state.openPages.at(-1)?.id ?? "";
+    }
+  },
+  closeAllPages(): void {
+    if (!state.openPages.length) return;
+    state.openPages = [];
+    state.activePageId = "";
   },
   setTheme,
   initializeTheme(): void {

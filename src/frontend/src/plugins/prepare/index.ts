@@ -18,18 +18,22 @@ const plugin: FrontendPlugin = {
     });
     context.registerPage({
       id: "manual-play",
-      title: "手动播放",
+      title: "远程 URL 视频",
       icon: Play,
       component: ManualPlayPage,
-      menu: "course",
     });
     context.registerCommand({
       id: "prepare.manual",
-      title: "手动播放",
+      title: "远程 URL 视频",
       icon: Play,
-      description: "从文件或 URL 打开媒体来源．",
+      description: "从远程 URL 或媒体地址打开课程视频．",
       run: () =>
-        appStore.openPage({ id: "manual-play", title: "手动播放", kind: "manual-play", props: {} }),
+        appStore.openPage({
+          id: "manual-play",
+          title: "远程 URL 视频",
+          kind: "manual-play",
+          props: {},
+        }),
     });
   },
 };

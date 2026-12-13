@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
+  BookOpen,
   Coins,
+  Link,
   LogOut,
   Mic,
   Monitor,
@@ -10,16 +12,13 @@ import {
   Sparkles,
   SquareTerminal,
   Sun,
+  Upload,
   UserRound,
 } from "@lucide/vue";
-import { computed } from "vue";
-import {
-  type CommandRegistration,
-  commands,
-  type PageRegistration,
-  pages,
-} from "../core/pluginRegistry";
-import { appStore } from "../stores/app";
+import { computed, ref } from "vue";
+import { uploadMultipart } from "../api/client";
+import { type PageRegistration, pages } from "../core/pluginRegistry";
+import { appStore, type RecentClassItem } from "../stores/app";
 import AppDropdown from "./AppDropdown.vue";
 import AppSelect from "./AppSelect.vue";
 
@@ -40,20 +39,75 @@ const themeOptions = [
   { value: "light", label: "浅色", icon: Sun },
   { value: "dark", label: "深色", icon: Moon },
 ] as const;
-const refreshCommand = computed(() => commands.find((item) => item.id === "input.refresh"));
 const menuGroups = [
   { id: "course", title: "课程" },
   { id: "view", title: "视图" },
+  { id: "personalize", title: "个性化" },
   { id: "debug", title: "调试" },
 ] as const;
+
+const uploadInput = ref<HTMLInputElement | null>(null);
+const uploading = ref(false);
+const recentClasses = computed(() => appStore.state.recentClasses.slice(0, 5));
+
 function openPage(page: PageRegistration): void {
   appStore.openPage({ id: page.id, title: page.title, kind: page.id, props: {} });
 }
-async function runCommand(command: CommandRegistration): Promise<void> {
+function openRecentClass(item: RecentClassItem): void {
+  appStore.selectClass(item.classId, item.courseId || undefined);
+  appStore.openPage({
+    id: `class:${item.classId}`,
+    title: item.title,
+    kind: "class-player",
+    props: {
+      classId: item.classId,
+      ...(item.courseId ? { courseId: item.courseId } : {}),
+    },
+  });
+}
+function openRemoteUrlPage(): void {
+  appStore.openPage({
+    id: "manual-play",
+    title: "远程 URL 视频",
+    kind: "manual-play",
+    props: {},
+  });
+}
+function triggerLocalUpload(): void {
+  if (uploading.value) return;
+  uploadInput.value?.click();
+}
+function stemFromName(name: string): string {
+  const trimmed = name.trim();
+  const dot = trimmed.lastIndexOf(".");
+  return dot > 0 ? trimmed.slice(0, dot) : trimmed || "本地视频";
+}
+async function handleLocalUpload(event: Event): Promise<void> {
+  const target = event.target as HTMLInputElement;
+  const file = target.files?.[0];
+  target.value = "";
+  if (!file || uploading.value) return;
+  uploading.value = true;
+  const title = stemFromName(file.name);
   try {
-    await command.run();
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("title", title);
+    formData.append("auto_note", "true");
+    const result = await uploadMultipart<{ class_id: string }>("/api/input/upload", formData);
+    window.dispatchEvent(new Event("input:refresh"));
+    appStore.selectClass(result.class_id);
+    appStore.openPage({
+      id: `class:${result.class_id}`,
+      title,
+      kind: "class-player",
+      props: { classId: result.class_id },
+    });
+    appStore.toast(`已上传并加入默认课程：${title}`);
   } catch (error) {
     appStore.toast(error instanceof Error ? error.message : String(error), "error");
+  } finally {
+    uploading.value = false;
   }
 }
 async function handleLogout(): Promise<void> {
@@ -81,31 +135,54 @@ async function handleLogout(): Promise<void> {
         :show-chevron="false"
         compact
       >
-        <button
-          v-for="page in pages.filter((item) => item.menu === group.id)"
-          :key="page.id"
-          type="button"
-          @click="openPage(page)"
-        >
-          <component :is="page.icon" :size="16" aria-hidden="true" />
-          {{ page.title }}
-        </button>
-        <button
-          v-if="group.id === 'course' && refreshCommand"
-          type="button"
-          @click="runCommand(refreshCommand)"
-        >
-          <component :is="refreshCommand.icon" :size="16" aria-hidden="true" />
-          {{ refreshCommand.title }}
-        </button>
-        <template v-if="group.id === 'view'"
-          ><button type="button" @click="emit('togglePanel', 'left')">
-            <PanelLeft :size="16" aria-hidden="true" />切换课程面板
-          </button><button type="button" @click="emit('togglePanel', 'right')">
-            <PanelRight :size="16" aria-hidden="true" />切换生成面板
-          </button></template
-        >
+        <template v-if="group.id === 'course'">
+          <div class="menu-section-label">最近课程</div>
+          <button
+            v-for="item in recentClasses"
+            :key="item.classId"
+            type="button"
+            @click="openRecentClass(item)"
+          >
+            <BookOpen :size="15" aria-hidden="true" />
+            <span class="recent-title">{{ item.title }}</span>
+          </button>
+          <div v-if="!recentClasses.length" class="menu-empty">暂无最近课程</div>
+          <hr class="menu-divider">
+          <button type="button" @click="openRemoteUrlPage">
+            <Link :size="16" aria-hidden="true" />
+            远程 URL 视频
+          </button>
+          <button type="button" :disabled="uploading" @click="triggerLocalUpload">
+            <Upload :size="16" aria-hidden="true" />
+            {{ uploading ? "正在上传…" : "本地上传" }}
+          </button>
+        </template>
+        <template v-else>
+          <button
+            v-for="page in pages.filter((item) => item.menu === group.id)"
+            :key="page.id"
+            type="button"
+            @click="openPage(page)"
+          >
+            <component :is="page.icon" :size="16" aria-hidden="true" />
+            {{ page.title }}
+          </button>
+          <template v-if="group.id === 'view'"
+            ><button type="button" @click="emit('togglePanel', 'left')">
+              <PanelLeft :size="16" aria-hidden="true" />切换课程面板
+            </button><button type="button" @click="emit('togglePanel', 'right')">
+              <PanelRight :size="16" aria-hidden="true" />切换生成面板
+            </button></template
+          >
+        </template>
       </AppDropdown>
+      <input
+        ref="uploadInput"
+        type="file"
+        accept="video/*,audio/*"
+        style="display: none"
+        @change="handleLocalUpload"
+      >
     </nav>
     <span class="spacer"></span>
 
@@ -235,6 +312,28 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   gap: 4px;
   margin-top: 2px;
+}
+.menu-section-label {
+  padding: 4px 10px 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.menu-empty {
+  padding: 4px 10px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.menu-divider {
+  margin: 4px 6px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.recent-title {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 button {
   display: inline-flex;

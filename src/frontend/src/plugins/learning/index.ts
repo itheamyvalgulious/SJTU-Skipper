@@ -11,7 +11,7 @@ const plugin: FrontendPlugin = {
       title: "学情",
       icon: GraduationCap,
       component: LearningPage,
-      menu: "view",
+      menu: "personalize",
     });
     context.registerCommand({
       id: "learning.open",
