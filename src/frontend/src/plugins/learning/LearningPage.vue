@@ -120,6 +120,11 @@ onMounted(() => {
   </AppPanel>
 </template>
 <style scoped>
+.learning-page {
+  max-width: 56rem;
+  margin-inline: auto;
+  padding: 1rem;
+}
 form {
   display: grid;
   gap: 0.5rem;

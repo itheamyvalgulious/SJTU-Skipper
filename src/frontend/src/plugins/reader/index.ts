@@ -32,7 +32,7 @@ const plugin: FrontendPlugin = {
     context.registerTab({
       id: "reader",
       title: "目录",
-      side: "right",
+      side: "left",
       order: 30,
       component: ReaderToc,
     });

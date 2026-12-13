@@ -15,9 +15,11 @@ from sqlalchemy import (
     Index,
     Text,
     UniqueConstraint,
+    delete,
     false,
     or_,
     select,
+    text,
 )
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -56,10 +58,22 @@ class _User(_Base):
     canvas_user_id: Mapped[str] = mapped_column(Text)
     login_id: Mapped[str] = mapped_column(Text, server_default="")
     display_name: Mapped[str] = mapped_column(Text, server_default="")
+    auth_mode: Mapped[str] = mapped_column(Text, server_default="canvas")
     is_admin: Mapped[bool] = mapped_column(Boolean, server_default=false())
     status: Mapped[str] = mapped_column(Text, server_default="active")
     created_at: Mapped[float] = mapped_column(Float)
     updated_at: Mapped[float] = mapped_column(Float)
+
+
+class _EmailVerification(_Base):
+    __tablename__ = "email_verifications"
+
+    email: Mapped[str] = mapped_column(Text, primary_key=True)
+    code_hash: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[float] = mapped_column(Float)
+    attempts: Mapped[int] = mapped_column(default=0)
+    last_sent_at: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[float] = mapped_column(Float)
 
 
 class _CanvasCredential(_Base):
@@ -129,6 +143,15 @@ class CentralDB:
         self.path = Path(db_path)
         self._engine = create_sqlite_engine(self.path, wal=True)
         _Base.metadata.create_all(self._engine)
+        with self._engine.begin() as conn:
+            columns = {
+                str(row[1])
+                for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()
+            }
+            if "auth_mode" not in columns:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'canvas'")
+                )
 
     def close(self) -> None:
         self._engine.dispose()
@@ -145,6 +168,7 @@ class CentralDB:
             "canvas_user_id": row.canvas_user_id,
             "login_id": row.login_id,
             "display_name": row.display_name,
+            "auth_mode": row.auth_mode or "canvas",
             "is_admin": row.is_admin,
             "status": row.status,
             "created_at": row.created_at,
@@ -246,6 +270,132 @@ class CentralDB:
                 )
             return self._row_to_user(user)
 
+    def upsert_email_user(
+        self,
+        email: str,
+        *,
+        display_name: str = "",
+        initial_stt: int = DEFAULT_INITIAL_STT_SECONDS,
+        initial_llm: int = DEFAULT_INITIAL_LLM_CREDITS,
+        is_admin: bool | None = None,
+    ) -> dict[str, Any]:
+        normalized = str(email).strip().lower()
+        if not normalized:
+            raise ValueError("email must not be empty")
+        cid = f"email:{normalized}"
+        default_name = display_name.strip() or normalized.split("@", 1)[0]
+        with transaction(self._engine, write=True) as session:
+            now = time.time()
+            user = session.scalar(
+                select(_User).where(
+                    _User.canvas_base_url == "email",
+                    _User.canvas_user_id == cid,
+                )
+            )
+            if user is None:
+                uid = self._next_user_id(session)
+                user = _User(
+                    id=uid,
+                    canvas_base_url="email",
+                    canvas_user_id=cid,
+                    login_id=normalized,
+                    display_name=default_name,
+                    auth_mode="email",
+                    is_admin=bool(is_admin),
+                    status="active",
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(user)
+                session.flush()
+                for bucket, initial in (("stt", initial_stt), ("llm", initial_llm)):
+                    amount = max(0, int(initial))
+                    session.add(
+                        _CreditAccount(
+                            user_id=uid, bucket=bucket, balance=amount, updated_at=now
+                        )
+                    )
+                    session.add(
+                        _CreditEntry(
+                            user_id=uid,
+                            bucket=bucket,
+                            delta=amount,
+                            reason="initial_grant",
+                            ref_key="signup",
+                            created_at=now,
+                        )
+                    )
+            else:
+                user.login_id = normalized
+                user.display_name = display_name.strip() or user.display_name or default_name
+                user.auth_mode = "email"
+                if is_admin is not None:
+                    user.is_admin = bool(is_admin)
+                user.updated_at = now
+            return self._row_to_user(user)
+
+    def save_email_code(
+        self,
+        email: str,
+        code_hash: str,
+        *,
+        expires_at: float,
+        now: float | None = None,
+    ) -> None:
+        ts = time.time() if now is None else float(now)
+        normalized = str(email).strip().lower()
+        with transaction(self._engine, write=True) as session:
+            stmt = insert(_EmailVerification).values(
+                email=normalized,
+                code_hash=code_hash,
+                expires_at=float(expires_at),
+                attempts=0,
+                last_sent_at=ts,
+                created_at=ts,
+            )
+            session.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=[_EmailVerification.email],
+                    set_={
+                        _EmailVerification.code_hash: stmt.excluded.code_hash,
+                        _EmailVerification.expires_at: stmt.excluded.expires_at,
+                        _EmailVerification.attempts: 0,
+                        _EmailVerification.last_sent_at: stmt.excluded.last_sent_at,
+                    },
+                )
+            )
+
+    def get_email_code(self, email: str) -> dict[str, Any] | None:
+        normalized = str(email).strip().lower()
+        with transaction(self._engine) as session:
+            row = session.get(_EmailVerification, normalized)
+            if row is None:
+                return None
+            return {
+                "email": row.email,
+                "code_hash": row.code_hash,
+                "expires_at": float(row.expires_at),
+                "attempts": int(row.attempts),
+                "last_sent_at": float(row.last_sent_at),
+                "created_at": float(row.created_at),
+            }
+
+    def increment_email_code_attempts(self, email: str) -> int:
+        normalized = str(email).strip().lower()
+        with transaction(self._engine, write=True) as session:
+            row = session.get(_EmailVerification, normalized)
+            if row is None:
+                return 0
+            row.attempts = int(row.attempts) + 1
+            return int(row.attempts)
+
+    def delete_email_code(self, email: str) -> bool:
+        normalized = str(email).strip().lower()
+        with transaction(self._engine, write=True) as session:
+            res = session.execute(
+                delete(_EmailVerification).where(_EmailVerification.email == normalized)
+            )
+            return res.rowcount > 0
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with transaction(self._engine) as session:
             user = session.get(_User, str(user_id))
@@ -404,6 +554,17 @@ class CentralDB:
                 }
                 for scope in session.scalars(stmt.order_by(_UserScope.created_at))
             ]
+
+    def delete_scope(self, user_id: str, scope_kind: str, scope_id: str) -> bool:
+        with transaction(self._engine, write=True) as session:
+            res = session.execute(
+                delete(_UserScope).where(
+                    _UserScope.user_id == str(user_id),
+                    _UserScope.scope_kind == scope_kind,
+                    _UserScope.scope_id == str(scope_id),
+                )
+            )
+            return res.rowcount > 0
 
     # ------------------------------------------------------- credit & ledger
 

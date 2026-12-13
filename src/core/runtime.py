@@ -12,7 +12,7 @@ from typing import Any
 from config import AppConfig
 
 from .agent_types import IPCMethod
-from .auth import AuthService, CanvasVerifier
+from .auth import AuthService, CanvasVerifier, EmailSender, SmtpConfig, build_smtp_sender
 from .context import get_current_user_id
 from .db import CentralDB
 from .events import Clock, EventBus
@@ -205,6 +205,7 @@ def build_runtime(
     llm: Any | None = None,
     clock_interval: float = 1.0,
     canvas_verifier: CanvasVerifier | None = None,
+    email_sender: EmailSender | None = None,
 ) -> Runtime:
     config.resolve()
     config.ensure_dirs()
@@ -225,6 +226,17 @@ def build_runtime(
     services.register("central_db", central_db, plugin_id="<injected>")
     services.register("quota", quota, plugin_id="<injected>")
 
+    default_sender = email_sender or build_smtp_sender(
+        SmtpConfig(
+            host=config.smtp_host,
+            port=config.smtp_port,
+            username=config.smtp_user,
+            password=config.smtp_password,
+            from_addr=config.smtp_from,
+            use_ssl=config.smtp_use_ssl,
+            dev_mode=config.email_dev_mode,
+        )
+    )
     auth = AuthService(
         central_db,
         verifier=canvas_verifier,
@@ -232,6 +244,7 @@ def build_runtime(
         initial_stt_credits=config.initial_stt_credits,
         initial_llm_credits=config.initial_llm_credits,
         default_canvas_base_url=config.canvas_base_url,
+        email_sender=default_sender,
     )
     services.register("auth", auth, plugin_id="<injected>")
 

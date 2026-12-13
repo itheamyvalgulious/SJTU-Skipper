@@ -204,7 +204,7 @@ onUnmounted(() => {
       </main>
       <hr
         class="split-resizer right-resizer"
-        aria-label="调整详情面板宽度"
+        aria-label="调整生成面板宽度"
         aria-orientation="vertical"
         :aria-valuenow="widths.right"
         tabindex="0"
@@ -215,14 +215,14 @@ onUnmounted(() => {
       <aside
         class="side-panel right-panel"
         :class="{ 'drawer-open': mobilePanel === 'right' }"
-        aria-label="详情"
+        aria-label="生成"
       >
         <header class="panel-header">
-          <h2>详情</h2>
+          <h2>生成</h2>
           <button
             type="button"
-            aria-label="收起详情面板"
-            title="收起详情面板"
+            aria-label="收起生成面板"
+            title="收起生成面板"
             @click="togglePanel('right')"
           >
             <X :size="16" :stroke-width="1.75" aria-hidden="true" />
@@ -258,7 +258,7 @@ onUnmounted(() => {
         v-if="collapsed.right"
         class="sidebar-restore restore-right"
         type="button"
-        aria-label="展开详情面板"
+        aria-label="展开生成面板"
         @click="togglePanel('right')"
       >
         <ChevronLeft :size="16" :stroke-width="1.75" aria-hidden="true" />
@@ -338,10 +338,10 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 0 12px 12px;
+  padding: 8px 12px 12px;
 }
 .left-panel .panel-content {
-  padding: 0 8px 12px;
+  padding: 8px 8px 12px;
 }
 .main-panel {
   display: flex;

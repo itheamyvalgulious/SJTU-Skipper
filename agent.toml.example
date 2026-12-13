@@ -12,3 +12,43 @@ enable_stt = true
 enable_vlm = true
 enable_notes = true
 # plugins = ["my_package.my_module:MyPlugin"]
+
+# 免费邮箱验证码发信配置（非校内学生 @sjtu.edu.cn 邮箱验证码登录使用）
+# 也可通过环境变量 SKIPPER_SMTP_HOST / SKIPPER_SMTP_PORT / SKIPPER_SMTP_USER /
+# SKIPPER_SMTP_PASSWORD / SKIPPER_SMTP_FROM / SKIPPER_SMTP_USE_SSL / SKIPPER_EMAIL_DEV_MODE 配置。
+#
+# [email]
+# --- 方式 1：QQ 邮箱（个人免费，在 QQ 邮箱网页版 设置 -> 账户 -> POP3/SMTP 开启并获取授权码）---
+# smtp_host = "smtp.qq.com"
+# smtp_port = 465
+# smtp_use_ssl = true
+# smtp_user = "your_qq@qq.com"
+# smtp_password = "your_auth_code"
+# smtp_from = "your_qq@qq.com"
+#
+# --- 方式 2：163 邮箱（个人免费，开启 SMTP 后获取授权码）---
+# smtp_host = "smtp.163.com"
+# smtp_port = 465
+# smtp_use_ssl = true
+# smtp_user = "your_name@163.com"
+# smtp_password = "your_auth_code"
+# smtp_from = "your_name@163.com"
+#
+# --- 方式 3：Gmail（开启两步验证后生成应用专用密码，STARTTLS 端口 587）---
+# smtp_host = "smtp.gmail.com"
+# smtp_port = 587
+# smtp_use_ssl = false
+# smtp_user = "your_name@gmail.com"
+# smtp_password = "your_app_password"
+# smtp_from = "your_name@gmail.com"
+#
+# --- 方式 4：Brevo 免费 SMTP 中继（每日 300 封免费额度）---
+# smtp_host = "smtp-relay.brevo.com"
+# smtp_port = 587
+# smtp_use_ssl = false
+# smtp_user = "your_brevo_login"
+# smtp_password = "your_brevo_smtp_key"
+# smtp_from = "noreply@yourdomain.com"
+#
+# --- 本地开发测试模式（不配置 SMTP 时将验证码打印到服务端日志）---
+# dev_mode = true

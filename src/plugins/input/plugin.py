@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -9,10 +10,17 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from core.context import require_user_id, user_classes_dir, user_context
+from core.context import (
+    require_user_id,
+    user_classes_dir,
+    user_context,
+    user_courses_dir,
+    user_root_dir,
+)
 from core.lecture import source_id
 from core.media import SourceKind
 from core.plugin import Plugin, PluginContext
+from core.scheduler import Scope
 from core.settings_spec import SettingsSpec, SettingType
 from integrations.sjtu_canvas import InputError
 
@@ -78,6 +86,9 @@ class InputService:
     def cache_path(self, meta, index, url, *, user_id: str | None = None):
         return self._plugin._recording_path(meta, index, url, user_id=user_id)
 
+    def delete_course(self, course_id: str):
+        return self._plugin.delete_course(course_id)
+
 
 class InputPlugin(Plugin):
     id = "input"
@@ -136,15 +147,94 @@ class InputPlugin(Plugin):
             json.dumps(meta, ensure_ascii=False), encoding="utf-8"
         )
 
+    def _default_course_info(self, uid: str) -> tuple[str, str] | None:
+        db = self._ctx.service("central_db")
+        if db is None:
+            return None
+        user = db.get_user(uid)
+        if not user or user.get("auth_mode") != "email":
+            return None
+        name = str(
+            user.get("display_name") or user.get("login_id") or uid
+        ).strip()
+        return f"default-{uid}", f"用户{name}的课程"
+
+    def _default_course_state_path(self, uid: str) -> Path:
+        return user_root_dir(self._ctx.data_dir, uid) / "default_course.json"
+
+    def _is_default_course_deleted(self, uid: str) -> bool:
+        path = self._default_course_state_path(uid)
+        if not path.is_file():
+            return False
+        try:
+            data = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return False
+        return bool(isinstance(data, dict) and data.get("deleted"))
+
+    def _set_default_course_deleted(self, uid: str, deleted: bool) -> None:
+        path = self._default_course_state_path(uid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"deleted": bool(deleted)}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    def _build_default_course_node(self, uid: str) -> dict[str, Any] | None:
+        info = self._default_course_info(uid)
+        if info is None or self._is_default_course_deleted(uid):
+            return None
+        course_id, label = info
+        self._register_scope(
+            uid, "course", course_id, {"name": label, "is_default": True}
+        )
+        children = [
+            {
+                "id": item["class_id"],
+                "label": item["title"] or item["class_id"],
+                "subtitle": "",
+                "live": False,
+                "action": {
+                    "action": "input.open_class",
+                    "value": {
+                        "id": item["class_id"],
+                        "kind": "recording",
+                        "course": course_id,
+                        "name": item["title"] or item["class_id"],
+                        "label": item["title"] or item["class_id"],
+                        "videos": [],
+                        "live_id": None,
+                    },
+                },
+            }
+            for item in self.get_classes()
+            if item.get("course_id") == course_id
+        ]
+        return {
+            "id": f"course:{course_id}",
+            "course_id": course_id,
+            "loaded": True,
+            "label": label,
+            "deletable": True,
+            "children": children,
+        }
+
     def get_tree(self):
         self._load_directory()
         return self._tree_response()
 
     def _tree_response(self, nodes=None, errors=None):
-        st = self._state()
+        uid = require_user_id()
+        st = self._state(uid)
         with st.lock:
             tree = list(st.tree) if nodes is None else nodes
             errors = list(st.tree_errors) if errors is None else errors
+        if nodes is None:
+            default_node = self._build_default_course_node(uid)
+            if default_node is not None and not any(
+                item.get("course_id") == default_node["course_id"] for item in tree
+            ):
+                tree.append(default_node)
         return {"tree": tree, "classes": self.get_classes(), "errors": errors}
 
     def get_classes(self):
@@ -214,6 +304,9 @@ class InputPlugin(Plugin):
         self._load_directory()
         with st.lock:
             if course_id not in st.courses:
+                default_node = self._build_default_course_node(uid)
+                if default_node is not None and default_node["course_id"] == course_id:
+                    return self._tree_response([default_node], [])
                 # Allow saved/manual courses that have local class records for this user
                 local_classes = [
                     c for c in self.get_classes() if c.get("course_id") == course_id
@@ -388,21 +481,120 @@ class InputPlugin(Plugin):
         return meta
 
     def create_manual(self, title, source, kind="recording", *, course_id: str = ""):
+        uid = require_user_id()
         kind = SourceKind(kind)
         class_id = source_id(source)
-        meta = {
+        default_info = self._default_course_info(uid)
+        effective_course_id = str(course_id or "").strip()
+        if not effective_course_id and default_info is not None:
+            effective_course_id = default_info[0]
+        meta: dict[str, Any] = {
             "class_id": class_id,
             "title": title,
             "source_kind": kind,
             "sources": [source],
             "mode": "live" if kind == SourceKind.LIVE else "recording",
         }
-        if course_id:
-            meta["course_id"] = str(course_id)
-        state = self._state()
+        if effective_course_id:
+            meta["course_id"] = effective_course_id
+            scope_meta: dict[str, Any] = {}
+            if default_info is not None and effective_course_id == default_info[0]:
+                self._set_default_course_deleted(uid, False)
+                scope_meta = {"name": default_info[1], "is_default": True}
+            self._register_scope(uid, "course", effective_course_id, scope_meta)
+        state = self._state(uid)
         with state.lock:
             state.classes[class_id] = meta
         return dict(meta)
+
+    def delete_course(self, course_id: str) -> dict[str, Any]:
+        uid = require_user_id()
+        cid_str = str(course_id).strip()
+        default_info = self._default_course_info(uid)
+        if default_info is None or cid_str != default_info[0]:
+            raise PermissionError("仅允许删除默认课程。")
+
+        st = self._state(uid)
+        db = self._ctx.service("central_db")
+        uploads_root = (user_root_dir(self._ctx.data_dir, uid) / "uploads").resolve()
+        target_classes = [
+            item["class_id"]
+            for item in self.get_classes()
+            if item.get("course_id") == cid_str
+        ]
+        try:
+            snap = self._ctx.scheduler.user_snapshot(uid)
+            phases = list(getattr(snap, "phases", []))
+        except Exception:
+            phases = []
+
+        target_set = set(target_classes)
+        for phase in phases:
+            p_class = getattr(phase, "class_id", None)
+            p_course = getattr(phase, "course_id", None)
+            p_scope = getattr(phase, "scope", None)
+            p_state = str(getattr(phase, "state", ""))
+            if p_state == "completed":
+                continue
+            try:
+                if p_class in target_set:
+                    self._ctx.scheduler.cancel_phase(
+                        Scope(kind="class", id=p_class), phase.phase, user_id=uid
+                    )
+                elif p_scope and p_scope.kind == "course" and p_scope.id == cid_str:
+                    self._ctx.scheduler.cancel_phase(
+                        Scope(kind="course", id=cid_str), phase.phase, user_id=uid
+                    )
+                elif p_course == cid_str and p_class:
+                    self._ctx.scheduler.cancel_phase(
+                        Scope(kind="class", id=p_class), phase.phase, user_id=uid
+                    )
+            except Exception:
+                self._ctx.logger.debug(
+                    "Failed cancelling phase during default course deletion",
+                    exc_info=True,
+                )
+
+        classes_root = user_classes_dir(self._ctx.data_dir, uid)
+        for class_id in target_classes:
+            meta_path = classes_root / class_id / "meta.json"
+            if meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text("utf-8"))
+                    for src in meta.get("sources", []):
+                        src_str = str(src)
+                        if not src_str.startswith(("http://", "https://")):
+                            src_path = Path(src_str).expanduser().resolve()
+                            if (
+                                str(src_path).startswith(str(uploads_root) + "/")
+                                and src_path.is_file()
+                            ):
+                                src_path.unlink(missing_ok=True)
+                except Exception:
+                    self._ctx.logger.debug(
+                        "Failed cleaning uploaded media for %s", class_id, exc_info=True
+                    )
+            shutil.rmtree(classes_root / class_id, ignore_errors=True)
+            with st.lock:
+                st.classes.pop(class_id, None)
+            if db is not None:
+                db.delete_scope(uid, "class", class_id)
+
+        shutil.rmtree(
+            user_courses_dir(self._ctx.data_dir, uid) / cid_str, ignore_errors=True
+        )
+        if db is not None:
+            db.delete_scope(uid, "course", cid_str)
+        self._set_default_course_deleted(uid, True)
+        with st.lock:
+            st.tree = [
+                node for node in st.tree if node.get("course_id") != cid_str
+            ]
+        return {
+            "ok": True,
+            "course_id": cid_str,
+            "deleted_classes": target_classes,
+        }
 
     def recording_path(self, class_id: str, video_number: int) -> Path:
         """Return a local main recording without resolving or downloading media."""
