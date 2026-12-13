@@ -241,15 +241,25 @@ def test_independent_device_logins(tmp_path: Path) -> None:
 
 def test_login_uses_current_permissions(tmp_path: Path) -> None:
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path), plugins=[], canvas_verifier=_verifier
+        AppConfig(data_dir=tmp_path, admin_username="admin", admin_password="secret"),
+        plugins=[],
+        canvas_verifier=_verifier,
     )
     with TestClient(create_app(runtime), base_url="https://testserver") as client:
         uid = _login(client)["user"]["id"]
         assert client.get("/api/admin/users").status_code == 403
-        runtime.central_db.set_admin(uid, True)
+        # Independent admin credentials grant access regardless of user row flags.
+        assert (
+            client.post(
+                "/api/admin/auth/login",
+                json={"username": "admin", "password": "secret"},
+            ).status_code
+            == 200
+        )
         assert client.get("/api/admin/users").status_code == 200
-        runtime.central_db.set_admin(uid, False)
+        assert client.post("/api/admin/auth/logout").status_code == 200
         assert client.get("/api/admin/users").status_code == 403
+
         runtime.central_db.set_user_status(uid, "disabled")
         assert client.get("/api/auth/me").status_code == 401
         _assert_ws_denied(client)
@@ -293,7 +303,12 @@ def test_login_expiry(
 
 
 def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
-    cfg = AppConfig(data_dir=tmp_path, initial_stt_credits=100)
+    cfg = AppConfig(
+        data_dir=tmp_path,
+        initial_stt_credits=100,
+        admin_username="admin",
+        admin_password="secret",
+    )
     with _devices(cfg) as (runtime, first, second):
         uid = _login(first)["user"]["id"]
         assert _login(second)["user"]["id"] == uid
@@ -302,7 +317,6 @@ def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
             second.cookies[SESSION_COOKIE_NAME],
         )
         db = runtime.central_db
-        db.set_admin(uid, True)
         db.register_scope(uid, "class", "demo")
         db.adjust_credits(uid, "stt", -17, reason="usage")
         credits = db.get_balances(uid)
@@ -317,9 +331,8 @@ def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
             client.cookies.clear()
             login = _login(client)
             assert login["user"]["id"] == uid
-            assert login["user"]["is_admin"] is True
             assert login["credits"] == credits
-            assert client.get("/api/admin/users").status_code == 200
+            assert client.get("/api/admin/users").status_code == 403
             _assert_ws_updates(client, credits)
         assert restarted.central_db.owns_scope(uid, "class", "demo")
 

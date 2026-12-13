@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import {
   Coins,
   LogOut,
@@ -13,15 +12,17 @@ import {
   Sun,
   UserRound,
 } from "@lucide/vue";
-import AppDropdown from "./AppDropdown.vue";
-import AppSelect from "./AppSelect.vue";
+import { computed } from "vue";
 import {
-  pages,
-  commands,
   type CommandRegistration,
+  commands,
   type PageRegistration,
+  pages,
 } from "../core/pluginRegistry";
 import { appStore } from "../stores/app";
+import AppDropdown from "./AppDropdown.vue";
+import AppSelect from "./AppSelect.vue";
+
 const emit = defineEmits<{ togglePanel: [side: "left" | "right"] }>();
 
 const theme = computed(() => appStore.state.themeMode);
@@ -140,7 +141,6 @@ async function handleLogout(): Promise<void> {
         <small>
           <template v-if="user.auth_mode === 'email'">非校内登录 · {{ user.login_id }}</template>
           <template v-else>Canvas ID: {{ user.canvas_user_id }}</template>
-          <template v-if="user.is_admin">（管理员）</template>
         </small>
         <small class="menu-quota"
           ><Coins :size="12" aria-hidden="true" /> STT {{ credits.stt }}s / LLM

@@ -61,6 +61,25 @@ class AdminCreditAdjustRequest(APIModel):
     reason: str = "admin_adjust"
 
 
+class AdminLoginRequest(APIModel):
+    username: str
+    password: str
+
+
+class AdminAuthStatusResponse(APIModel):
+    authenticated: bool
+    username: str | None = None
+
+
+class PlatformLLMUpdateRequest(APIModel):
+    provider_id: str | None = None
+    base_url: str | None = None
+    api: str | None = None
+    api_key: str | None = None
+    models: dict[str, Any] | None = None
+    roles: dict[str, str] | None = None
+
+
 class PoolInfo(APIModel):
     id: str
     title: str = ""

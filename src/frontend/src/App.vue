@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { mountEnabledPlugins, pages, tabs } from "./core/pluginRegistry";
-import { appStore } from "./stores/app";
 import CommandPalette from "./components/CommandPalette.vue";
 import LoginPage from "./components/LoginPage.vue";
 import SplitWorkspace from "./components/SplitWorkspace.vue";
 import ToastBanner from "./components/ToastBanner.vue";
+import { mountEnabledPlugins, pages, tabs } from "./core/pluginRegistry";
+import { appStore } from "./stores/app";
 
 const ready = ref(false);
 const startupError = ref("");
@@ -42,7 +42,9 @@ async function initialize(): Promise<void> {
     if (!boot) {
       return;
     }
-    await mountEnabledPlugins(Array.from(new Set(["scheduler", ...(boot.plugins ?? [])])));
+    await mountEnabledPlugins(
+      Array.from(new Set(["scheduler", "server-admin", ...(boot.plugins ?? [])])),
+    );
     appStore.initializeNavigation([...pages, ...tabs].map((page) => page.id));
     appStore.connectWebSocket(initialize);
     ready.value = true;

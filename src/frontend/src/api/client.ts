@@ -33,7 +33,11 @@ async function parseResponse<T>(path: string, response: Response, signal: AbortS
     }
   }
   if (!response.ok) {
-    if (response.status === 401 && !path.startsWith("/api/auth/")) {
+    if (
+      response.status === 401 &&
+      !path.startsWith("/api/auth/") &&
+      !path.startsWith("/api/admin/")
+    ) {
       window.dispatchEvent(new CustomEvent("auth:unauthorized"));
     }
     throw new ApiError(response.status, payload);

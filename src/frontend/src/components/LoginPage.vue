@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { KeyRound, Mail, Send, ShieldCheck } from "@lucide/vue";
 import { computed, onUnmounted, ref } from "vue";
+import ServerAdminPage from "../plugins/admin/ServerAdminPage.vue";
+import { appStore } from "../stores/app";
 import AppButton from "./AppButton.vue";
 import AppFormField from "./AppFormField.vue";
-import { appStore } from "../stores/app";
 
 const emit = defineEmits<{ authenticated: [] }>();
 
 type LoginMode = "canvas" | "email";
 
+const showAdminPanel = ref(false);
 const mode = ref<LoginMode>("canvas");
 const canvasToken = ref("");
 const canvasBaseUrl = ref("https://oc.sjtu.edu.cn");
@@ -120,10 +122,15 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="login-shell">
+  <main v-if="showAdminPanel" class="admin-shell">
+    <div class="admin-shell-inner">
+      <ServerAdminPage show-back @back="showAdminPanel = false" />
+    </div>
+  </main>
+  <main v-else class="login-shell">
     <section class="login-card" aria-labelledby="login-title">
       <header class="login-header">
-        <img src="/static/favicon.svg" width="36" height="36" alt="" />
+        <img src="/static/favicon.svg" width="36" height="36" alt="">
         <div>
           <h1 id="login-title">登录 SJTU-Skipper</h1>
           <p class="subtitle">
@@ -178,32 +185,23 @@ onUnmounted(() => {
             placeholder="在 Canvas → 账户 → 设置 → 已批准的集成 中生成令牌"
             required
             :disabled="busy"
-          />
+          >
         </AppFormField>
 
         <div class="advanced-toggle">
-          <AppButton
-            type="button"
-            variant="text"
-            size="sm"
-            @click="showAdvanced = !showAdvanced"
-          >
+          <AppButton type="button" variant="text" size="sm" @click="showAdvanced = !showAdvanced">
             {{ showAdvanced ? "收起高级选项" : "自定义 Canvas 地址" }}
           </AppButton>
         </div>
 
-        <AppFormField
-          v-if="showAdvanced"
-          id="login-canvas-url"
-          label="Canvas 服务地址"
-        >
+        <AppFormField v-if="showAdvanced" id="login-canvas-url" label="Canvas 服务地址">
           <input
             id="login-canvas-url"
             v-model="canvasBaseUrl"
             type="url"
             placeholder="https://oc.sjtu.edu.cn"
             :disabled="busy"
-          />
+          >
         </AppFormField>
 
         <div class="security-hint">
@@ -224,11 +222,7 @@ onUnmounted(() => {
       </form>
 
       <form v-else class="login-form" @submit.prevent="submitEmail">
-        <AppFormField
-          id="login-sjtu-email"
-          label="交大邮箱"
-          hint="仅支持 @sjtu.edu.cn 后缀邮箱"
-        >
+        <AppFormField id="login-sjtu-email" label="交大邮箱" hint="仅支持 @sjtu.edu.cn 后缀邮箱">
           <input
             id="login-sjtu-email"
             v-model="email"
@@ -237,7 +231,7 @@ onUnmounted(() => {
             placeholder="name@sjtu.edu.cn"
             required
             :disabled="busy"
-          />
+          >
         </AppFormField>
 
         <AppFormField id="login-email-code" label="邮箱验证码">
@@ -252,7 +246,7 @@ onUnmounted(() => {
               placeholder="6 位数字验证码"
               required
               :disabled="busy"
-            />
+            >
             <AppButton
               type="button"
               variant="secondary"
@@ -263,13 +257,7 @@ onUnmounted(() => {
               data-testid="send-email-code-btn"
               @click="sendCode"
             >
-              {{
-                cooldown > 0
-                  ? `${cooldown}s 后重试`
-                  : sendingCode
-                    ? "发送中…"
-                    : "发送验证码"
-              }}
+              {{ cooldown > 0 ? `${cooldown}s 后重试` : sendingCode ? "发送中…" : "发送验证码" }}
             </AppButton>
           </div>
         </AppFormField>
@@ -291,6 +279,18 @@ onUnmounted(() => {
           {{ busy ? "正在验证登录…" : "验证并登录" }}
         </AppButton>
       </form>
+
+      <div class="admin-entry">
+        <AppButton
+          type="button"
+          variant="text"
+          size="sm"
+          data-testid="open-server-admin-btn"
+          @click="showAdminPanel = true"
+        >
+          服务端管理登录
+        </AppButton>
+      </div>
     </section>
   </main>
 </template>
@@ -443,5 +443,21 @@ onUnmounted(() => {
 .submit-btn {
   width: 100%;
   justify-content: center;
+}
+.admin-entry {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.admin-shell {
+  min-height: 100vh;
+  background: var(--bg, var(--surface));
+  padding: 20px;
+}
+.admin-shell-inner {
+  max-width: 1080px;
+  margin: 0 auto;
 }
 </style>

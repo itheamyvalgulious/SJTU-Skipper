@@ -173,17 +173,10 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
         }
         for keys in (
             [
-                "learning.embedding_base_url",
-                "learning.embedding_api_key",
-                "learning.embedding_model",
-            ],
-            [
                 "stt.enabled",
                 "stt.provider",
-                "stt.server_url",
                 "stt.api_key",
                 "stt.google.credentials_json",
-                "stt.google.credentials_file",
                 "stt.google.project_id",
                 "stt.google.location",
                 "stt.aliyun.api_key",
@@ -191,16 +184,12 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
                 "stt.tencent.secret_id",
                 "stt.tencent.secret_key",
                 "stt.tencent.endpoint",
-                "stt.chunk_seconds",
                 "stt.google.model",
                 "stt.aliyun.model",
                 "stt.tencent.engine_model_type",
                 "stt.language",
                 "stt.google.language_code",
                 "stt.google.enable_punctuation",
-                "stt.timeout",
-                "stt.max_attempts",
-                "stt.tencent.poll_interval",
             ],
             [
                 "vlm.enabled",
@@ -219,10 +208,8 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
                 "notes.chunk_system_prompt",
                 "notes.generation_mode",
                 "notes.supplement_level",
-                "notes.max_subagents",
                 "notes.system_prompt",
                 "notes.review_enabled",
-                "notes.review_max_rounds",
                 "notes.reviewer_prompt",
             ],
         ):
@@ -242,14 +229,18 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
                 if index == 0 or section != sections[index - 1]
             ]
             assert len(runs) == len(set(runs))
-        assert items["stt.provider"]["section"] == items["stt.server_url"]["section"]
-        assert items["stt.provider"]["section"] != items["stt.chunk_seconds"]["section"]
-        assert items["stt.chunk_seconds"]["section"] != items["stt.timeout"]["section"]
+        assert "pool.llm" not in items
+        assert "learning.embedding_base_url" not in items
+        assert "stt.server_url" not in items
+        assert "stt.google.credentials_file" not in items
+        assert "prepare.video_fps" not in items
+        assert items["stt.provider"]["section"] == items["stt.api_key"]["section"]
+        assert items["stt.provider"]["section"] != items["stt.language"]["section"]
         assert items["notes.chunk_seconds"]["visible_when"] == {
             "key": "notes.chunks_enabled",
             "values": [True],
         }
-        assert items["notes.review_max_rounds"]["visible_when"] == {
+        assert items["notes.reviewer_prompt"]["visible_when"] == {
             "key": "notes.review_enabled",
             "values": [True],
         }
@@ -319,7 +310,12 @@ def test_reader_graph_publication_and_draft_invalidation(tmp_path: Path) -> None
     from plugins.reader import ReaderPlugin
 
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, cookie_secure=False),
+        AppConfig(
+            data_dir=tmp_path,
+            cookie_secure=False,
+            admin_username="admin",
+            admin_password="test-admin-password",
+        ),
         plugins=[ReaderPlugin()],
     )
     name = "note_knowledge.md"
@@ -423,7 +419,12 @@ def test_reader_excludes_graphs_outside_full_notes(tmp_path, phase, kind, path):
     from plugins.reader import ReaderPlugin
 
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, cookie_secure=False),
+        AppConfig(
+            data_dir=tmp_path,
+            cookie_secure=False,
+            admin_username="admin",
+            admin_password="test-admin-password",
+        ),
         plugins=[ReaderPlugin()],
     )
     params = {"class_id": "demo", "source_kind": kind, "phase": phase, "path": path}
@@ -454,7 +455,12 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
 
     monkeypatch.setenv("CANVAS_TOKEN", "")
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, cookie_secure=False),
+        AppConfig(
+            data_dir=tmp_path,
+            cookie_secure=False,
+            admin_username="admin",
+            admin_password="test-admin-password",
+        ),
         plugins=[SettingsPlugin(), ReaderPlugin(), InputPlugin()],
     )
     media = tmp_path / "lecture.mp4"
@@ -537,7 +543,12 @@ def test_canvas_auth_failure_does_not_block_bootstrap_or_settings(
 
     monkeypatch.setattr(Catalog, "list_courses", reject_auth)
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, cookie_secure=False),
+        AppConfig(
+            data_dir=tmp_path,
+            cookie_secure=False,
+            admin_username="admin",
+            admin_password="test-admin-password",
+        ),
         plugins=[SettingsPlugin(), InputPlugin()],
     )
     with TestClient(create_app(runtime)) as client:
@@ -601,7 +612,12 @@ def _llm_api_runtime(tmp_path: Path):
     from plugins.settings import SettingsPlugin
 
     return build_runtime(
-        AppConfig(data_dir=tmp_path, cookie_secure=False),
+        AppConfig(
+            data_dir=tmp_path,
+            cookie_secure=False,
+            admin_username="admin",
+            admin_password="test-admin-password",
+        ),
         plugins=[SettingsPlugin(), LLMPlugin()],
     )
 
@@ -735,7 +751,14 @@ def test_llm_credentials_delete_persists_without_exposing_key(tmp_path: Path) ->
 def test_llm_login_forwards_force(tmp_path: Path, monkeypatch, force) -> None:
     runtime = _llm_api_runtime(tmp_path)
     with TestClient(create_app(runtime)) as client:
-        seed_authenticated_client(runtime, client, user_id="u-api", is_admin=True)
+        seed_authenticated_client(runtime, client, user_id="u-api")
+        assert (
+            client.post(
+                "/api/admin/auth/login",
+                json={"username": "admin", "password": "test-admin-password"},
+            ).status_code
+            == 200
+        )
         service = runtime.services.require("llm")
         calls = []
 

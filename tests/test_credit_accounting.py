@@ -641,6 +641,8 @@ def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
         cookie_secure=False,
         initial_stt_credits=36000,
         initial_llm_credits=1000,
+        admin_username="admin",
+        admin_password="test-admin-password",
     )
     rt = build_runtime(cfg)
     rt.start()
@@ -648,13 +650,12 @@ def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
         app = create_app(rt)
         with TestClient(app) as admin_client:
             normal_client = TestClient(app)
-            seed_authenticated_client(
-                rt,
-                admin_client,
-                user_id="u-admin",
-                canvas_user_id="90001",
-                login_id="admin1",
-                is_admin=True,
+            assert (
+                admin_client.post(
+                    "/api/admin/auth/login",
+                    json={"username": "admin", "password": "test-admin-password"},
+                ).status_code
+                == 200
             )
             uid_student = seed_authenticated_client(
                 rt,
@@ -731,4 +732,5 @@ def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
 
     assert cli.main(["users", "--data-dir", str(tmp_path), "list"]) == 0
     users_out = json.loads(capsys.readouterr().out)
-    assert len(users_out["users"]) == 2
+    assert len(users_out["users"]) == 1
+    assert users_out["users"][0]["id"] == uid_student

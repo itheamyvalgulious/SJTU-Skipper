@@ -1,4 +1,4 @@
-import { shallowReactive, type Component } from "vue";
+import { type Component, shallowReactive } from "vue";
 
 export type SidebarSide = "left" | "right";
 
@@ -86,6 +86,7 @@ const pluginLoaders: Record<string, () => Promise<{ default: FrontendPlugin }>> 
   "manim-video": () => import("../plugins/manim"),
   vlm: () => import("../plugins/vlm"),
   settings: () => import("../plugins/settings"),
+  "server-admin": () => import("../plugins/admin"),
   llm: () => import("../plugins/llm"),
   learning: () => import("../plugins/learning"),
   preference: () => import("../plugins/preference"),

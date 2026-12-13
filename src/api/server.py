@@ -30,6 +30,7 @@ from starlette.background import BackgroundTask
 
 from config import SHUTDOWN_TIMEOUT
 from core.auth import (
+    ADMIN_SESSION_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     AuthError,
     ScopeForbiddenError,
@@ -49,7 +50,9 @@ from core.scheduler import PhaseKey, Scope
 from core.services import ServiceNotFound
 
 from .schemas import (
+    AdminAuthStatusResponse,
     AdminCreditAdjustRequest,
+    AdminLoginRequest,
     AgentLogResponse,
     AgentLogSession,
     AgentMessageRequest,
@@ -77,6 +80,7 @@ from .schemas import (
     LLMRoleRequest,
     ManualSourceRequest,
     NoteGenerateRequest,
+    PlatformLLMUpdateRequest,
     PreferenceCreateRequest,
     PreferenceResolveRequest,
     ProviderSaveRequest,
@@ -192,11 +196,17 @@ def _assert_scope(runtime: Runtime, scope_kind: str, scope_id: str) -> str:
     return uid
 
 
-def _require_admin(request: Request) -> dict[str, Any]:
-    user = getattr(request.state, "user", None)
-    if not user or not user.get("is_admin"):
-        raise HTTPException(status_code=403, detail="需要管理员权限。")
-    return user
+def _require_admin(request: Request, runtime: Runtime) -> str:
+    raw_admin = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+    admin_user = runtime.auth.authenticate_admin_token(raw_admin)
+    if admin_user:
+        return admin_user
+    raw_user = request.cookies.get(SESSION_COOKIE_NAME)
+    if runtime.auth.authenticate_token(raw_user) is not None:
+        raise HTTPException(
+            status_code=403, detail="需要管理员权限，请使用管理员账号登录服务端面板。"
+        )
+    raise HTTPException(status_code=401, detail="请先登录管理员账号。")
 
 
 def create_app(runtime: Runtime) -> FastAPI:
@@ -285,7 +295,11 @@ def create_app(runtime: Runtime) -> FastAPI:
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
         path = request.url.path
-        if not path.startswith("/api") or path in _PUBLIC_API_PATHS:
+        if (
+            not path.startswith("/api")
+            or path in _PUBLIC_API_PATHS
+            or path.startswith("/api/admin/")
+        ):
             return await call_next(request)
         raw_token = request.cookies.get(SESSION_COOKIE_NAME)
         user = auth.authenticate_token(raw_token)
@@ -391,16 +405,88 @@ def create_app(runtime: Runtime) -> FastAPI:
         uid = require_user_id(allow_default=False)
         return runtime.quota.get_balances(uid)
 
+    @app.post("/api/admin/auth/login")
+    def admin_auth_login(req: AdminLoginRequest, response: Response) -> Any:
+        try:
+            raw_admin, username = auth.login_admin(req.username, req.password)
+        except AuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        response.set_cookie(
+            key=ADMIN_SESSION_COOKIE_NAME,
+            value=raw_admin,
+            max_age=auth.session_ttl_seconds,
+            httponly=True,
+            secure=bool(runtime.config.cookie_secure),
+            samesite="lax",
+            path="/",
+        )
+        return {"ok": True, "username": username}
+
+    @app.post("/api/admin/auth/logout")
+    def admin_auth_logout(response: Response) -> dict[str, bool]:
+        response.delete_cookie(
+            key=ADMIN_SESSION_COOKIE_NAME,
+            httponly=True,
+            secure=bool(runtime.config.cookie_secure),
+            samesite="lax",
+            path="/",
+        )
+        return {"ok": True}
+
+    @app.get("/api/admin/auth/me", response_model=AdminAuthStatusResponse)
+    def admin_auth_me(request: Request) -> Any:
+        username = auth.authenticate_admin_token(
+            request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+        )
+        return {"authenticated": username is not None, "username": username}
+
+    @app.get("/api/admin/settings", response_model=SettingsResponse)
+    def admin_settings_get(request: Request) -> Any:
+        _require_admin(request, runtime)
+        settings = _service(runtime, "settings")
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for item in _call(settings, "schema", scope="server"):
+            groups.setdefault(item["group"], []).append(item)
+        return {
+            "groups": [
+                {"name": name, "items": items} for name, items in groups.items()
+            ],
+            "values": _call(settings, "all", public=True, scope="server"),
+        }
+
+    @app.put("/api/admin/settings", response_model=SettingsResponse)
+    def admin_settings_put(req: SettingsUpdateRequest, request: Request) -> Any:
+        _require_admin(request, runtime)
+        try:
+            _call(_service(runtime, "settings"), "update_server_values", req.values)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return admin_settings_get(request)
+
+    @app.get("/api/admin/platform-llm")
+    def admin_platform_llm_get(request: Request) -> Any:
+        _require_admin(request, runtime)
+        return _call(_service(runtime, "llm"), "get_platform_llm")
+
+    @app.put("/api/admin/platform-llm")
+    def admin_platform_llm_put(req: PlatformLLMUpdateRequest, request: Request) -> Any:
+        _require_admin(request, runtime)
+        try:
+            payload = req.model_dump(exclude_none=True)
+            return _call(_service(runtime, "llm"), "update_platform_llm", payload)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/api/admin/users")
     def admin_list_users(request: Request) -> Any:
-        _require_admin(request)
+        _require_admin(request, runtime)
         return {"users": runtime.central_db.list_users()}
 
     @app.post("/api/admin/users/{target_user_id}/credits")
     def admin_adjust_credits(
         target_user_id: str, req: AdminCreditAdjustRequest, request: Request
     ) -> Any:
-        _require_admin(request)
+        _require_admin(request, runtime)
         user = runtime.central_db.find_user(target_user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
@@ -430,7 +516,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         bucket: CreditBucket | None = None,
         limit: int = 100,
     ) -> Any:
-        _require_admin(request)
+        _require_admin(request, runtime)
         user = runtime.central_db.find_user(target_user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
@@ -798,18 +884,21 @@ def create_app(runtime: Runtime) -> FastAPI:
     def settings_get() -> Any:
         settings = _service(runtime, "settings")
         groups: dict[str, list[dict[str, Any]]] = {}
-        for item in _call(settings, "schema"):
+        for item in _call(settings, "schema", scope="user"):
             groups.setdefault(item["group"], []).append(item)
         return {
             "groups": [
                 {"name": name, "items": items} for name, items in groups.items()
             ],
-            "values": _call(settings, "all", public=True),
+            "values": _call(settings, "all", public=True, scope="user"),
         }
 
     @app.put("/api/settings", response_model=SettingsResponse)
     def settings_put(req: SettingsUpdateRequest) -> Any:
-        _call(_service(runtime, "settings"), "update_values", req.values)
+        try:
+            _call(_service(runtime, "settings"), "update_values", req.values, scope="user")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         return settings_get()
 
     @app.get(
@@ -886,7 +975,7 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.post("/api/llm/opencode/login", response_model=LLMLoginResponse)
     def llm_login(req: LLMLoginRequest, request: Request) -> Any:
-        _require_admin(request)
+        _require_admin(request, runtime)
         return _call(
             _service(runtime, "llm"),
             "opencode_login",
@@ -896,7 +985,7 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.delete("/api/llm/opencode/login", response_model=LLMLoginResponse)
     def llm_login_cancel(request: Request) -> Any:
-        _require_admin(request)
+        _require_admin(request, runtime)
         return _call(_service(runtime, "llm"), "opencode_cancel")
 
     # ------------------------------------------------- Learning & Preferences
