@@ -363,10 +363,11 @@ weights/
 *.part
 
 # Local secrets & config
+.env
 .env.*
 !.env.example
-agent.toml
-!agent.toml.example
+config.yaml
+!config.yaml.example
 
 # Local deprecated archive
 legacy/

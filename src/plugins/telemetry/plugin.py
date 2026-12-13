@@ -9,7 +9,7 @@ from .service import TelemetryService
 
 
 class TelemetryPlugin(Plugin):
-    """Platform-wide OpenTelemetry service (configured via env vars / `agent.toml`, never user settings)."""
+    """Platform-wide OpenTelemetry service configured via ``config.yaml``."""
 
     id = "telemetry"
     requires = ()
@@ -21,12 +21,15 @@ class TelemetryPlugin(Plugin):
 
     def setup(self, ctx: PluginContext) -> None:
         ctx.register_service("telemetry", self._service)
-        cfg_file = self._config_file
-        if cfg_file is None:
-            default_toml = ctx.data_dir.parent / "agent.toml"
-            if default_toml.is_file():
-                cfg_file = default_toml
-        self._service.reconfigure(TelemetryConfig.from_platform(config_file=cfg_file))
+        if self._config_file is not None:
+            self._service.reconfigure(TelemetryConfig.from_yaml_file(self._config_file))
+            return
+        app_cfg = ctx.service("app_config")
+        if app_cfg is not None and getattr(app_cfg, "telemetry", None):
+            self._service.reconfigure(TelemetryConfig.from_mapping(app_cfg.telemetry))
+            return
+        default_yaml = ctx.data_dir.parent / "config.yaml"
+        self._service.reconfigure(TelemetryConfig.from_yaml_file(default_yaml))
 
     def teardown(self) -> None:
         self._service.shutdown()

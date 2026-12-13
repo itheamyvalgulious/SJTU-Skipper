@@ -1,0 +1,179 @@
+# SJTU-Skipper 统一配置模板
+# 复制本文件为 ./config.yaml 后按需修改并启动服务；./config.yaml 已被 .gitignore 忽略。
+# 所有服务端配置、平台默认模型、SMTP、遥测、管理员账号与默认设置均集中在此文件。
+
+server:
+  data_dir: "data/agent"
+  host: "127.0.0.1"
+  port: 8765
+  log_level: "INFO"
+  enable_input: true
+  enable_stt: true
+  enable_vlm: true
+  enable_notes: true
+  enable_semester: true
+  plugins: []
+
+# 独立管理员账号（用于登录前端「服务端管理」面板，与普通学生账号完全隔离）
+admin:
+  username: "admin"
+  password: "change-me-before-production"
+
+auth:
+  cookie_secure: true
+  session_ttl_seconds: 604800
+  canvas_base_url: "https://oc.sjtu.edu.cn"
+  email_code_ttl_seconds: 600
+  email_resend_cooldown_seconds: 60
+  email_max_attempts: 5
+
+quota:
+  initial_stt_credits: 36000
+  initial_llm_credits: 1000000
+
+# 免费邮箱验证码发信配置（非校内学生 @sjtu.edu.cn 邮箱验证码登录使用）
+email:
+  # 方式 1：QQ 邮箱（在 QQ 邮箱网页版 设置 -> 账户 -> POP3/SMTP 开启并获取授权码）
+  smtp_host: ""
+  smtp_port: 465
+  smtp_use_ssl: true
+  smtp_user: ""
+  smtp_password: ""
+  smtp_from: ""
+  smtp_from_name: "SJTU-Skipper"
+  subject: "SJTU-Skipper 登录验证码"
+  # 本地开发测试模式：不配置 SMTP 时设为 true，会把验证码打印到服务端日志
+  dev_mode: false
+
+# 平台级 OpenTelemetry 遥测
+telemetry:
+  enabled: false
+  endpoint: "http://127.0.0.1:4318"
+  service_name: "sjtu-skipper"
+  headers: {}
+  traces: true
+  metrics: true
+  logs: false
+  export_interval_seconds: 30
+
+# 平台默认 LLM Provider 与角色路由（新用户默认使用此平台配置并按量扣减平台 LLM 额度）
+platform_llm:
+  provider_id: "platform"
+  base_url: "https://models.sjtu.edu.cn/api/v1"
+  api: "openai-completions"
+  api_key: ""
+  models:
+    - id: "qwen"
+      input: ["text", "image"]
+      reasoning: false
+      contextWindow: 256000
+      maxTokens: 32768
+    - id: "claw"
+      input: ["text"]
+      reasoning: false
+      contextWindow: 256000
+      maxTokens: 32768
+    - id: "deepseek-chat"
+      input: ["text"]
+      reasoning: false
+      contextWindow: 128000
+      maxTokens: 8192
+    - id: "deepseek-reasoner"
+      input: ["text"]
+      reasoning: true
+      contextWindow: 128000
+      maxTokens: 32768
+    - id: "qwen3.8-27b"
+      input: ["text", "image"]
+      reasoning: true
+      contextWindow: 256000
+      maxTokens: 32768
+  roles:
+    default: "platform/qwen"
+    board_recognition: "platform/qwen"
+
+# 服务端全局设置（仅管理员可在「服务端管理」面板中查看和修改，普通用户无权访问或修改）
+server_settings:
+  # 全局调度器任务配额（并发上限）
+  pool.download: 64
+  pool.ffmpeg: 16
+  pool.llm: 32
+  pool.stt: 2
+
+  # 平台自建 STT 服务与底层请求运维参数
+  stt.server_url: "http://127.0.0.1:8766"
+  stt.chunk_seconds: 30
+  stt.timeout: 60.0
+  stt.max_attempts: 5
+  stt.tencent.poll_interval: 0.5
+  # stt.google.credentials_file: ""
+
+  # 媒体下载与转码参数
+  prepare.download_chunk_seconds: 120
+  prepare.video_fps: 4.0
+
+  # 笔记服务端并发与审阅上限
+  notes.max_subagents: 7
+  notes.review_max_rounds: 0
+
+  # 学情向量检索服务（可选，留空时退化为关键词匹配）
+  learning.embedding_base_url: ""
+  learning.embedding_api_key: ""
+  learning.embedding_model: ""
+
+  # 文稿检查全局开关（影响全局 Agent 扩展）
+  document_stc.enabled: true
+  # document_stc.avoid: [...] # 如需覆盖内置词表，可在此提供 JSON 数组
+
+# 普通用户新账号默认设置模板（用户可在前端「偏好 / 设置」页面修改自己的副本）
+user_defaults:
+  # 直播
+  input.live_device: "0"
+
+  # STT 个人开关与 BYOK（使用 google / aliyun_paraformer / tencent_asr 或自建 api_key 时免扣平台额度）
+  stt.enabled: true
+  stt.provider: "compatible"
+  stt.api_key: ""
+  stt.language: "Chinese"
+  stt.google.credentials_json: ""
+  stt.google.project_id: ""
+  stt.google.location: "us"
+  stt.google.model: "chirp_3"
+  stt.google.language_code: "cmn-Hans-CN"
+  stt.google.enable_punctuation: true
+  stt.aliyun.api_key: ""
+  stt.aliyun.base_url: "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
+  stt.aliyun.model: "paraformer-realtime-v2"
+  stt.tencent.secret_id: ""
+  stt.tencent.secret_key: ""
+  stt.tencent.endpoint: "https://asr.tencentcloudapi.com"
+  stt.tencent.engine_model_type: "16k_zh"
+
+  # VLM 板书识别
+  vlm.enabled: true
+  vlm.chunk_seconds: 200
+  vlm.fps: 4.0
+  vlm.window_seconds: 20.0
+  vlm.fusion: true
+  vlm.max_frames: 12
+  vlm.history_windows: 8
+  vlm.board_recall_top_k: 8
+
+  # 笔记生成偏好
+  notes.chunks_enabled: true
+  notes.chunk_seconds: 600
+  notes.overlap_seconds: 60
+  notes.generation_mode: "default"
+  notes.supplement_level: "extend"
+  notes.review_enabled: true
+  # notes.chunk_system_prompt: ""
+  # notes.system_prompt: ""
+  # notes.reviewer_prompt: ""
+
+  # 提问上下文窗口
+  ask.selection_chars: 800
+  ask.before_chars: 2000
+  ask.after_chars: 2000
+  ask.history_chars: 1000
+  # ask.instant_prompt: ""
+  # ask.research_prompt: ""

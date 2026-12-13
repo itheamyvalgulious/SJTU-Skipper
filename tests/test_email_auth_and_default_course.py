@@ -406,9 +406,18 @@ def test_smtp_sender_custom_from_name_and_subject(
     assert "bot@qq.com" in str(sent_msg["From"])
     assert "SJTU Skipper" in str(sent_msg["From"])
 
-    monkeypatch.setenv("SKIPPER_SMTP_FROM_NAME", "课程助手")
-    monkeypatch.setenv("SKIPPER_EMAIL_SUBJECT", "自定义登录主题")
-    cfg = load_config(data_dir=tmp_path)
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        "\n".join(
+            [
+                "email:",
+                '  smtp_from_name: "课程助手"',
+                '  subject: "自定义登录主题"',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_config(data_dir=tmp_path, config_file=cfg_file)
     assert cfg.smtp_from_name == "课程助手"
     assert cfg.email_subject == "自定义登录主题"
 

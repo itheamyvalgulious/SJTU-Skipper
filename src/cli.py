@@ -19,7 +19,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--port", type=int, default=None, help="bind port (default 8765)"
     )
-    parser.add_argument("--config", type=Path, default=None, help="agent.toml path")
+    parser.add_argument("--config", type=Path, default=None, help="config.yaml path")
     parser.add_argument(
         "--log-level",
         type=parse_log_level,

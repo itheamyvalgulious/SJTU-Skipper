@@ -132,26 +132,24 @@ def test_telemetry_scope_signals() -> None:
         service.shutdown()
 
 
-def test_platform_telemetry_env_toml_and_no_user_settings(
-    tmp_path: Path, monkeypatch
-) -> None:
-    toml_file = tmp_path / "agent.toml"
-    toml_file.write_text(
+def test_platform_telemetry_yaml_and_no_user_settings(tmp_path: Path) -> None:
+    yaml_file = tmp_path / "config.yaml"
+    yaml_file.write_text(
         """
-[telemetry]
-enabled = false
-endpoint = "http://127.0.0.1:4318"
-service_name = "toml-skipper"
-headers = "Authorization=Bearer toml-secret"
-export_interval_seconds = 20
+telemetry:
+  enabled: false
+  endpoint: "http://127.0.0.1:4318"
+  service_name: "yaml-skipper"
+  headers:
+    Authorization: "Bearer yaml-secret"
+  export_interval_seconds: 20
 """,
         encoding="utf-8",
     )
-    monkeypatch.setenv("SKIPPER_TELEMETRY_SERVICE_NAME", "env-skipper")
 
     runtime = build_runtime(
         AppConfig(data_dir=tmp_path / "data"),
-        plugins=[SettingsPlugin(), TelemetryPlugin(config_file=toml_file)],
+        plugins=[SettingsPlugin(), TelemetryPlugin(config_file=yaml_file)],
     )
     runtime.start()
     try:
@@ -161,8 +159,8 @@ export_interval_seconds = 20
         assert not any(s.key.startswith("telemetry.") for s in settings.specs())
 
         cfg = telemetry.config()
-        assert cfg.service_name == "env-skipper"
-        assert cfg.headers == {"Authorization": "Bearer toml-secret"}
+        assert cfg.service_name == "yaml-skipper"
+        assert cfg.headers == {"Authorization": "Bearer yaml-secret"}
         assert cfg.export_interval_seconds == 20
 
         seen: list[TelemetryConfig] = []

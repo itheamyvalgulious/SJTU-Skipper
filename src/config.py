@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import os
-import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
+import yaml
 
 from applog import LogLevel, parse_log_level
 
@@ -17,18 +17,12 @@ DATA_DIR = PROJECT_ROOT / "data" / "agent"
 SHUTDOWN_TIMEOUT = 5
 
 
-def _load_env() -> None:
-    for candidate in (PROJECT_ROOT / ".env",):
-        if candidate.exists():
-            load_dotenv(candidate, override=False)
-
-
 @dataclass(slots=True)
 class AppConfig:
-    """Runtime configuration.
+    """Runtime configuration loaded from ``./config.yaml``.
 
-    Values here are process-level; per-user editable runtime settings live in
-    ``data_dir/users/<user_id>/settings.json`` and are managed by the settings plugin.
+    Per-user editable preferences live in ``data_dir/users/<user_id>/settings.json``;
+    runtime-editable server settings live in ``data_dir/server_settings.json``.
     """
 
     data_dir: Path = DATA_DIR
@@ -42,20 +36,29 @@ class AppConfig:
     enable_notes: bool = True
     enable_semester: bool = True
     config_file: Path | None = None
+    admin_username: str = "admin"
+    admin_password: str = ""
     cookie_secure: bool = True
     session_ttl_seconds: float = 7 * 86400.0
     initial_stt_credits: int = 36000
     initial_llm_credits: int = 1_000_000
     canvas_base_url: str = "https://oc.sjtu.edu.cn"
+    email_code_ttl_seconds: float = 600.0
+    email_resend_cooldown_seconds: float = 60.0
+    email_max_attempts: int = 5
     smtp_host: str = ""
     smtp_port: int = 465
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = ""
-    smtp_from_name: str = ""
+    smtp_from_name: str = "SJTU-Skipper"
     email_subject: str = "SJTU-Skipper 登录验证码"
     smtp_use_ssl: bool = True
     email_dev_mode: bool = False
+    telemetry: dict[str, Any] = field(default_factory=dict)
+    platform_llm: dict[str, Any] = field(default_factory=dict)
+    server_settings: dict[str, Any] = field(default_factory=dict)
+    user_defaults: dict[str, Any] = field(default_factory=dict)
 
     def resolve(self) -> AppConfig:
         self.data_dir = Path(self.data_dir).expanduser().resolve()
@@ -68,6 +71,10 @@ class AppConfig:
     @property
     def users_dir(self) -> Path:
         return self.data_dir / "users"
+
+    @property
+    def server_settings_path(self) -> Path:
+        return self.data_dir / "server_settings.json"
 
     @property
     def runtime_dir(self) -> Path:
@@ -109,6 +116,11 @@ def _coerce_bool(value: Any, default: bool) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on", "y"}
 
 
+def _as_dict(raw: Mapping[str, Any], key: str) -> dict[str, Any]:
+    val = raw.get(key)
+    return dict(val) if isinstance(val, Mapping) else {}
+
+
 def load_config(
     *,
     data_dir: str | Path | None = None,
@@ -116,46 +128,71 @@ def load_config(
     port: int | None = None,
     config_file: str | Path | None = None,
 ) -> AppConfig:
-    """Build an :class:`AppConfig` from env vars and an optional TOML file."""
+    """Build an :class:`AppConfig` exclusively from ``./config.yaml`` (or *config_file*)."""
 
-    _load_env()
     cfg = AppConfig()
-    candidate = Path(config_file) if config_file else PROJECT_ROOT / "agent.toml"
+    candidate = Path(config_file) if config_file else PROJECT_ROOT / "config.yaml"
     if candidate.exists():
-        with candidate.open("rb") as fh:
-            raw = tomllib.load(fh)
-        section = raw.get("agent", raw)
-        auth_section = raw.get("auth", {}) if isinstance(raw.get("auth"), dict) else {}
-        quota_section = (
-            raw.get("quota", {}) if isinstance(raw.get("quota"), dict) else {}
+        loaded = yaml.safe_load(candidate.read_text(encoding="utf-8"))
+        if loaded is None:
+            loaded = {}
+        if not isinstance(loaded, Mapping):
+            raise ValueError(f"{candidate} must contain a YAML mapping")
+
+        server_section = _as_dict(loaded, "server")
+        admin_section = _as_dict(loaded, "admin")
+        auth_section = _as_dict(loaded, "auth")
+        quota_section = _as_dict(loaded, "quota")
+        email_section = _as_dict(loaded, "email")
+
+        if "data_dir" in server_section:
+            cfg.data_dir = Path(server_section["data_dir"])
+        if "host" in server_section:
+            cfg.host = str(server_section["host"])
+        if "port" in server_section:
+            cfg.port = int(server_section["port"])
+        if "log_level" in server_section:
+            cfg.log_level = parse_log_level(server_section["log_level"])
+        if "plugins" in server_section and isinstance(server_section["plugins"], list):
+            cfg.plugins = [str(item) for item in server_section["plugins"]]
+        cfg.enable_input = _coerce_bool(
+            server_section.get("enable_input"), cfg.enable_input
         )
-        email_section = (
-            raw.get("email", {}) if isinstance(raw.get("email"), dict) else {}
+        cfg.enable_stt = _coerce_bool(server_section.get("enable_stt"), cfg.enable_stt)
+        cfg.enable_vlm = _coerce_bool(server_section.get("enable_vlm"), cfg.enable_vlm)
+        cfg.enable_notes = _coerce_bool(
+            server_section.get("enable_notes"), cfg.enable_notes
         )
-        cfg.data_dir = Path(section.get("data_dir", cfg.data_dir))
-        cfg.host = str(section.get("host", cfg.host))
-        cfg.port = int(section.get("port", cfg.port))
-        cfg.log_level = parse_log_level(section.get("log_level", cfg.log_level))
-        cfg.plugins = list(section.get("plugins", cfg.plugins))
-        cfg.enable_input = _coerce_bool(section.get("enable_input"), cfg.enable_input)
-        cfg.enable_stt = _coerce_bool(section.get("enable_stt"), cfg.enable_stt)
-        cfg.enable_vlm = _coerce_bool(section.get("enable_vlm"), cfg.enable_vlm)
-        cfg.enable_notes = _coerce_bool(section.get("enable_notes"), cfg.enable_notes)
         cfg.enable_semester = _coerce_bool(
-            section.get("enable_semester"), cfg.enable_semester
+            server_section.get("enable_semester"), cfg.enable_semester
         )
+
+        if "username" in admin_section:
+            cfg.admin_username = str(admin_section["username"]).strip() or "admin"
+        if "password" in admin_section:
+            cfg.admin_password = str(admin_section["password"])
+
         cfg.cookie_secure = _coerce_bool(
-            auth_section.get("cookie_secure", section.get("cookie_secure")),
-            cfg.cookie_secure,
+            auth_section.get("cookie_secure"), cfg.cookie_secure
         )
         if "session_ttl_seconds" in auth_section:
             cfg.session_ttl_seconds = float(auth_section["session_ttl_seconds"])
         if "canvas_base_url" in auth_section:
-            cfg.canvas_base_url = str(auth_section["canvas_base_url"])
+            cfg.canvas_base_url = str(auth_section["canvas_base_url"]).strip()
+        if "email_code_ttl_seconds" in auth_section:
+            cfg.email_code_ttl_seconds = float(auth_section["email_code_ttl_seconds"])
+        if "email_resend_cooldown_seconds" in auth_section:
+            cfg.email_resend_cooldown_seconds = float(
+                auth_section["email_resend_cooldown_seconds"]
+            )
+        if "email_max_attempts" in auth_section:
+            cfg.email_max_attempts = int(auth_section["email_max_attempts"])
+
         if "initial_stt_credits" in quota_section:
             cfg.initial_stt_credits = int(quota_section["initial_stt_credits"])
         if "initial_llm_credits" in quota_section:
             cfg.initial_llm_credits = int(quota_section["initial_llm_credits"])
+
         if "smtp_host" in email_section:
             cfg.smtp_host = str(email_section["smtp_host"]).strip()
         if "smtp_port" in email_section:
@@ -169,7 +206,9 @@ def load_config(
         if "smtp_from_name" in email_section:
             cfg.smtp_from_name = str(email_section["smtp_from_name"]).strip()
         if "subject" in email_section:
-            cfg.email_subject = str(email_section["subject"]).strip() or cfg.email_subject
+            cfg.email_subject = (
+                str(email_section["subject"]).strip() or cfg.email_subject
+            )
         if "smtp_use_ssl" in email_section:
             cfg.smtp_use_ssl = _coerce_bool(
                 email_section["smtp_use_ssl"], cfg.smtp_use_ssl
@@ -178,6 +217,11 @@ def load_config(
             cfg.email_dev_mode = _coerce_bool(
                 email_section["dev_mode"], cfg.email_dev_mode
             )
+
+        cfg.telemetry = _as_dict(loaded, "telemetry")
+        cfg.platform_llm = _as_dict(loaded, "platform_llm")
+        cfg.server_settings = _as_dict(loaded, "server_settings")
+        cfg.user_defaults = _as_dict(loaded, "user_defaults")
         cfg.config_file = candidate
 
     if data_dir is not None:
@@ -186,50 +230,7 @@ def load_config(
         cfg.host = host
     if port is not None:
         cfg.port = port
-    cfg.data_dir = Path(os.environ.get("LECTURE_AGENT_DATA_DIR", cfg.data_dir))
-    cfg.host = os.environ.get("LECTURE_AGENT_HOST", cfg.host)
-    cfg.port = int(os.environ.get("LECTURE_AGENT_PORT", cfg.port))
-    cfg.log_level = parse_log_level(
-        os.environ.get("LECTURE_AGENT_LOG_LEVEL", cfg.log_level)
-    )
-    if "SKIPPER_COOKIE_SECURE" in os.environ:
-        cfg.cookie_secure = _coerce_bool(
-            os.environ["SKIPPER_COOKIE_SECURE"], cfg.cookie_secure
-        )
-    if "SKIPPER_INITIAL_STT_CREDITS" in os.environ:
-        cfg.initial_stt_credits = int(os.environ["SKIPPER_INITIAL_STT_CREDITS"])
-    if "SKIPPER_INITIAL_LLM_CREDITS" in os.environ:
-        cfg.initial_llm_credits = int(os.environ["SKIPPER_INITIAL_LLM_CREDITS"])
-    if "CANVAS_BASE_URL" in os.environ and os.environ["CANVAS_BASE_URL"].strip():
-        cfg.canvas_base_url = os.environ["CANVAS_BASE_URL"].strip()
-    if "SKIPPER_SMTP_HOST" in os.environ and os.environ["SKIPPER_SMTP_HOST"].strip():
-        cfg.smtp_host = os.environ["SKIPPER_SMTP_HOST"].strip()
-    if "SKIPPER_SMTP_PORT" in os.environ and os.environ["SKIPPER_SMTP_PORT"].strip():
-        cfg.smtp_port = int(os.environ["SKIPPER_SMTP_PORT"])
-    if "SKIPPER_SMTP_USER" in os.environ and os.environ["SKIPPER_SMTP_USER"].strip():
-        cfg.smtp_user = os.environ["SKIPPER_SMTP_USER"].strip()
-    if "SKIPPER_SMTP_PASSWORD" in os.environ and os.environ["SKIPPER_SMTP_PASSWORD"]:
-        cfg.smtp_password = os.environ["SKIPPER_SMTP_PASSWORD"]
-    if "SKIPPER_SMTP_FROM" in os.environ and os.environ["SKIPPER_SMTP_FROM"].strip():
-        cfg.smtp_from = os.environ["SKIPPER_SMTP_FROM"].strip()
-    if (
-        "SKIPPER_SMTP_FROM_NAME" in os.environ
-        and os.environ["SKIPPER_SMTP_FROM_NAME"].strip()
-    ):
-        cfg.smtp_from_name = os.environ["SKIPPER_SMTP_FROM_NAME"].strip()
-    if (
-        "SKIPPER_EMAIL_SUBJECT" in os.environ
-        and os.environ["SKIPPER_EMAIL_SUBJECT"].strip()
-    ):
-        cfg.email_subject = os.environ["SKIPPER_EMAIL_SUBJECT"].strip()
-    if "SKIPPER_SMTP_USE_SSL" in os.environ:
-        cfg.smtp_use_ssl = _coerce_bool(
-            os.environ["SKIPPER_SMTP_USE_SSL"], cfg.smtp_use_ssl
-        )
-    if "SKIPPER_EMAIL_DEV_MODE" in os.environ:
-        cfg.email_dev_mode = _coerce_bool(
-            os.environ["SKIPPER_EMAIL_DEV_MODE"], cfg.email_dev_mode
-        )
+
     cfg.resolve()
     cfg.ensure_dirs()
     return cfg
