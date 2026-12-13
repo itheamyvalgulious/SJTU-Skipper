@@ -154,6 +154,7 @@ class AuthService:
         initial_llm_credits: int = DEFAULT_INITIAL_LLM_CREDITS,
         default_canvas_base_url: str = DEFAULT_CANVAS_BASE_URL,
         email_sender: EmailSender | None = None,
+        email_subject: str = "SJTU-Skipper 登录验证码",
         email_code_ttl_seconds: float = 600.0,
         email_resend_cooldown_seconds: float = 60.0,
         email_max_attempts: int = 5,
@@ -170,6 +171,7 @@ class AuthService:
             default_canvas_base_url or DEFAULT_CANVAS_BASE_URL
         )
         self._email_sender = email_sender or build_smtp_sender(SmtpConfig())
+        self.email_subject = email_subject.strip() or "SJTU-Skipper 登录验证码"
         self.email_code_ttl_seconds = float(email_code_ttl_seconds)
         self.email_resend_cooldown_seconds = float(email_resend_cooldown_seconds)
         self.email_max_attempts = max(1, int(email_max_attempts))
@@ -230,7 +232,7 @@ class AuthService:
             raise RateLimitError("验证码发送过于频繁，请稍后再试。")
         code = f"{secrets.randbelow(1_000_000):06d}"
         ttl_minutes = max(1, int(self.email_code_ttl_seconds // 60))
-        subject = "SJTU-Skipper 登录验证码"
+        subject = self.email_subject
         body = (
             f"您的 SJTU-Skipper 登录验证码为：{code}\n"
             f"验证码 {ttl_minutes} 分钟内有效，请勿泄露给他人。"

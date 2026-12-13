@@ -152,6 +152,12 @@ class CentralDB:
                 conn.execute(
                     text("ALTER TABLE users ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'canvas'")
                 )
+            if "canvas_base_url" not in columns:
+                conn.execute(
+                    text(
+                        "ALTER TABLE users ADD COLUMN canvas_base_url TEXT NOT NULL DEFAULT 'https://oc.sjtu.edu.cn'"
+                    )
+                )
 
     def close(self) -> None:
         self._engine.dispose()

@@ -233,6 +233,7 @@ def build_runtime(
             username=config.smtp_user,
             password=config.smtp_password,
             from_addr=config.smtp_from,
+            from_name=config.smtp_from_name,
             use_ssl=config.smtp_use_ssl,
             dev_mode=config.email_dev_mode,
         )
@@ -245,6 +246,7 @@ def build_runtime(
         initial_llm_credits=config.initial_llm_credits,
         default_canvas_base_url=config.canvas_base_url,
         email_sender=default_sender,
+        email_subject=config.email_subject,
     )
     services.register("auth", auth, plugin_id="<injected>")
 

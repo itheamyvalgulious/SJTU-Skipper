@@ -6,7 +6,9 @@ import logging
 import smtplib
 from collections.abc import Callable
 from dataclasses import dataclass
+from email.headerregistry import Address
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 logger = logging.getLogger("lecture_agent.auth")
 
@@ -22,6 +24,7 @@ class SmtpConfig:
     username: str = ""
     password: str = ""
     from_addr: str = ""
+    from_name: str = ""
     use_ssl: bool = True
     dev_mode: bool = False
     timeout: float = 15.0
@@ -34,6 +37,14 @@ def build_smtp_sender(config: SmtpConfig) -> EmailSender:
     username = config.username.strip()
     password = config.password
     from_addr = (config.from_addr or username).strip()
+    parsed_name, parsed_addr = parseaddr(from_addr or "noreply@sjtu-skipper.local")
+    display_name = config.from_name.strip() or parsed_name.strip()
+    addr_spec = parsed_addr.strip() or "noreply@sjtu-skipper.local"
+    from_header: str | Address = (
+        Address(display_name=display_name, addr_spec=addr_spec)
+        if display_name
+        else addr_spec
+    )
 
     def _send(to_email: str, subject: str, body: str) -> None:
         from .service import AuthError
@@ -41,7 +52,8 @@ def build_smtp_sender(config: SmtpConfig) -> EmailSender:
         if not host:
             if config.dev_mode:
                 logger.warning(
-                    "[DEV EMAIL] To=%s | Subject=%s | Body=%s",
+                    "[DEV EMAIL] From=%s | To=%s | Subject=%s | Body=%s",
+                    from_header,
                     to_email,
                     subject,
                     body,
@@ -54,7 +66,7 @@ def build_smtp_sender(config: SmtpConfig) -> EmailSender:
 
         msg = EmailMessage()
         msg["Subject"] = subject
-        msg["From"] = from_addr or "noreply@sjtu-skipper.local"
+        msg["From"] = from_header
         msg["To"] = to_email
         msg.set_content(body, charset="utf-8")
 

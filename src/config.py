@@ -52,6 +52,8 @@ class AppConfig:
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = ""
+    smtp_from_name: str = ""
+    email_subject: str = "SJTU-Skipper 登录验证码"
     smtp_use_ssl: bool = True
     email_dev_mode: bool = False
 
@@ -164,6 +166,10 @@ def load_config(
             cfg.smtp_password = str(email_section["smtp_password"])
         if "smtp_from" in email_section:
             cfg.smtp_from = str(email_section["smtp_from"]).strip()
+        if "smtp_from_name" in email_section:
+            cfg.smtp_from_name = str(email_section["smtp_from_name"]).strip()
+        if "subject" in email_section:
+            cfg.email_subject = str(email_section["subject"]).strip() or cfg.email_subject
         if "smtp_use_ssl" in email_section:
             cfg.smtp_use_ssl = _coerce_bool(
                 email_section["smtp_use_ssl"], cfg.smtp_use_ssl
@@ -206,6 +212,16 @@ def load_config(
         cfg.smtp_password = os.environ["SKIPPER_SMTP_PASSWORD"]
     if "SKIPPER_SMTP_FROM" in os.environ and os.environ["SKIPPER_SMTP_FROM"].strip():
         cfg.smtp_from = os.environ["SKIPPER_SMTP_FROM"].strip()
+    if (
+        "SKIPPER_SMTP_FROM_NAME" in os.environ
+        and os.environ["SKIPPER_SMTP_FROM_NAME"].strip()
+    ):
+        cfg.smtp_from_name = os.environ["SKIPPER_SMTP_FROM_NAME"].strip()
+    if (
+        "SKIPPER_EMAIL_SUBJECT" in os.environ
+        and os.environ["SKIPPER_EMAIL_SUBJECT"].strip()
+    ):
+        cfg.email_subject = os.environ["SKIPPER_EMAIL_SUBJECT"].strip()
     if "SKIPPER_SMTP_USE_SSL" in os.environ:
         cfg.smtp_use_ssl = _coerce_bool(
             os.environ["SKIPPER_SMTP_USE_SSL"], cfg.smtp_use_ssl
