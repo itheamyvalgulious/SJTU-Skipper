@@ -101,7 +101,7 @@ context.md 是左侧重叠原文，visual_history.md 是此前的板书增量．
 lecture_source.md 保留截至本任务的课堂来源，可用于核对跨段依据．"""
 
 DIAGRAM_WRITER = r"""## 示意图
-抽象概念难以用文字说明时，可自行设计示意图．可删减、扩充、重排、合并或舍弃板书和课件中的图．不得把自创图说成课堂事实．没有合适的图时只写文字．
+遇到可以用示意图辅助理解的抽象概念时，或你认为某部分图文结合比纯文字更加直观时，允许并推荐自行设计示意图．可删减、扩充、重排、合并或舍弃板书和课件中的图．
 参照原图时，按来源中的视频编号和视频内毫秒调用 get_video_frame(video_number, timestamp_ms)．先看识别窗口末段，再向后查找．若已擦除或切页，在前后两帧之间缩小范围，优先选画完的图．正文不写查图时间．取不到视频原帧时仍可依据课堂内容绘图．
 在 tikz-graphs 顶层为每幅图写一份 .tex 图源，用简短、表意的 kebab-case 名称．只写一个 tikzpicture 环境和必要的 \usetikzlibrary 声明．系统提供 amsmath、amssymb、tikz 和 xeCJK．用 render_tikz(name) 预览，修正遮挡和裁切．正文按此格式引用：![tikz-graphs/name.svg](tikz-graphs/name.svg)．"""
 
