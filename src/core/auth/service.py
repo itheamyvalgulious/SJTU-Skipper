@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import hmac
+import re
 import secrets
 import threading
 import time
@@ -21,9 +23,11 @@ from core.db.central import (
 from integrations.sjtu_canvas_assistant.config import _clean_base_url
 
 from .crypto import SecretBox
+from .email_sender import EmailSender, SmtpConfig, build_smtp_sender
 
 SESSION_COOKIE_NAME = "skipper_session"
 DEFAULT_CANVAS_BASE_URL = "https://oc.sjtu.edu.cn"
+_SJTU_EMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@sjtu\.edu\.cn$")
 
 
 class AuthError(RuntimeError):
@@ -155,6 +159,18 @@ def hash_session_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def normalize_sjtu_email(email: str) -> str:
+    normalized = (email or "").strip().lower()
+    if not normalized or not _SJTU_EMAIL_RE.match(normalized):
+        raise AuthError("仅支持 @sjtu.edu.cn 后缀的邮箱。", status_code=400)
+    return normalized
+
+
+def hash_email_code(email: str, code: str) -> str:
+    payload = f"{email.strip().lower()}:{code.strip()}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 class AuthService:
     """Coordinates Canvas authentication, secret encryption, sessions, and ownership checks."""
 
@@ -169,6 +185,10 @@ class AuthService:
         initial_stt_credits: int = DEFAULT_INITIAL_STT_SECONDS,
         initial_llm_credits: int = DEFAULT_INITIAL_LLM_CREDITS,
         default_canvas_base_url: str = DEFAULT_CANVAS_BASE_URL,
+        email_sender: EmailSender | None = None,
+        email_code_ttl_seconds: float = 600.0,
+        email_resend_cooldown_seconds: float = 60.0,
+        email_max_attempts: int = 5,
     ) -> None:
         self.db = db
         self.secret_box = secret_box
@@ -182,9 +202,16 @@ class AuthService:
         self.default_canvas_base_url = _clean_base_url(
             default_canvas_base_url or DEFAULT_CANVAS_BASE_URL
         )
+        self._email_sender = email_sender or build_smtp_sender(SmtpConfig())
+        self.email_code_ttl_seconds = float(email_code_ttl_seconds)
+        self.email_resend_cooldown_seconds = float(email_resend_cooldown_seconds)
+        self.email_max_attempts = max(1, int(email_max_attempts))
 
     def set_verifier(self, verifier: CanvasVerifier) -> None:
         self._verifier = verifier
+
+    def set_email_sender(self, sender: EmailSender) -> None:
+        self._email_sender = sender
 
     def login(
         self,
@@ -223,6 +250,93 @@ class AuthService:
             "user": user,
             "credits": credits,
             "canvas_base_url": base_url,
+        }
+
+    def send_email_code(
+        self,
+        email: str,
+        *,
+        client_ip: str = "127.0.0.1",
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        self.rate_limiter.check_and_record(client_ip)
+        normalized = normalize_sjtu_email(email)
+        ts = time.time() if now is None else float(now)
+        existing = self.db.get_email_code(normalized)
+        if (
+            existing is not None
+            and ts - existing["last_sent_at"] < self.email_resend_cooldown_seconds
+        ):
+            raise RateLimitError("验证码发送过于频繁，请稍后再试。")
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        ttl_minutes = max(1, int(self.email_code_ttl_seconds // 60))
+        subject = "SJTU-Skipper 登录验证码"
+        body = (
+            f"您的 SJTU-Skipper 登录验证码为：{code}\n"
+            f"验证码 {ttl_minutes} 分钟内有效，请勿泄露给他人。"
+        )
+        self._email_sender(normalized, subject, body)
+        self.db.save_email_code(
+            normalized,
+            hash_email_code(normalized, code),
+            expires_at=ts + self.email_code_ttl_seconds,
+            now=ts,
+        )
+        return {
+            "ok": True,
+            "email": normalized,
+            "expires_in": int(self.email_code_ttl_seconds),
+            "cooldown": int(self.email_resend_cooldown_seconds),
+        }
+
+    def login_with_email(
+        self,
+        email: str,
+        code: str,
+        *,
+        client_ip: str = "127.0.0.1",
+        now: float | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        self.rate_limiter.check_and_record(client_ip)
+        normalized = normalize_sjtu_email(email)
+        clean_code = (code or "").strip()
+        if not clean_code:
+            raise AuthError("请输入邮箱验证码。", status_code=400)
+        ts = time.time() if now is None else float(now)
+        record = self.db.get_email_code(normalized)
+        if record is None or ts > record["expires_at"]:
+            if record is not None:
+                self.db.delete_email_code(normalized)
+            raise AuthError("验证码无效或已过期，请重新获取。", status_code=401)
+        if record["attempts"] >= self.email_max_attempts:
+            self.db.delete_email_code(normalized)
+            raise AuthError("验证码错误次数过多，请重新获取。", status_code=401)
+        expected_hash = hash_email_code(normalized, clean_code)
+        if not hmac.compare_digest(record["code_hash"], expected_hash):
+            attempts = self.db.increment_email_code_attempts(normalized)
+            if attempts >= self.email_max_attempts:
+                self.db.delete_email_code(normalized)
+                raise AuthError("验证码错误次数过多，请重新获取。", status_code=401)
+            raise AuthError("验证码错误，请重新输入。", status_code=401)
+
+        self.db.delete_email_code(normalized)
+        user = self.db.upsert_email_user(
+            normalized,
+            initial_stt=self.initial_stt_credits,
+            initial_llm=self.initial_llm_credits,
+        )
+        if user.get("status") != "active":
+            raise AuthError("该账号已被禁用。", status_code=403)
+        raw_session = secrets.token_urlsafe(32)
+        self.db.create_session(
+            hash_session_token(raw_session),
+            user["id"],
+            ttl_seconds=self.session_ttl_seconds,
+        )
+        credits = self.db.get_balances(user["id"])
+        return raw_session, {
+            "user": user,
+            "credits": credits,
         }
 
     def authenticate_session(self, raw_token: str | None) -> dict[str, Any] | None:
@@ -268,10 +382,15 @@ __all__ = [
     "CanvasIdentity",
     "CanvasVerifier",
     "DEFAULT_CANVAS_BASE_URL",
+    "EmailSender",
     "LoginRateLimiter",
     "RateLimitError",
     "SESSION_COOKIE_NAME",
     "ScopeForbiddenError",
+    "SmtpConfig",
+    "build_smtp_sender",
+    "hash_email_code",
     "hash_session_token",
+    "normalize_sjtu_email",
     "verify_canvas_token_http",
 ]

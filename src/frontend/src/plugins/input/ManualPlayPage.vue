@@ -25,6 +25,7 @@ async function submit(): Promise<void> {
       auto_note: autoNote.value,
     } satisfies ManualSourceRequest);
     appStore.selectClass(result.class_id);
+    window.dispatchEvent(new Event("input:refresh"));
     appStore.openPage({
       id: `class:${result.class_id}`,
       title: title.value,

@@ -32,8 +32,16 @@ export interface UserInfo {
   canvas_user_id: string;
   login_id: string;
   display_name: string;
+  auth_mode?: "canvas" | "email";
   is_admin: boolean;
   status: string;
+}
+
+export interface EmailCodeResponse {
+  ok: boolean;
+  email: string;
+  expires_in: number;
+  cooldown: number;
 }
 
 export interface CreditBalances {
@@ -202,6 +210,7 @@ export interface CourseNode {
   course_id: string;
   loaded: boolean;
   label: string;
+  deletable?: boolean;
   children: CourseClassNode[];
   subtitle?: string;
   live?: boolean;
@@ -300,6 +309,17 @@ export interface QaItem {
 
 export interface NoteGenerateRequest {
   instruction?: string | null;
+}
+
+export interface NoteStepOutputResponse {
+  step_id: string;
+  label: string;
+  state: string;
+  available: boolean;
+  is_draft: boolean;
+  summary: string;
+  files: string[];
+  markdown: string;
 }
 
 export interface AskRequest {

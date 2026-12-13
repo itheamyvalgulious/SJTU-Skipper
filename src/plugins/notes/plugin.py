@@ -39,6 +39,9 @@ class NotesService:
     def note_files(self, kind=NotePublication.FINAL):
         return self.pipeline.note_files(kind)
 
+    def get_step_output(self, class_id, step_id):
+        return self.pipeline.get_step_output(class_id, step_id)
+
 
 class NotesPlugin(Plugin):
     id = "notes"

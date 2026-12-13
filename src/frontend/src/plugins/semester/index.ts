@@ -7,8 +7,8 @@ const plugin: FrontendPlugin = {
     context.registerTab({
       id: "semester",
       title: "学期复习",
-      side: "right",
-      order: 25,
+      side: "left",
+      order: 20,
       component: SemesterReviewTab,
     });
   },

@@ -147,6 +147,11 @@ onMounted(() => void run(load));
   </AppPanel>
 </template>
 <style scoped>
+.preference-page {
+  max-width: 56rem;
+  margin-inline: auto;
+  padding: 1rem;
+}
 .preference-page > section {
   margin-top: 24px;
 }

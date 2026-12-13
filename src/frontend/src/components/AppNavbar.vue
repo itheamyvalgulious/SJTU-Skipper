@@ -69,7 +69,7 @@ async function handleLogout(): Promise<void> {
       <button type="button" @click="emit('togglePanel', 'left')">
         <PanelLeft :size="16" aria-hidden="true" />课程
       </button><button type="button" @click="emit('togglePanel', 'right')">
-        <PanelRight :size="16" aria-hidden="true" />详情
+        <PanelRight :size="16" aria-hidden="true" />生成
       </button>
     </div>
     <nav class="page-menu" aria-label="页面菜单">
@@ -101,7 +101,7 @@ async function handleLogout(): Promise<void> {
           ><button type="button" @click="emit('togglePanel', 'left')">
             <PanelLeft :size="16" aria-hidden="true" />切换课程面板
           </button><button type="button" @click="emit('togglePanel', 'right')">
-            <PanelRight :size="16" aria-hidden="true" />切换详情面板
+            <PanelRight :size="16" aria-hidden="true" />切换生成面板
           </button></template
         >
       </AppDropdown>
@@ -142,7 +142,11 @@ async function handleLogout(): Promise<void> {
     >
       <div class="user-summary" data-testid="user-menu-summary">
         <strong>{{ user.display_name || user.login_id }}</strong>
-        <small>Canvas ID: {{ user.canvas_user_id }}<template v-if="user.is_admin"> · 管理员</template></small>
+        <small>
+          <template v-if="user.auth_mode === 'email'">非校内登录 · {{ user.login_id }}</template>
+          <template v-else>Canvas ID: {{ user.canvas_user_id }}</template>
+          <template v-if="user.is_admin"> · 管理员</template>
+        </small>
         <small class="menu-quota"><Coins :size="12" aria-hidden="true" /> STT {{ credits.stt }}s / LLM {{ llmCreditsLabel }}</small>
       </div>
       <button type="button" data-testid="logout-button" @click="handleLogout">

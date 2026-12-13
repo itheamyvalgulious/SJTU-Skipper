@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 import logging
+import re
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,11 +12,13 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx2
 from fastapi import (
     FastAPI,
     File,
+    Form,
     HTTPException,
     Request,
     Response,
@@ -36,6 +39,7 @@ from core.context import (
     require_user_id,
     user_classes_dir,
     user_context,
+    user_root_dir,
     user_scope_dir,
 )
 from core.quota import QuotaExceededError
@@ -55,6 +59,9 @@ from .schemas import (
     CourseTreeResponse,
     CreditBalances,
     DocumentContentResponse,
+    EmailCodeRequest,
+    EmailCodeResponse,
+    EmailLoginRequest,
     LearningUpsertRequest,
     LLMCatalogResponse,
     LLMConfigurationRequest,
@@ -67,6 +74,7 @@ from .schemas import (
     LLMRoleRequest,
     ManualSourceRequest,
     NoteGenerateRequest,
+    NoteStepOutputResponse,
     PreferenceCreateRequest,
     PreferenceResolveRequest,
     ProviderSaveRequest,
@@ -97,6 +105,8 @@ _PUBLIC_API_PATHS = frozenset(
         "/api/health",
         "/api/auth/login",
         "/api/auth/logout",
+        "/api/auth/email/send-code",
+        "/api/auth/email/login",
     }
 )
 
@@ -385,6 +395,44 @@ def create_app(runtime: Runtime) -> FastAPI:
             "credits": data["credits"],
         }
 
+    @app.post("/api/auth/email/send-code", response_model=EmailCodeResponse)
+    def auth_email_send_code(req: EmailCodeRequest, request: Request) -> Any:
+        try:
+            return auth.send_email_code(
+                req.email,
+                client_ip=_client_ip(request),
+            )
+        except AuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.post("/api/auth/email/login", response_model=AuthSessionResponse)
+    def auth_email_login(
+        req: EmailLoginRequest, request: Request, response: Response
+    ) -> Any:
+        try:
+            raw_session, data = auth.login_with_email(
+                req.email,
+                req.code,
+                client_ip=_client_ip(request),
+            )
+        except AuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=raw_session,
+            max_age=int(runtime.config.session_ttl_seconds),
+            httponly=True,
+            secure=bool(runtime.config.cookie_secure),
+            samesite="lax",
+            path="/",
+        )
+        return {
+            "ok": True,
+            "user": data["user"],
+            "credits": data["credits"],
+        }
+
     @app.post("/api/auth/logout")
     def auth_logout(request: Request, response: Response) -> dict[str, bool]:
         auth.logout(request.cookies.get(SESSION_COOKIE_NAME))
@@ -614,7 +662,70 @@ def create_app(runtime: Runtime) -> FastAPI:
             _call(_service(runtime, "input"), "create_manual", **req.model_dump())
         )
 
+    @app.post("/api/input/upload")
+    async def input_upload(
+        file: UploadFile = File(...),
+        title: str = Form(""),
+        auto_note: bool = Form(True),
+        course_id: str = Form(""),
+    ) -> Any:
+        uid = require_user_id(allow_default=False)
+        raw_name = Path(file.filename or "video.mp4").name
+        safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+", "_", raw_name).strip("._")
+        if not safe_name:
+            safe_name = "video.mp4"
+        uploads_dir = user_root_dir(runtime.data_dir, uid) / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        dest = (uploads_dir / f"{uuid4().hex}_{safe_name}").resolve()
+        total_bytes = 0
+        try:
+            with dest.open("wb") as out:
+                while True:
+                    chunk = await file.read(1 << 20)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    out.write(chunk)
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+        finally:
+            await file.close()
+        if total_bytes == 0:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="上传的视频文件为空。")
+        effective_title = title.strip() or Path(raw_name).stem or "本地视频"
+        return _json(
+            _call(
+                _service(runtime, "input"),
+                "create_manual",
+                effective_title,
+                str(dest),
+                kind="recording",
+                auto_note=auto_note,
+                course_id=course_id.strip(),
+            )
+        )
+
+    @app.delete("/api/input/courses/{course_id}")
+    def input_delete_course(course_id: str) -> Any:
+        _safe_component(course_id)
+        _assert_scope(runtime, "course", course_id)
+        return _json(_call(_service(runtime, "input"), "delete_course", course_id))
+
     # ---------------------------------------------- Reader / Notes / Ask / Feeds
+
+    @app.get(
+        "/api/notes/{class_id}/steps/{step_id}",
+        response_model=NoteStepOutputResponse,
+    )
+    def note_step_output(class_id: str, step_id: str) -> Any:
+        _safe_component(class_id)
+        _safe_component(step_id)
+        _assert_scope(runtime, "class", class_id)
+        return _json(
+            _call(_service(runtime, "notes"), "get_step_output", class_id, step_id)
+        )
 
     @app.get(
         "/api/reader/documents/{class_id}",

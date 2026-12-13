@@ -17,6 +17,7 @@ class UserInfo(APIModel):
     canvas_user_id: str
     login_id: str = ""
     display_name: str = ""
+    auth_mode: Literal["canvas", "email"] = "canvas"
     is_admin: bool = False
     status: str = "active"
 
@@ -29,6 +30,22 @@ class CreditBalances(APIModel):
 class AuthLoginRequest(APIModel):
     canvas_token: str
     canvas_base_url: str = ""
+
+
+class EmailCodeRequest(APIModel):
+    email: str
+
+
+class EmailCodeResponse(APIModel):
+    ok: bool = True
+    email: str
+    expires_in: int
+    cooldown: int
+
+
+class EmailLoginRequest(APIModel):
+    email: str
+    code: str
 
 
 class AuthSessionResponse(APIModel):
@@ -150,6 +167,7 @@ class CourseNode(APIModel):
     course_id: str
     loaded: bool = False
     label: str
+    deletable: bool = False
     children: list[CourseClassNode] = Field(default_factory=list)
 
 
@@ -223,6 +241,17 @@ class QAItem(APIModel):
 
 class NoteGenerateRequest(APIModel):
     instruction: str | None = None
+
+
+class NoteStepOutputResponse(APIModel):
+    step_id: str
+    label: str
+    state: str
+    available: bool = False
+    is_draft: bool = False
+    summary: str = ""
+    files: list[str] = Field(default_factory=list)
+    markdown: str = ""
 
 
 class AskRequest(APIModel):

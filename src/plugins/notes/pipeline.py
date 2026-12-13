@@ -4,6 +4,7 @@ from core.plugin import ServiceRegistry
 
 from copy import deepcopy
 import json
+from pathlib import Path
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
@@ -11,7 +12,12 @@ from uuid import uuid4
 
 from core.agent_types import AgentEventType, AgentToolName, IPCMethod
 from core.class_material import collect_material, read_log, render
-from core.context import get_current_user_id, require_user_id, user_context
+from core.context import (
+    get_current_user_id,
+    require_user_id,
+    user_classes_dir,
+    user_context,
+)
 from core.quota import QuotaExceededError
 from core.scheduler import (
     FileSpec,
@@ -43,6 +49,7 @@ from .v2_pipeline import (
     DRAFT_PROMPT,
     EDIT_PROMPT_TEMPLATE,
     OUTLINE_PROMPT,
+    PIPELINE_STEP_DEFS,
     SUPPLEMENT_WRITE_SYSTEM_PROMPT,
     V2_REVIEW_SYSTEM_PROMPT,
     assemble_supplemented_markdown,
@@ -1504,6 +1511,298 @@ class NotesPipeline:
             "lecture_source.md"
         )
         return path if path.is_file() else None
+
+    def get_step_output(self, class_id: str, step_id: str) -> dict[str, Any]:
+        step_labels = dict(PIPELINE_STEP_DEFS)
+        if step_id not in step_labels:
+            raise ValueError(f"Unknown note pipeline step: {step_id}")
+        uid = require_user_id()
+        pub_dir = user_classes_dir(self.ctx.data_dir, uid) / class_id / "phases" / "note"
+        tmp_note_dir = self.ctx.data_dir / "tmp" / uid / "class" / class_id / "note"
+        draft_dirs: list[Path] = []
+        if tmp_note_dir.is_dir():
+            draft_dirs = sorted(
+                (p for p in tmp_note_dir.glob(f"{step_id}-*") if p.is_dir()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+
+        node_state = "pending"
+        node_summary = ""
+        phase = self._phase(class_id)
+        if phase is not None:
+            for item in phase.meta.get("pipeline") or ():
+                if isinstance(item, dict) and item.get("id") == step_id:
+                    node_state = str(item.get("state") or "pending")
+                    node_summary = str(item.get("summary") or item.get("detail") or "")
+                    break
+
+        found_files: list[str] = []
+        used_draft = False
+
+        def read_step_file(filename: str) -> str | None:
+            nonlocal used_draft
+            draft_candidate: Path | None = None
+            for ddir in draft_dirs:
+                cand = ddir / filename
+                if cand.is_file():
+                    draft_candidate = cand
+                    break
+            pub_candidate = pub_dir / filename
+            if node_state == "running" and draft_candidate is not None:
+                found_files.append(filename)
+                used_draft = True
+                return draft_candidate.read_text("utf-8")
+            if pub_candidate.is_file():
+                found_files.append(filename)
+                return pub_candidate.read_text("utf-8")
+            if draft_candidate is not None:
+                found_files.append(filename)
+                used_draft = True
+                return draft_candidate.read_text("utf-8")
+            return None
+
+        markdown = ""
+        if step_id == "source":
+            meta_raw = read_step_file("source_meta.json")
+            src_raw = read_step_file("lecture_source.md")
+            parts: list[str] = []
+            if meta_raw:
+                try:
+                    meta_obj = json.loads(meta_raw)
+                    if isinstance(meta_obj, dict):
+                        lines = ["# 原始课堂记录元信息", ""]
+                        for k, v in meta_obj.items():
+                            lines.append(f"- **{k}**: `{v}`")
+                        parts.append("\n".join(lines))
+                except ValueError:
+                    pass
+            if src_raw:
+                parts.append(src_raw.strip())
+            markdown = "\n\n---\n\n".join(parts)
+        elif step_id == "outline":
+            outline_md = read_step_file("outline.md")
+            if outline_md:
+                markdown = outline_md.strip()
+            else:
+                outline_json = read_step_file("outline.json")
+                if outline_json:
+                    try:
+                        markdown = render_outline_markdown(json.loads(outline_json))
+                    except ValueError:
+                        markdown = f"```json\n{outline_json}\n```"
+        elif step_id == "draft":
+            draft_md = read_step_file("draft_knowledge.md")
+            if draft_md is None:
+                draft_md = read_step_file("note_knowledge.md")
+            if draft_md:
+                markdown = strip_internal_block_comments(draft_md).strip()
+        elif step_id == "assess":
+            raw = read_step_file("assessments.json")
+            if raw is not None:
+                markdown = self._format_assessments_markdown(raw)
+        elif step_id == "supplement":
+            raw = read_step_file("supplements.json")
+            if raw is not None:
+                markdown = self._format_supplements_markdown(raw)
+        elif step_id == "review":
+            raw = read_step_file("review_report.json")
+            if raw is not None:
+                markdown = self._format_review_markdown(raw)
+        elif step_id == "edit":
+            summary_raw = read_step_file("edit_summary.json")
+            final_md = read_step_file("note_knowledge.md")
+            parts = []
+            if summary_raw is not None:
+                parts.append(self._format_edit_summary_markdown(summary_raw))
+            if final_md is not None:
+                parts.append(final_md.strip())
+            markdown = "\n\n---\n\n".join(parts)
+
+        if node_state == "pending" and markdown and not used_draft:
+            node_state = "completed"
+
+        return {
+            "step_id": step_id,
+            "label": step_labels[step_id],
+            "state": node_state,
+            "available": bool(markdown.strip()),
+            "is_draft": used_draft,
+            "summary": node_summary,
+            "files": found_files,
+            "markdown": markdown,
+        }
+
+    @staticmethod
+    def _format_assessments_markdown(raw: str) -> str:
+        try:
+            items = json.loads(raw)
+        except ValueError:
+            return f"```json\n{raw}\n```"
+        if not isinstance(items, list) or not items:
+            return "# 补充评估结果\n\n本次初稿结构完整，未触发新增补充项。"
+        lines = [f"# 补充评估结果（共 {len(items)} 项）", ""]
+        for idx, item in enumerate(items, start=1):
+            if not isinstance(item, dict):
+                continue
+            bid = item.get("block_id") or "-"
+            rule = (
+                item.get("rule")
+                or item.get("rule_name")
+                or item.get("type")
+                or "补充项"
+            )
+            title = item.get("title") or ""
+            kind = item.get("type") or item.get("kind") or "extra"
+            reason = item.get("reason") or item.get("trigger_reason") or ""
+            target = item.get("anchor") or item.get("target") or item.get("insert_after") or ""
+            instruction = item.get("instruction") or ""
+            heading = f"{rule} — {title}" if title and title != rule else rule
+            lines.append(f"## {idx}. [{kind}] {heading}（单元 `{bid}`）")
+            lines.append("")
+            if reason:
+                lines.append(f"- **触发原因**：{reason}")
+            if target:
+                lines.append(f"- **插入锚点/位置**：{target}")
+            if instruction:
+                lines.append(f"- **写作要求**：{instruction}")
+            lines.append("")
+        lines.extend(
+            [
+                "<details><summary>原始评估 JSON</summary>",
+                "",
+                "```json",
+                json.dumps(items, ensure_ascii=False, indent=2),
+                "```",
+                "",
+                "</details>",
+            ]
+        )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_supplements_markdown(raw: str) -> str:
+        try:
+            items = json.loads(raw)
+        except ValueError:
+            return f"```json\n{raw}\n```"
+        if not isinstance(items, list) or not items:
+            return "# 补充写作产出\n\n本次无新增补充内容。"
+        lines = [f"# 补充写作产出（共 {len(items)} 项）", ""]
+        for idx, item in enumerate(items, start=1):
+            if not isinstance(item, dict):
+                continue
+            bid = item.get("block_id") or "-"
+            item_id = item.get("item_id") or f"#{idx}"
+            rule = (
+                item.get("rule")
+                or item.get("rule_name")
+                or item.get("title")
+                or item.get("mode")
+                or "补充内容"
+            )
+            kind = item.get("type") or item.get("kind") or item.get("mode") or "extra"
+            anchor = item.get("anchor") or ""
+            empty = bool(item.get("empty"))
+            body = str(
+                item.get("rendered")
+                or item.get("content")
+                or item.get("markdown")
+                or ""
+            ).strip()
+            lines.append(
+                f"## {idx}. [{kind}] {rule}（{item_id} · 单元 `{bid}`）{'（已跳过/空）' if empty else ''}"
+            )
+            lines.append("")
+            if anchor:
+                lines.append(f"- **锚点**：`{anchor}`")
+                lines.append("")
+            lines.append(body or "_无正文内容_")
+            lines.append("")
+        lines.extend(
+            [
+                "<details><summary>原始补充 JSON</summary>",
+                "",
+                "```json",
+                json.dumps(items, ensure_ascii=False, indent=2),
+                "```",
+                "",
+                "</details>",
+            ]
+        )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_review_markdown(raw: str) -> str:
+        try:
+            report = json.loads(raw)
+        except ValueError:
+            return f"```json\n{raw}\n```"
+        if not isinstance(report, dict):
+            return f"```json\n{raw}\n```"
+        passed = bool(report.get("passed", True))
+        skipped = bool(report.get("skipped", False))
+        summary = str(report.get("summary") or "").strip()
+        issues = report.get("issues") or []
+        verdict = "已跳过" if skipped else ("通过" if passed else "需修订")
+        lines = [f"# 全文审阅报告（{verdict}）", ""]
+        if summary:
+            lines.append(f"**审阅结论**：{summary}")
+            lines.append("")
+        if isinstance(issues, list) and issues:
+            lines.append(f"## 问题清单（{len(issues)} 项）")
+            lines.append("")
+            for idx, issue in enumerate(issues, start=1):
+                if not isinstance(issue, dict):
+                    continue
+                sev = issue.get("severity") or "info"
+                loc = issue.get("location") or issue.get("file") or "-"
+                desc = issue.get("description") or ""
+                fix = issue.get("fix_instruction") or ""
+                lines.append(f"### {idx}. [{sev}] {loc}")
+                lines.append("")
+                if desc:
+                    lines.append(f"- **问题描述**：{desc}")
+                if fix:
+                    lines.append(f"- **修改建议**：{fix}")
+                lines.append("")
+        else:
+            lines.append("未发现需要修订的问题。")
+            lines.append("")
+        lines.extend(
+            [
+                "<details><summary>原始审阅 JSON</summary>",
+                "",
+                "```json",
+                json.dumps(report, ensure_ascii=False, indent=2),
+                "```",
+                "",
+                "</details>",
+            ]
+        )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_edit_summary_markdown(raw: str) -> str:
+        try:
+            info = json.loads(raw)
+        except ValueError:
+            return f"```json\n{raw}\n```"
+        if not isinstance(info, dict):
+            return f"```json\n{raw}\n```"
+        skipped = bool(info.get("skipped"))
+        edited = bool(info.get("edited"))
+        summary = str(info.get("summary") or "").strip()
+        fixed_count = info.get("fixed_count")
+        lines = ["# 定点修订摘要", ""]
+        lines.append(
+            f"- **执行状态**：{'已跳过（审阅通过）' if skipped else ('已修订' if edited else '已完成')}"
+        )
+        if fixed_count is not None:
+            lines.append(f"- **修复问题数**：{fixed_count}")
+        if summary:
+            lines.append(f"- **说明**：{summary}")
+        return "\n".join(lines)
 
     @staticmethod
     def note_files(kind=NotePublication.FINAL):

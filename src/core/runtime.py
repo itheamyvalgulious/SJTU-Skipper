@@ -12,7 +12,15 @@ from typing import Any
 from config import AppConfig
 
 from .agent_types import IPCMethod
-from .auth import AuthService, CanvasVerifier, SecretBox, resolve_master_key
+from .auth import (
+    AuthService,
+    CanvasVerifier,
+    EmailSender,
+    SecretBox,
+    SmtpConfig,
+    build_smtp_sender,
+    resolve_master_key,
+)
 from .context import get_current_user_id
 from .db import CentralDB
 from .events import Clock, EventBus
@@ -116,8 +124,24 @@ class Runtime:
     def started(self) -> bool:
         return self._started
 
+    def _default_email_sender(self) -> EmailSender:
+        return build_smtp_sender(
+            SmtpConfig(
+                host=self.config.smtp_host,
+                port=self.config.smtp_port,
+                username=self.config.smtp_user,
+                password=self.config.smtp_password,
+                from_addr=self.config.smtp_from,
+                use_ssl=self.config.smtp_use_ssl,
+                dev_mode=self.config.email_dev_mode,
+            )
+        )
+
     def require_auth(
-        self, *, verifier: CanvasVerifier | None = None
+        self,
+        *,
+        verifier: CanvasVerifier | None = None,
+        email_sender: EmailSender | None = None,
     ) -> AuthService:
         """Enforce master key presence at server startup and return :class:`AuthService`."""
         with self._lock:
@@ -132,10 +156,14 @@ class Runtime:
                     initial_stt_credits=self.config.initial_stt_credits,
                     initial_llm_credits=self.config.initial_llm_credits,
                     default_canvas_base_url=self.config.canvas_base_url,
+                    email_sender=email_sender or self._default_email_sender(),
                 )
                 self.services.register("auth", self.auth, plugin_id="<injected>")
-            elif verifier is not None:
-                self.auth.set_verifier(verifier)
+            else:
+                if verifier is not None:
+                    self.auth.set_verifier(verifier)
+                if email_sender is not None:
+                    self.auth.set_email_sender(email_sender)
             return self.auth
 
     def start(self) -> None:
@@ -221,6 +249,7 @@ def build_runtime(
     llm: Any | None = None,
     clock_interval: float = 1.0,
     canvas_verifier: CanvasVerifier | None = None,
+    email_sender: EmailSender | None = None,
 ) -> Runtime:
     config.resolve()
     config.ensure_dirs()
@@ -246,6 +275,17 @@ def build_runtime(
     raw_key = resolve_master_key(config.master_key or None, required=False)
     if raw_key:
         config.master_key = raw_key
+        default_sender = email_sender or build_smtp_sender(
+            SmtpConfig(
+                host=config.smtp_host,
+                port=config.smtp_port,
+                username=config.smtp_user,
+                password=config.smtp_password,
+                from_addr=config.smtp_from,
+                use_ssl=config.smtp_use_ssl,
+                dev_mode=config.email_dev_mode,
+            )
+        )
         auth = AuthService(
             central_db,
             SecretBox(raw_key),
@@ -254,6 +294,7 @@ def build_runtime(
             initial_stt_credits=config.initial_stt_credits,
             initial_llm_credits=config.initial_llm_credits,
             default_canvas_base_url=config.canvas_base_url,
+            email_sender=default_sender,
         )
         services.register("auth", auth, plugin_id="<injected>")
 

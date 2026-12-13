@@ -12,7 +12,7 @@ const visibleTabs = computed(() => tabs.filter((tab) => tab.side === props.side)
     v-if="visibleTabs.length > 1"
     class="sidebar"
     role="tablist"
-    :aria-label="side === 'left' ? '课程页签' : '详情页签'"
+    :aria-label="side === 'left' ? '课程页签' : '生成页签'"
   >
     <button
       v-for="tab in visibleTabs"
@@ -32,27 +32,42 @@ const visibleTabs = computed(() => tabs.filter((tab) => tab.side === props.side)
 .sidebar {
   display: flex;
   flex-shrink: 0;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 2px 12px 10px;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 2px 12px 0;
+  border-bottom: 1px solid var(--border-subtle);
 }
 button {
-  min-height: 32px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 12px;
   border: 0;
-  border-radius: 999px;
-  padding: 6px 14px;
+  border-radius: 12px 12px 0 0;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
 }
 button:hover {
   background: var(--hover);
   color: var(--fg);
 }
 button.active {
-  background: var(--accent-soft);
-  color: var(--selected-text);
+  background: var(--surface);
+  color: var(--accent);
   font-weight: 600;
+}
+button.active::after {
+  position: absolute;
+  content: "";
+  inset: auto 10px 0;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--accent);
 }
 </style>

@@ -5,6 +5,7 @@ import type {
   BootstrapResponse,
   ClassSummary,
   CreditBalances,
+  EmailCodeResponse,
   PhaseDetail,
   SchedulerProgress,
   SchedulerState,
@@ -186,6 +187,22 @@ export const appStore = {
     const result = await requestJson<AuthSessionResponse>("POST", "/api/auth/login", {
       canvas_token: canvasToken,
       canvas_base_url: canvasBaseUrl,
+    });
+    state.user = result.user;
+    state.credits = result.credits;
+    state.authenticated = true;
+    state.authRequired = false;
+    return result;
+  },
+  async sendEmailCode(email: string): Promise<EmailCodeResponse> {
+    return await requestJson<EmailCodeResponse>("POST", "/api/auth/email/send-code", {
+      email,
+    });
+  },
+  async loginWithEmail(email: string, code: string): Promise<AuthSessionResponse> {
+    const result = await requestJson<AuthSessionResponse>("POST", "/api/auth/email/login", {
+      email,
+      code,
     });
     state.user = result.user;
     state.credits = result.credits;

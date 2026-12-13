@@ -36,10 +36,20 @@ CREATE TABLE IF NOT EXISTS users (
     canvas_user_id TEXT UNIQUE NOT NULL,
     login_id TEXT NOT NULL DEFAULT '',
     display_name TEXT NOT NULL DEFAULT '',
+    auth_mode TEXT NOT NULL DEFAULT 'canvas',
     is_admin INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_verifications (
+    email TEXT PRIMARY KEY,
+    code_hash TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_sent_at REAL NOT NULL,
+    created_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS user_secrets (
@@ -120,6 +130,14 @@ class CentralDB:
             self._conn.execute("PRAGMA foreign_keys=ON;")
             self._conn.execute("PRAGMA busy_timeout=5000;")
             self._conn.executescript(_SCHEMA_SQL)
+            columns = {
+                str(row["name"])
+                for row in self._conn.execute("PRAGMA table_info(users)").fetchall()
+            }
+            if "auth_mode" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE users ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'canvas'"
+                )
 
     def close(self) -> None:
         with self._lock:
@@ -141,6 +159,7 @@ class CentralDB:
             "canvas_user_id": str(row["canvas_user_id"]),
             "login_id": str(row["login_id"]),
             "display_name": str(row["display_name"]),
+            "auth_mode": str(row["auth_mode"]) if "auth_mode" in row.keys() else "canvas",
             "is_admin": bool(row["is_admin"]),
             "status": str(row["status"]),
             "created_at": float(row["created_at"]),
@@ -255,6 +274,151 @@ class CentralDB:
                 raise
         assert user_row is not None
         return self._row_to_user(user_row)
+
+    def upsert_email_user(
+        self,
+        email: str,
+        *,
+        display_name: str = "",
+        initial_stt: int = DEFAULT_INITIAL_STT_SECONDS,
+        initial_llm: int = DEFAULT_INITIAL_LLM_CREDITS,
+        is_admin: bool | None = None,
+    ) -> dict[str, Any]:
+        normalized = str(email).strip().lower()
+        if not normalized:
+            raise ValueError("email must not be empty")
+        cid = f"email:{normalized}"
+        default_name = display_name.strip() or normalized.split("@", 1)[0]
+        now = time.time()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute(
+                    "SELECT * FROM users WHERE canvas_user_id = ?", (cid,)
+                ).fetchone()
+                if existing is None:
+                    uid = self._next_user_id_locked()
+                    admin_flag = int(bool(is_admin)) if is_admin is not None else 0
+                    self._conn.execute(
+                        """
+                        INSERT INTO users (
+                            id, canvas_user_id, login_id, display_name,
+                            auth_mode, is_admin, status, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, 'email', ?, 'active', ?, ?)
+                        """,
+                        (uid, cid, normalized, default_name, admin_flag, now, now),
+                    )
+                    for bucket, amount in (
+                        ("stt", max(0, int(initial_stt))),
+                        ("llm", max(0, int(initial_llm))),
+                    ):
+                        self._conn.execute(
+                            """
+                            INSERT INTO credit_accounts (user_id, bucket, balance, updated_at)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (uid, bucket, amount, now),
+                        )
+                        self._conn.execute(
+                            """
+                            INSERT INTO credit_ledger (user_id, bucket, delta, reason, ref_key, created_at)
+                            VALUES (?, ?, ?, 'initial_grant', 'signup', ?)
+                            """,
+                            (uid, bucket, amount, now),
+                        )
+                else:
+                    uid = str(existing["id"])
+                    next_name = (
+                        display_name.strip()
+                        or str(existing["display_name"])
+                        or default_name
+                    )
+                    admin_flag = (
+                        int(bool(is_admin))
+                        if is_admin is not None
+                        else int(existing["is_admin"])
+                    )
+                    self._conn.execute(
+                        """
+                        UPDATE users
+                        SET login_id = ?, display_name = ?, auth_mode = 'email',
+                            is_admin = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (normalized, next_name, admin_flag, now, uid),
+                    )
+                user_row = self._conn.execute(
+                    "SELECT * FROM users WHERE id = ?", (uid,)
+                ).fetchone()
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+        assert user_row is not None
+        return self._row_to_user(user_row)
+
+    def save_email_code(
+        self,
+        email: str,
+        code_hash: str,
+        *,
+        expires_at: float,
+        now: float | None = None,
+    ) -> None:
+        ts = time.time() if now is None else float(now)
+        normalized = str(email).strip().lower()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO email_verifications (
+                    email, code_hash, expires_at, attempts, last_sent_at, created_at
+                ) VALUES (?, ?, ?, 0, ?, ?)
+                ON CONFLICT(email) DO UPDATE SET
+                    code_hash = excluded.code_hash,
+                    expires_at = excluded.expires_at,
+                    attempts = 0,
+                    last_sent_at = excluded.last_sent_at
+                """,
+                (normalized, code_hash, float(expires_at), ts, ts),
+            )
+
+    def get_email_code(self, email: str) -> dict[str, Any] | None:
+        normalized = str(email).strip().lower()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM email_verifications WHERE email = ?", (normalized,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "email": str(row["email"]),
+            "code_hash": str(row["code_hash"]),
+            "expires_at": float(row["expires_at"]),
+            "attempts": int(row["attempts"]),
+            "last_sent_at": float(row["last_sent_at"]),
+            "created_at": float(row["created_at"]),
+        }
+
+    def increment_email_code_attempts(self, email: str) -> int:
+        normalized = str(email).strip().lower()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE email_verifications SET attempts = attempts + 1 WHERE email = ?",
+                (normalized,),
+            )
+            row = self._conn.execute(
+                "SELECT attempts FROM email_verifications WHERE email = ?",
+                (normalized,),
+            ).fetchone()
+        return int(row["attempts"]) if row is not None else 0
+
+    def delete_email_code(self, email: str) -> bool:
+        normalized = str(email).strip().lower()
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM email_verifications WHERE email = ?", (normalized,)
+            )
+            return cur.rowcount > 0
 
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -504,6 +668,17 @@ class CentralDB:
             }
             for row in rows
         ]
+
+    def delete_scope(self, user_id: str, scope_kind: str, scope_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                DELETE FROM user_scopes
+                WHERE user_id = ? AND scope_kind = ? AND scope_id = ?
+                """,
+                (str(user_id), scope_kind, str(scope_id)),
+            )
+            return cur.rowcount > 0
 
     # ------------------------------------------------------- credit & ledger
 

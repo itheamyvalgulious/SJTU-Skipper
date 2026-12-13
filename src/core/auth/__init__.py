@@ -5,6 +5,7 @@ from .crypto import (
     SecretDecryptionError,
     resolve_master_key,
 )
+from .email_sender import EmailSender, SmtpConfig, build_smtp_sender
 from .service import (
     DEFAULT_CANVAS_BASE_URL,
     SESSION_COOKIE_NAME,
@@ -15,7 +16,9 @@ from .service import (
     LoginRateLimiter,
     RateLimitError,
     ScopeForbiddenError,
+    hash_email_code,
     hash_session_token,
+    normalize_sjtu_email,
     verify_canvas_token_http,
 )
 
@@ -25,6 +28,7 @@ __all__ = [
     "CanvasIdentity",
     "CanvasVerifier",
     "DEFAULT_CANVAS_BASE_URL",
+    "EmailSender",
     "LoginRateLimiter",
     "MIN_MASTER_KEY_LEN",
     "MasterKeyError",
@@ -33,7 +37,11 @@ __all__ = [
     "ScopeForbiddenError",
     "SecretBox",
     "SecretDecryptionError",
+    "SmtpConfig",
+    "build_smtp_sender",
+    "hash_email_code",
     "hash_session_token",
+    "normalize_sjtu_email",
     "resolve_master_key",
     "verify_canvas_token_http",
 ]

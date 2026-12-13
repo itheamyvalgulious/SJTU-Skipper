@@ -1,10 +1,19 @@
 <script setup lang="ts">
+import { Eye } from "@lucide/vue";
 import type { PipelineNodeStatus } from "../api/schemas";
 
-defineProps<{
-  nodes: PipelineNodeStatus[];
-  compact?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    nodes: PipelineNodeStatus[];
+    compact?: boolean;
+    clickable?: boolean;
+  }>(),
+  {
+    clickable: true,
+  },
+);
+
+const emit = defineEmits<{ selectStep: [node: PipelineNodeStatus] }>();
 
 const stateLabels: Record<string, string> = {
   pending: "待执行",
@@ -25,6 +34,11 @@ function badgeText(node: PipelineNodeStatus): string {
   }
   return stateLabels[node.state] ?? node.state;
 }
+
+function handleClick(node: PipelineNodeStatus): void {
+  if (!props.clickable) return;
+  emit("selectStep", node);
+}
 </script>
 
 <template>
@@ -43,12 +57,34 @@ function badgeText(node: PipelineNodeStatus): string {
         :data-step-id="node.id"
         :data-step-state="node.state"
       >
-        <div class="node-head">
-          <span class="node-index">{{ idx + 1 }}</span>
-          <strong class="node-label">{{ node.label }}</strong>
-          <span class="node-badge">{{ badgeText(node) }}</span>
-        </div>
-        <small v-if="(node.summary || node.detail) && !compact" class="node-summary">{{ (node.summary || node.detail) }}</small>
+        <button
+          v-if="clickable"
+          type="button"
+          class="stepper-node-btn"
+          :title="`查看「${node.label}」步骤产出`"
+          :data-testid="`pipeline-step-${node.id}`"
+          @click="handleClick(node)"
+        >
+          <div class="node-head">
+            <span class="node-index">{{ idx + 1 }}</span>
+            <strong class="node-label">{{ node.label }}</strong>
+            <span class="node-badge">{{ badgeText(node) }}</span>
+            <Eye class="node-view-icon" :size="13" aria-hidden="true" />
+          </div>
+          <small v-if="(node.summary || node.detail) && !compact" class="node-summary">{{
+            node.summary || node.detail
+          }}</small>
+        </button>
+        <template v-else>
+          <div class="node-head">
+            <span class="node-index">{{ idx + 1 }}</span>
+            <strong class="node-label">{{ node.label }}</strong>
+            <span class="node-badge">{{ badgeText(node) }}</span>
+          </div>
+          <small v-if="(node.summary || node.detail) && !compact" class="node-summary">{{
+            node.summary || node.detail
+          }}</small>
+        </template>
       </li>
     </ol>
   </section>
@@ -70,13 +106,30 @@ function badgeText(node: PipelineNodeStatus): string {
   gap: 0.38rem;
 }
 .pipeline-stepper.compact .stepper-list {
-  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
 }
 .stepper-node {
-  padding: 0.35rem 0.5rem;
   border-radius: 0.35rem;
   border: 1px solid var(--border);
   font-size: 0.8rem;
+  overflow: hidden;
+}
+.stepper-node:not(:has(.stepper-node-btn)) {
+  padding: 0.35rem 0.5rem;
+}
+.stepper-node-btn {
+  display: block;
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.stepper-node-btn:hover {
+  background: var(--hover);
 }
 .node-head {
   display: flex;
@@ -104,6 +157,15 @@ function badgeText(node: PipelineNodeStatus): string {
   padding: 0.1rem 0.38rem;
   border-radius: 999px;
   background: color-mix(in srgb, var(--muted, #64748b) 16%, transparent);
+}
+.node-view-icon {
+  flex-shrink: 0;
+  color: var(--muted);
+  opacity: 0.72;
+}
+.stepper-node-btn:hover .node-view-icon {
+  color: var(--accent);
+  opacity: 1;
 }
 .node-summary {
   display: block;

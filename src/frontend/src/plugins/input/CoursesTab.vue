@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { ChevronDown, LoaderCircle, RefreshCw } from "@lucide/vue";
+import { ChevronDown, Link, LoaderCircle, RefreshCw, Trash2, Upload } from "@lucide/vue";
 import AppButton from "../../components/AppButton.vue";
-import { requestJson } from "../../api/client";
+import AppSelect from "../../components/AppSelect.vue";
+import { requestJson, uploadMultipart } from "../../api/client";
 import { appStore } from "../../stores/app";
 import type { CourseClassNode, CourseNode, CourseTreeResponse } from "../../api/schemas";
 
@@ -13,6 +14,20 @@ const expanded = ref(new Set<string>());
 const pending = new Map<string, Promise<string[]>>();
 const loadingCourses = ref(new Set<string>());
 const selectedId = computed(() => appStore.state.selectedClassId);
+const isEmailMode = computed(() => appStore.state.user?.auth_mode === "email");
+const defaultCourse = computed(() => nodes.value.find((course) => course.deletable) ?? null);
+
+const fileInput = ref<HTMLInputElement | null>(null);
+const uploading = ref(false);
+const urlFormOpen = ref(false);
+const remoteUrl = ref("");
+const remoteTitle = ref("");
+const remoteKind = ref<"recording" | "live">("recording");
+const remoteAutoNote = ref(true);
+const submittingUrl = ref(false);
+const deletingCourse = ref(false);
+const contextMenu = ref<{ course: CourseNode; x: number; y: number } | null>(null);
+
 let generation = 0;
 
 function report(errors: string[]): void {
@@ -50,6 +65,11 @@ function applyDirectory(result: CourseTreeResponse): void {
   ];
   if (!initialized.value && saved.some((item) => item.id === selectedId.value))
     expanded.value.add("course:saved");
+  if (!initialized.value && isEmailMode.value) {
+    for (const course of result.tree) {
+      if (course.deletable) expanded.value.add(course.id);
+    }
+  }
   initialized.value = true;
 }
 async function loadCourse(course: CourseNode): Promise<string[]> {
@@ -137,11 +157,152 @@ function processingLabel(id: string): string {
 function refreshRequested(): void {
   void refresh();
 }
+function stemFromName(name: string): string {
+  const trimmed = name.trim();
+  const dot = trimmed.lastIndexOf(".");
+  return dot > 0 ? trimmed.slice(0, dot) : trimmed || "本地视频";
+}
+function deriveRemoteTitle(urlText: string): string {
+  try {
+    const parsed = new URL(urlText);
+    const tail = parsed.pathname.split("/").filter(Boolean).pop();
+    return tail ? decodeURIComponent(tail) : parsed.hostname || "远程视频";
+  } catch {
+    return "远程视频";
+  }
+}
+function openAddedClass(classId: string, title: string): void {
+  const course = defaultCourse.value;
+  if (course) {
+    expanded.value.add(course.id);
+    if (course.course_id) appStore.selectCourse(course.course_id);
+  }
+  appStore.selectClass(classId);
+  appStore.openPage({
+    id: `class:${classId}`,
+    title,
+    kind: "class-player",
+    props: { classId },
+  });
+}
+function triggerLocalUpload(): void {
+  if (uploading.value) return;
+  fileInput.value?.click();
+}
+async function onFileSelected(event: Event): Promise<void> {
+  const target = event.target as HTMLInputElement;
+  const file = target.files?.[0];
+  target.value = "";
+  if (!file || uploading.value) return;
+  uploading.value = true;
+  const title = stemFromName(file.name);
+  try {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("title", title);
+    formData.append("auto_note", "true");
+    if (defaultCourse.value?.course_id) {
+      formData.append("course_id", defaultCourse.value.course_id);
+    }
+    const result = await uploadMultipart<{ class_id: string }>("/api/input/upload", formData);
+    await refresh(false);
+    openAddedClass(result.class_id, title);
+    appStore.toast(`已上传并加入默认课程：${title}`);
+  } catch (cause) {
+    report([cause instanceof Error ? cause.message : String(cause)]);
+  } finally {
+    uploading.value = false;
+  }
+}
+function toggleUrlForm(): void {
+  urlFormOpen.value = !urlFormOpen.value;
+}
+async function submitRemoteUrl(): Promise<void> {
+  const url = remoteUrl.value.trim();
+  if (!url || submittingUrl.value) return;
+  const title = remoteTitle.value.trim() || deriveRemoteTitle(url);
+  submittingUrl.value = true;
+  try {
+    const result = await requestJson<{ class_id: string }>("POST", "/api/input/manual", {
+      title,
+      source: url,
+      kind: remoteKind.value,
+      auto_note: remoteAutoNote.value,
+      course_id: defaultCourse.value?.course_id ?? "",
+    });
+    remoteUrl.value = "";
+    remoteTitle.value = "";
+    urlFormOpen.value = false;
+    await refresh(false);
+    openAddedClass(result.class_id, title);
+    appStore.toast(`已添加远程视频到默认课程：${title}`);
+  } catch (cause) {
+    report([cause instanceof Error ? cause.message : String(cause)]);
+  } finally {
+    submittingUrl.value = false;
+  }
+}
+function closeContextMenu(): void {
+  contextMenu.value = null;
+}
+function onCourseContextMenu(event: MouseEvent, course: CourseNode): void {
+  if (!course.deletable) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const x = Math.min(event.clientX, Math.max(8, window.innerWidth - 168));
+  const y = Math.min(event.clientY, Math.max(8, window.innerHeight - 56));
+  contextMenu.value = { course, x, y };
+}
+function onWindowKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") closeContextMenu();
+}
+async function deleteContextCourse(): Promise<void> {
+  const target = contextMenu.value?.course;
+  closeContextMenu();
+  if (!target?.course_id || deletingCourse.value) return;
+  deletingCourse.value = true;
+  try {
+    const res = await requestJson<{ ok: boolean; deleted_classes?: string[] }>(
+      "DELETE",
+      `/api/input/courses/${encodeURIComponent(target.course_id)}`,
+    );
+    const removedClassIds = new Set([
+      ...(res.deleted_classes ?? []),
+      ...target.children.map((item) => item.id),
+    ]);
+    for (const cid of removedClassIds) {
+      appStore.closePage(`class:${cid}`);
+    }
+    if (removedClassIds.has(appStore.state.selectedClassId)) {
+      appStore.state.selectedClassId = "";
+    }
+    if (appStore.state.selectedCourseId === target.course_id) {
+      appStore.state.selectedCourseId = "";
+    }
+    expanded.value.delete(target.id);
+    await refresh(false);
+    appStore.toast(`已删除课程「${target.label}」`);
+  } catch (cause) {
+    report([cause instanceof Error ? cause.message : String(cause)]);
+  } finally {
+    deletingCourse.value = false;
+  }
+}
 onMounted(() => {
   window.addEventListener("input:refresh", refreshRequested);
+  window.addEventListener("click", closeContextMenu);
+  window.addEventListener("contextmenu", closeContextMenu);
+  window.addEventListener("keydown", onWindowKeydown);
+  window.addEventListener("scroll", closeContextMenu, true);
   void refresh(false);
 });
-onUnmounted(() => window.removeEventListener("input:refresh", refreshRequested));
+onUnmounted(() => {
+  window.removeEventListener("input:refresh", refreshRequested);
+  window.removeEventListener("click", closeContextMenu);
+  window.removeEventListener("contextmenu", closeContextMenu);
+  window.removeEventListener("keydown", onWindowKeydown);
+  window.removeEventListener("scroll", closeContextMenu, true);
+});
 </script>
 
 <template>
@@ -157,8 +318,108 @@ onUnmounted(() => window.removeEventListener("input:refresh", refreshRequested))
         @click="refresh()"
       />
     </Teleport>
+
+    <div v-if="isEmailMode" class="email-placeholder" data-testid="email-course-placeholder">
+      <p class="email-placeholder-note">请使用 Canvas 登录获取课程表</p>
+      <div class="email-quick-actions">
+        <AppButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          :icon="Upload"
+          :busy="uploading"
+          :disabled="uploading"
+          data-testid="upload-local-video-btn"
+          @click="triggerLocalUpload"
+        >
+          {{ uploading ? "上传中…" : "本地视频" }}
+        </AppButton>
+        <AppButton
+          type="button"
+          :variant="urlFormOpen ? 'primary' : 'secondary'"
+          size="sm"
+          :icon="Link"
+          data-testid="toggle-remote-url-btn"
+          @click="toggleUrlForm"
+        >
+          远程 URL 视频
+        </AppButton>
+      </div>
+
+      <input
+        ref="fileInput"
+        type="file"
+        accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.avi,.flv,.m4v,.mp3,.wav,.m4a"
+        class="sr-only"
+        data-testid="local-video-file-input"
+        @change="onFileSelected"
+      />
+
+      <form
+        v-if="urlFormOpen"
+        class="remote-url-form"
+        data-testid="remote-url-form"
+        @submit.prevent="submitRemoteUrl"
+      >
+        <input
+          v-model="remoteUrl"
+          type="url"
+          required
+          placeholder="https://example.com/lecture.mp4"
+          :disabled="submittingUrl"
+          aria-label="远程视频 URL"
+        />
+        <input
+          v-model="remoteTitle"
+          type="text"
+          placeholder="课程名称（可选）"
+          :disabled="submittingUrl"
+          aria-label="课程名称"
+        />
+        <div class="remote-form-row">
+          <AppSelect
+            v-model="remoteKind"
+            compact
+            :options="[
+              { value: 'recording', label: '录播' },
+              { value: 'live', label: '直播' },
+            ]"
+            aria-label="来源类型"
+          />
+          <label class="inline-check">
+            <input v-model="remoteAutoNote" type="checkbox" :disabled="submittingUrl" />
+            <span>自动笔记</span>
+          </label>
+        </div>
+        <div class="remote-form-actions">
+          <AppButton
+            type="submit"
+            variant="primary"
+            size="sm"
+            :busy="submittingUrl"
+            :disabled="!remoteUrl.trim() || submittingUrl"
+          >
+            {{ submittingUrl ? "添加中…" : "添加到课程" }}
+          </AppButton>
+          <AppButton
+            type="button"
+            variant="text"
+            size="sm"
+            :disabled="submittingUrl"
+            @click="urlFormOpen = false"
+          >
+            取消
+          </AppButton>
+        </div>
+      </form>
+    </div>
+
     <p v-if="loading && !nodes.length" class="empty">正在加载课程列表…</p>
-    <p v-else-if="initialized && !nodes.length" class="empty">暂无课程．</p>
+    <p v-else-if="initialized && !nodes.length && !isEmailMode" class="empty">暂无课程．</p>
+    <p v-else-if="initialized && !nodes.length && isEmailMode" class="empty">
+      默认课程已删除，上传本地视频或添加远程 URL 视频后将自动重新创建．
+    </p>
+
     <div v-for="course in nodes" :key="course.id" class="course">
       <button
         type="button"
@@ -168,7 +429,10 @@ onUnmounted(() => window.removeEventListener("input:refresh", refreshRequested))
             !expanded.has(course.id) && course.children.some((item) => item.id === selectedId),
         }"
         :aria-expanded="expanded.has(course.id)"
+        :title="course.deletable ? '右键可删除默认课程' : undefined"
+        :data-course-id="course.course_id"
         @click="toggle(course)"
+        @contextmenu="onCourseContextMenu($event, course)"
       >
         <span class="tree-copy"
           ><strong>{{ course.label }}</strong
@@ -208,9 +472,35 @@ onUnmounted(() => window.removeEventListener("input:refresh", refreshRequested))
             processingLabel(item.id)
           }}</span>
         </button>
-        <p v-if="course.loaded && !course.children.length" class="course-empty">暂无课次．</p>
+        <p v-if="course.loaded && !course.children.length" class="course-empty">
+          {{ course.deletable ? "暂无视频课次，请点击上方按钮添加．" : "暂无课次．" }}
+        </p>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="contextMenu"
+        class="course-context-menu"
+        role="menu"
+        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+        data-testid="course-context-menu"
+        @click.stop
+        @keydown.escape="closeContextMenu"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          class="danger-item"
+          :disabled="deletingCourse"
+          data-testid="delete-default-course-btn"
+          @click="deleteContextCourse"
+        >
+          <Trash2 :size="14" aria-hidden="true" />
+          <span>{{ deletingCourse ? "正在删除…" : "删除课程" }}</span>
+        </button>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -218,6 +508,75 @@ onUnmounted(() => window.removeEventListener("input:refresh", refreshRequested))
 .courses {
   min-width: 0;
   color: var(--fg);
+}
+.email-placeholder {
+  display: grid;
+  gap: 8px;
+  margin: 4px 4px 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.email-placeholder-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.email-quick-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.email-quick-actions :deep(button) {
+  justify-content: center;
+  width: 100%;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.remote-url-form {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.remote-url-form input[type="url"],
+.remote-url-form input[type="text"] {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--layer, var(--surface));
+  color: var(--fg);
+  font-size: 12px;
+}
+.remote-form-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.remote-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .course {
   margin: 0;
@@ -313,6 +672,37 @@ onUnmounted(() => window.removeEventListener("input:refresh", refreshRequested))
 .loading-icon {
   flex-shrink: 0;
   animation: spin 1s linear infinite;
+}
+.course-context-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 144px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--layer, var(--surface));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+}
+.course-context-menu .danger-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--error);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.course-context-menu .danger-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+.course-context-menu .danger-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 @keyframes spin {
   to {

@@ -1,15 +1,30 @@
+import { SlidersHorizontal } from "@lucide/vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
+import { appStore } from "../../stores/app";
 import PreferencePage from "./PreferencePage.vue";
 
 const plugin: FrontendPlugin = {
   id: "preference",
   setup(context) {
-    context.registerTab({
+    context.registerPage({
       id: "preference",
       title: "偏好",
-      side: "right",
-      order: 50,
+      icon: SlidersHorizontal,
       component: PreferencePage,
+      menu: "view",
+    });
+    context.registerCommand({
+      id: "preference.open",
+      title: "打开偏好",
+      icon: SlidersHorizontal,
+      description: "查看与管理笔记和问答偏好．",
+      run: () =>
+        appStore.openPage({
+          id: "preference",
+          title: "偏好",
+          kind: "preference",
+          props: {},
+        }),
     });
   },
 };

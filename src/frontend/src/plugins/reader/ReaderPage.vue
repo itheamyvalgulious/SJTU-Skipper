@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Maximize2, Minimize2 } from "@lucide/vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { ClassDocumentsResponse, DocEntry, DocumentContentResponse } from "../../api/schemas";
 import { requestJson } from "../../api/client";
@@ -20,6 +21,19 @@ import {
 const props = defineProps<{ pageId: string; classId?: string; courseId?: string; scopeKind?: "class" | "course"; activeKey?: string }>();
 const currentToc = ref<TocEntry[]>([]);
 const isActive = computed(() => appStore.state.activePageId === props.pageId);
+const isFullscreen = ref(false);
+function toggleFullscreen(): void {
+  isFullscreen.value = !isFullscreen.value;
+}
+function onFullscreenKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || !isFullscreen.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+  isFullscreen.value = false;
+}
+watch(isActive, (active) => {
+  if (!active) isFullscreen.value = false;
+});
 const documentRoot = ref<HTMLElement | null>(null);
 const parentQaId = ref<string>();
 const question = ref("");
@@ -271,10 +285,12 @@ watch(asking, async (open) => {
 });
 onMounted(() => {
   window.addEventListener("reader:ask", openAsk);
+  window.addEventListener("keydown", onFullscreenKeydown);
   document.addEventListener("selectionchange", captureSelection);
 });
 onUnmounted(() => {
   window.removeEventListener("reader:ask", openAsk);
+  window.removeEventListener("keydown", onFullscreenKeydown);
   document.removeEventListener("selectionchange", captureSelection);
   editorTarget.value?.remove();
   if (readerNavigation.pageId === appStore.state.activePageId) readerNavigation.items = [];
@@ -282,7 +298,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="reader-page">
+  <main class="reader-page" :class="{ 'is-fullscreen': isFullscreen }">
     <header>
       <AppSelect
         :model-value="selectedGroup?.key ?? ''"
@@ -304,6 +320,19 @@ onUnmounted(() => {
         aria-label="选择笔记类别"
       />
       <span v-if="visualOnly" class="visual-only-chip" data-testid="reader-visual-only">仅画面（STT 额度不足/未启用）</span>
+      <AppButton
+        type="button"
+        variant="text"
+        size="sm"
+        class="fullscreen-btn"
+        :icon="isFullscreen ? Minimize2 : Maximize2"
+        :title="isFullscreen ? '退出全屏 (Esc)' : '全屏阅读'"
+        :aria-label="isFullscreen ? '退出全屏' : '全屏阅读'"
+        data-testid="reader-fullscreen-btn"
+        @click="toggleFullscreen"
+      >
+        {{ isFullscreen ? "退出全屏" : "全屏" }}
+      </AppButton>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="loading && !markdown">正在加载…</p>
@@ -399,6 +428,33 @@ button {
   max-width: 58rem;
   margin-inline: auto;
   color: var(--fg);
+}
+.fullscreen-btn {
+  margin-left: auto;
+}
+.reader-page.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  max-width: none;
+  width: 100vw;
+  height: 100dvh;
+  overflow: auto;
+  background: var(--surface);
+  padding: 1.25rem clamp(1.25rem, 6vw, 5rem);
+}
+.reader-page.is-fullscreen > header,
+.reader-page.is-fullscreen > .document {
+  max-width: 72rem;
+  margin-inline: auto;
+}
+.reader-page.is-fullscreen > header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  padding-block: 0.5rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .ask-editor {
   display: grid;

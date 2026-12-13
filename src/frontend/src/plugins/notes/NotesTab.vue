@@ -6,6 +6,7 @@ import type {
   DocEntry,
   NoteGenerateRequest,
   JsonPrimitive,
+  PipelineNodeStatus,
   SettingDefinition,
   SettingsResponse,
 } from "../../api/schemas";
@@ -40,13 +41,34 @@ const logSteps = computed(() =>
       ),
     ),
 );
+const DEFAULT_PIPELINE_STEPS: readonly { id: string; label: string }[] = [
+  { id: "source", label: "原始记录" },
+  { id: "outline", label: "四分类大纲" },
+  { id: "draft", label: "忠实初稿" },
+  { id: "assess", label: "补充评估" },
+  { id: "supplement", label: "补充写作" },
+  { id: "review", label: "全文审阅" },
+  { id: "edit", label: "定点修订" },
+];
+
 const notePhase = computed(() =>
   appStore.state.schedulerState.phases.find(
     (phase) => phase.class_id === classId.value && phase.phase === "note",
   ),
 );
-const pipelineNodes = computed(() => notePhase.value?.meta?.pipeline ?? []);
 const docs = ref<Doc[]>([]);
+const pipelineNodes = computed<PipelineNodeStatus[]>(() => {
+  const live = notePhase.value?.meta?.pipeline ?? [];
+  if (live.length) return live;
+  if (docs.value.some((doc) => doc.phase === "note")) {
+    return DEFAULT_PIPELINE_STEPS.map((step) => ({
+      id: step.id,
+      label: step.label,
+      state: "completed",
+    }));
+  }
+  return [];
+});
 const visualOnly = ref(false);
 const documentGroups = computed(() =>
   groupDocuments(docs.value).map((group) => ({
@@ -116,6 +138,15 @@ function openDoc(doc: Doc): void {
     props: { classId: classId.value, activeKey: doc.key },
   });
 }
+function openStepOutput(node: PipelineNodeStatus): void {
+  if (!classId.value) return;
+  appStore.openPage({
+    id: `note-step:${classId.value}:${node.id}`,
+    title: `${node.label}（步骤产出）`,
+    kind: "note-step",
+    props: { classId: classId.value, stepId: node.id },
+  });
+}
 async function generate(): Promise<void> {
   if (!classId.value) return;
   busy.value = true;
@@ -183,7 +214,11 @@ watch(classId, schedule, { immediate: true });
     <p v-if="!classId">请先选择课次．</p>
     <template v-else>
       <p v-if="visualOnly || notePhase?.meta?.visual_only" class="visual-only-badge" data-testid="visual-only-badge">仅画面（STT 额度不足/未启用）</p>
-      <NotePipelineStepper v-if="pipelineNodes.length" :nodes="pipelineNodes" />
+      <NotePipelineStepper
+        v-if="pipelineNodes.length"
+        :nodes="pipelineNodes"
+        @select-step="openStepOutput"
+      />
       <div v-if="scopeSettings.length" class="scope-settings">
         <label v-for="item in scopeSettings" :key="item.key" :for="`notes-scope-${item.key}`">
           {{ item.label }}

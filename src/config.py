@@ -50,6 +50,13 @@ class AppConfig:
     canvas_base_url: str = "https://oc.sjtu.edu.cn"
     platform_llm_base_url: str = "https://models.sjtu.edu.cn/api/v1"
     platform_llm_api_key: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_use_ssl: bool = True
+    email_dev_mode: bool = False
 
     def resolve(self) -> AppConfig:
         self.data_dir = Path(self.data_dir).expanduser().resolve()
@@ -124,6 +131,9 @@ def load_config(
             raw.get("quota", {}) if isinstance(raw.get("quota"), dict) else {}
         )
         llm_section = raw.get("llm", {}) if isinstance(raw.get("llm"), dict) else {}
+        email_section = (
+            raw.get("email", {}) if isinstance(raw.get("email"), dict) else {}
+        )
         cfg.data_dir = Path(section.get("data_dir", cfg.data_dir))
         cfg.host = str(section.get("host", cfg.host))
         cfg.port = int(section.get("port", cfg.port))
@@ -152,6 +162,24 @@ def load_config(
             cfg.platform_llm_base_url = str(llm_section["platform_base_url"]).strip()
         if "platform_api_key" in llm_section:
             cfg.platform_llm_api_key = str(llm_section["platform_api_key"]).strip()
+        if "smtp_host" in email_section:
+            cfg.smtp_host = str(email_section["smtp_host"]).strip()
+        if "smtp_port" in email_section:
+            cfg.smtp_port = int(email_section["smtp_port"])
+        if "smtp_user" in email_section:
+            cfg.smtp_user = str(email_section["smtp_user"]).strip()
+        if "smtp_password" in email_section:
+            cfg.smtp_password = str(email_section["smtp_password"])
+        if "smtp_from" in email_section:
+            cfg.smtp_from = str(email_section["smtp_from"]).strip()
+        if "smtp_use_ssl" in email_section:
+            cfg.smtp_use_ssl = _coerce_bool(
+                email_section["smtp_use_ssl"], cfg.smtp_use_ssl
+            )
+        if "dev_mode" in email_section:
+            cfg.email_dev_mode = _coerce_bool(
+                email_section["dev_mode"], cfg.email_dev_mode
+            )
         cfg.config_file = candidate
 
     if data_dir is not None:
@@ -191,6 +219,24 @@ def load_config(
         and os.environ["SKIPPER_PLATFORM_LLM_API_KEY"].strip()
     ):
         cfg.platform_llm_api_key = os.environ["SKIPPER_PLATFORM_LLM_API_KEY"].strip()
+    if "SKIPPER_SMTP_HOST" in os.environ and os.environ["SKIPPER_SMTP_HOST"].strip():
+        cfg.smtp_host = os.environ["SKIPPER_SMTP_HOST"].strip()
+    if "SKIPPER_SMTP_PORT" in os.environ and os.environ["SKIPPER_SMTP_PORT"].strip():
+        cfg.smtp_port = int(os.environ["SKIPPER_SMTP_PORT"])
+    if "SKIPPER_SMTP_USER" in os.environ and os.environ["SKIPPER_SMTP_USER"].strip():
+        cfg.smtp_user = os.environ["SKIPPER_SMTP_USER"].strip()
+    if "SKIPPER_SMTP_PASSWORD" in os.environ and os.environ["SKIPPER_SMTP_PASSWORD"]:
+        cfg.smtp_password = os.environ["SKIPPER_SMTP_PASSWORD"]
+    if "SKIPPER_SMTP_FROM" in os.environ and os.environ["SKIPPER_SMTP_FROM"].strip():
+        cfg.smtp_from = os.environ["SKIPPER_SMTP_FROM"].strip()
+    if "SKIPPER_SMTP_USE_SSL" in os.environ:
+        cfg.smtp_use_ssl = _coerce_bool(
+            os.environ["SKIPPER_SMTP_USE_SSL"], cfg.smtp_use_ssl
+        )
+    if "SKIPPER_EMAIL_DEV_MODE" in os.environ:
+        cfg.email_dev_mode = _coerce_bool(
+            os.environ["SKIPPER_EMAIL_DEV_MODE"], cfg.email_dev_mode
+        )
     cfg.resolve()
     cfg.ensure_dirs()
     return cfg
