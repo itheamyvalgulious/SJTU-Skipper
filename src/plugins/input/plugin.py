@@ -152,7 +152,7 @@ class InputPlugin(Plugin):
         if db is None:
             return None
         user = db.get_user(uid)
-        if not user or user.get("auth_mode") != "email":
+        if not user:
             return None
         name = str(
             user.get("display_name") or user.get("login_id") or uid
@@ -184,10 +184,10 @@ class InputPlugin(Plugin):
         info = self._default_course_info(uid)
         if info is None or self._is_default_course_deleted(uid):
             return None
+        db = self._ctx.service("central_db")
+        user = db.get_user(uid) if db is not None else None
+        is_email_user = bool(user and user.get("auth_mode") == "email")
         course_id, label = info
-        self._register_scope(
-            uid, "course", course_id, {"name": label, "is_default": True}
-        )
         children = [
             {
                 "id": item["class_id"],
@@ -210,6 +210,11 @@ class InputPlugin(Plugin):
             for item in self.get_classes()
             if item.get("course_id") == course_id
         ]
+        if not is_email_user and not children:
+            return None
+        self._register_scope(
+            uid, "course", course_id, {"name": label, "is_default": True}
+        )
         return {
             "id": f"course:{course_id}",
             "course_id": course_id,

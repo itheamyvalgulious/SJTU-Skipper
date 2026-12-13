@@ -267,7 +267,27 @@ def test_email_mode_default_course_upload_manual_and_delete(
         rt.stop()
 
 
-def test_canvas_user_has_no_default_course(tmp_path: Path) -> None:
+def test_canvas_user_default_course_appears_on_upload_and_remote_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        InputPlugin,
+        "_recording_metadata",
+        lambda self, meta, ctx: meta.update(
+            {
+                "duration": 5.0,
+                "parts": [
+                    {
+                        "url": meta["sources"][0],
+                        "index": 0,
+                        "start": 0.0,
+                        "end": 5.0,
+                        "bit_rate": 2_000_000,
+                    }
+                ],
+            }
+        ),
+    )
     cfg = AppConfig(
         data_dir=tmp_path,
         cookie_secure=False,
@@ -293,8 +313,39 @@ def test_canvas_user_has_no_default_course(tmp_path: Path) -> None:
             resp = client.post("/api/auth/login", json={"canvas_token": "tok"})
             assert resp.status_code == 200
             assert resp.json()["user"]["auth_mode"] == "canvas"
-            tree = client.get("/api/input/tree").json()
-            assert tree["tree"] == []
+            uid = resp.json()["user"]["id"]
+            # Initially empty before any local upload / remote URL
+            assert client.get("/api/input/tree").json()["tree"] == []
+
+            up = client.post(
+                "/api/input/upload",
+                data={"title": "本地补充", "auto_note": "false"},
+                files={"file": ("extra.mp4", b"fake-mp4", "video/mp4")},
+            )
+            assert up.status_code == 200
+            url_resp = client.post(
+                "/api/prepare/manual",
+                json={
+                    "title": "远程补充",
+                    "source": "https://example.com/remote.mp4",
+                    "kind": "recording",
+                    "auto_note": False,
+                },
+            )
+            assert url_resp.status_code == 200
+
+            tree = client.get("/api/input/tree").json()["tree"]
+            assert len(tree) == 1
+            assert tree[0]["course_id"] == f"default-{uid}"
+            assert tree[0]["label"] == "用户Campus User的课程"
+            assert tree[0]["deletable"] is True
+            assert {c["id"] for c in tree[0]["children"]} == {
+                up.json()["class_id"],
+                url_resp.json()["class_id"],
+            }
+            del_resp = client.delete(f"/api/input/courses/default-{uid}")
+            assert del_resp.status_code == 200
+            assert client.get("/api/input/tree").json()["tree"] == []
     finally:
         rt.stop()
 
