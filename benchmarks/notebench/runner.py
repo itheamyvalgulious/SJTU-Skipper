@@ -106,54 +106,99 @@ def evaluate_case(
     )
 
 
+def compare_runs(
+    candidate: Path,
+    baseline: Path,
+    *,
+    generation_mode: str,
+    supplement_level: str,
+    complete_fn: Callable[[list[dict[str, str]]], str],
+) -> dict:
+    source = (candidate / "lecture_source.md").read_text(encoding="utf-8")
+    if not source.strip() or source != (baseline / "lecture_source.md").read_text(
+        encoding="utf-8"
+    ):
+        raise ValueError("Both runs must use the same nonempty lecture source.")
+
+    def published(path: Path) -> NoteTriplet:
+        return NoteTriplet(
+            **{
+                kind: (path / f"note_{kind}.md").read_text(encoding="utf-8")
+                for kind in ("knowledge", "gossip", "notice")
+            }
+        )
+
+    left, right = published(candidate), published(baseline)
+    case = NoteBenchCase(
+        case_id=candidate.name,
+        course_name="同课次对照",
+        lecture_source=source,
+        generation_mode=generation_mode,
+        supplement_level=supplement_level,
+        checklist=GroundTruthChecklist(core_units=()),
+    )
+    checks = {
+        side: evaluate_l0(notes, supplement_level=supplement_level)
+        for side, notes in (("candidate", left), ("baseline", right))
+    }
+    arena = evaluate_l2_pairwise(case, left, right, complete_fn)
+    return {
+        "candidate": str(candidate),
+        "baseline": str(baseline),
+        "generation_mode": generation_mode,
+        "supplement_level": supplement_level,
+        "l0": {side: report.to_dict() for side, report in checks.items()},
+        "l2": arena.to_dict(),
+        "passed": checks["candidate"].passed and arena.winner == "candidate",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run Skipper-NoteBench evaluation.")
-    parser.add_argument("--case", default="", help="Specific case_id to evaluate")
+    parser = argparse.ArgumentParser(
+        description="Compare published notes from two runs of the same lecture."
+    )
     parser.add_argument(
-        "--notes-dir",
+        "--pair",
+        nargs=2,
+        action="append",
+        required=True,
         type=Path,
-        default=None,
-        help="Directory containing candidate note_knowledge.md / note_gossip.md / note_notice.md",
+        metavar=("CANDIDATE_NOTE_DIR", "BASELINE_NOTE_DIR"),
     )
     parser.add_argument(
-        "--base-url", default="", help="OpenAI-compatible Judge base URL"
+        "--generation-mode", required=True, choices=("default", "abstract")
     )
-    parser.add_argument("--api-key", default="", help="Judge API key")
-    parser.add_argument("--model", default="deepseek-chat", help="Judge model ID")
+    parser.add_argument(
+        "--supplement-level", required=True, choices=("none", "extend", "full")
+    )
+    parser.add_argument(
+        "--base-url",
+        required=True,
+        help="Judge endpoint. It receives the lecture source and both sets of notes.",
+    )
+    parser.add_argument("--api-key", required=True)
+    parser.add_argument("--model", required=True, help="Independent judge model ID")
     args = parser.parse_args(argv)
-
-    cases = load_builtin_cases()
-    if args.case:
-        cases = [c for c in cases if c.case_id == args.case]
-    if not cases:
-        raise SystemExit("No benchmark cases found.")
-
-    judge = (
-        JudgeClient(base_url=args.base_url, api_key=args.api_key, model=args.model)
-        if args.base_url and args.api_key
-        else None
-    )
+    judge = JudgeClient(base_url=args.base_url, api_key=args.api_key, model=args.model)
     try:
-        reports = []
-        for case in cases:
-            candidate = (
-                _read_triplet(args.notes_dir)
-                if args.notes_dir is not None
-                else case.baseline
-            )
-            if candidate is None:
-                continue
-            res = evaluate_case(
-                case,
+        reports = [
+            compare_runs(
                 candidate,
-                complete_fn=judge.complete if judge is not None else None,
+                baseline,
+                generation_mode=args.generation_mode,
+                supplement_level=args.supplement_level,
+                complete_fn=judge.complete,
             )
-            reports.append(res.to_dict())
-        print(json.dumps(reports, ensure_ascii=False, indent=2))
+            for candidate, baseline in args.pair
+        ]
+        print(
+            json.dumps(
+                {"judge": args.model, "reports": reports}, ensure_ascii=False, indent=2
+            )
+        )
+        return 0 if all(report["passed"] for report in reports) else 1
     finally:
-        if judge is not None:
-            judge.close()
-    return 0
+        judge.close()
 
 
 if __name__ == "__main__":

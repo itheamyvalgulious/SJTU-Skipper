@@ -162,7 +162,13 @@ function captureSelection(): void {
   const afterText = after.cloneContents();
   for (const card of beforeText.querySelectorAll("[data-qa-id]")) card.remove();
   for (const card of afterText.querySelectorAll("[data-qa-id]")) card.remove();
-  selectedBefore.value = (beforeText.textContent ?? "").slice(-120);
+  const node = range.commonAncestorContainer;
+  const element = node instanceof Element ? node : node.parentElement;
+  const supplement = element?.closest(".md-fill-inline, .md-note-marker");
+  const context = (beforeText.textContent ?? "").slice(-120);
+  selectedBefore.value = supplement
+    ? context + (supplement.classList.contains("md-extra") ? "\n::: extra\n" : "\n::: fill\n")
+    : context;
   selectedAfter.value = (afterText.textContent ?? "").slice(0, 120);
 }
 async function runAction(action: (typeof selectionActions)[number]): Promise<void> {

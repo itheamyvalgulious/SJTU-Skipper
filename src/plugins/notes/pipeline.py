@@ -134,7 +134,7 @@ class NotesPipeline:
             ),
             (
                 "supplement_level",
-                SupplementLevel.NONE,
+                SupplementLevel.EXTEND,
                 SettingType.SELECT,
                 "课外补充范围",
                 tuple(SUPPLEMENT_LABELS.items()),

@@ -9,11 +9,11 @@ from .embeddings import EmbeddingError
 from .store import LearningError, Level
 
 _PROMPTS = {
-    "note_assistant": "分派的任务涉及内容详略时，必须用 learning_search 核实相关学情．没有记录表示尚未评估．",
+    "note_assistant": "任务涉及内容详略时，必须用 learning_search 核实相关学情．",
     "ask_instant": "回答前必须用 learning_search 检索学情．学生明确展现掌握程度时，可用 record_learning 记录．不得将单纯提问、沉默或跳过记为不了解．",
     "ask_research": "回答前必须用 learning_search 检索学情．学生明确展现掌握程度时，可用 record_learning 记录．不得将单纯提问、沉默或跳过记为不了解．",
-    "note_writer": "确定大纲前必须用 learning_search 检索前置概念与常用方法．proficient 的常规前置推导可从简．unfamiliar 或 impression 的薄弱环节宜补齐过渡．必须保留本课新授核心命题、必要前提与反例．没有记录表示尚未评估．",
-    "note_review": "判断详略前必须用 learning_search 核对学情．已核实为 proficient 的常规前置推导可从简，不算遗漏．核心命题前提缺失或逻辑断裂仍按实际影响定级．",
+    "note_writer": "组织内容前必须用 learning_search 检索本课前置概念与常用方法．",
+    "note_review": "判断详略前必须用 learning_search 核对相关学情．",
 }
 
 

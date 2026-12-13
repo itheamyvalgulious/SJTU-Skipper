@@ -723,6 +723,17 @@ def test_log_lifetime(reader_page, logs):
     assert page.locator("[data-log-member-select]").is_disabled()
 
 
+def test_note_markers(reader_page, logs, tmp_path):
+    note = PhaseWorkspace(tmp_path, "demo", "note").resolve("note_knowledge.md")
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("# x\n\na {+b+}\n\n::: fill\nc\n:::\n\n::: extra\nd\n:::\n")
+    reader_page.goto(_page_url(logs[0], "reader", classId="demo"))
+    document = reader_page.locator(".reader-page .document")
+    document.locator("mark.md-fill-inline").wait_for()
+    assert document.locator("aside.md-fill").count() == 1
+    assert document.locator("aside.md-extra").count() == 1
+
+
 def test_question_log(reader_page, logs, tmp_path):
     page = reader_page
     url, _, remove = logs

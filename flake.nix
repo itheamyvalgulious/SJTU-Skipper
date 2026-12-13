@@ -115,6 +115,7 @@
           util-linux
           pkg-config
           ty
+          vue-language-server
           ruff
           bun
           biome
@@ -122,6 +123,7 @@
         ];
         UV_PYTHON = "${pkgs.python313}/bin/python3";
         UV_PYTHON_DOWNLOADS = "never";
+        VUE_LANGUAGE_SERVER = "${pkgs.vue-language-server}/lib/language-tools/packages/language-server";
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
           pkgs.stdenv.cc.cc.lib
           pkgs.zlib

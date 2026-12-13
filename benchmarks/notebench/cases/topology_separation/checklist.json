@@ -1,0 +1,16 @@
+{
+  "core_units": [
+    {
+      "id": "neighborhoods",
+      "title": "分离条件",
+      "must_cover": "区分 $T_1$ 和 $T_2$ 对开邻域的要求．",
+      "required_conditions": ["任意两个不同点", "$T_2$ 的两个开邻域不相交"]
+    },
+    {
+      "id": "implication",
+      "title": "分离条件的蕴含关系",
+      "must_cover": "从开邻域不相交推出互不包含对方的点．",
+      "required_conditions": ["$T_2 \\Rightarrow T_1$"]
+    }
+  ]
+}

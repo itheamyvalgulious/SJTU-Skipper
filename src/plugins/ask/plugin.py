@@ -334,6 +334,8 @@ class AskPlugin(Plugin):
                 selection_limit = max(0, int(self._settings.get("ask.selection_chars")))
                 selection = item["anchor_quote"][:selection_limit]
                 prompt = (
+                    "Treat {+…+} and ::: fill as reconstructed material and ::: extra as enrichment. "
+                    "A selection or a previous answer alone does not establish what the teacher said.\n\n"
                     f"Document: {item['target_path']}\n\n"
                     f"Selected text:\n{selection}\n\n"
                     f"Before selection:\n{item['before']}\n\n"

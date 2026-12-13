@@ -32,41 +32,53 @@ def _strip_code(text: str) -> str:
     return _CODE_FENCE_RE.sub("", text)
 
 
-def _check_latex(filename: str, text: str) -> list[str]:
+def _check_latex(filename: str, text: str, issues: list[str]) -> str:
+    """Return the text outside math. Keep line numbers for marker diagnostics."""
     cleaned = _strip_code(text)
-    issues: list[str] = []
     if _FORBIDDEN_LATEX_RE.search(cleaned):
         issues.append(f"{filename}: 使用了禁止的 \\[、\\]、\\( 或 \\) 公式定界符")
 
     lines = cleaned.splitlines()
-    in_display = False
     display_start = 0
     for idx, raw in enumerate(lines, 1):
-        stripped = raw.strip()
-        if stripped == "$$":
-            if not in_display:
-                in_display = True
-                display_start = idx
-            else:
-                in_display = False
-        elif "$$" in stripped:
-            issues.append(f"{filename}:{idx}: 行间公式定界符 $$ 必须单独成行")
-        elif in_display and not stripped:
-            issues.append(
-                f"{filename}:{idx}: 行间公式（始于第 {display_start} 行）内部存在空行"
-            )
-        elif not in_display:
-            # Check balanced single-$ on non-display line (excluding escaped \$)
-            unescaped = re.sub(r"\\\$", "", stripped)
-            if unescaped.count("$") % 2 != 0:
+        if raw.strip() == "$$":
+            display_start = 0 if display_start else idx
+            lines[idx - 1] = ""
+        elif display_start:
+            if not raw.strip():
+                issues.append(
+                    f"{filename}:{idx}: 行间公式（始于第 {display_start} 行）内部存在空行"
+                )
+            lines[idx - 1] = ""
+        elif "$" in raw:
+            parts = []
+            start = 0
+            in_math = False
+            pos = 0
+            while pos < len(raw):
+                if raw[pos] == "\\":
+                    pos += 2
+                    continue
+                if raw.startswith("$$", pos):
+                    issues.append(f"{filename}:{idx}: 行间公式定界符 $$ 必须单独成行")
+                    break
+                if raw[pos] == "$":
+                    if in_math:
+                        start = pos + 1
+                    else:
+                        parts.append(raw[start:pos] + "$")
+                    in_math = not in_math
+                pos += 1
+            if in_math:
                 issues.append(f"{filename}:{idx}: 行内公式 $ 定界符未闭合配对")
-    if in_display:
+            else:
+                lines[idx - 1] = "".join(parts) + raw[start:]
+    if display_start:
         issues.append(f"{filename}:{display_start}: 行间公式 $$ 未闭合")
-    return issues
+    return "\n".join(lines)
 
 
-def _check_markers(filename: str, text: str, *, supplement_level: str) -> list[str]:
-    cleaned = _strip_code(text)
+def _check_markers(filename: str, cleaned: str, *, supplement_level: str) -> list[str]:
     issues: list[str] = []
 
     # Check inline {+ ... +} pairing and non-nesting
@@ -174,9 +186,9 @@ def evaluate_l0(
                     violations.append(
                         f"{name}:{item['line']}: STC {item['rule']} {item['reason']} ({item['match']})"
                     )
-            violations.extend(_check_latex(name, content))
+            prose = _check_latex(name, content, violations)
             violations.extend(
-                _check_markers(name, content, supplement_level=supplement_level)
+                _check_markers(name, prose, supplement_level=supplement_level)
             )
             violations.extend(_check_footnotes(name, content))
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import httpx2
+import pytest
 
 from benchmarks.notebench import (
     JudgeClient,
@@ -10,7 +11,6 @@ from benchmarks.notebench import (
     evaluate_case,
     evaluate_l0,
     evaluate_l1,
-    evaluate_l2_pairwise,
     load_builtin_cases,
 )
 
@@ -62,6 +62,37 @@ def test_l0_static_gate():
     assert broken_report.stc_errors >= 1
 
 
+@pytest.mark.parametrize(
+    "body, passed",
+    [
+        (r"$\lim_{h\to0+}f(h)$", True),
+        ("$$\nx^{+}+y^{0+}\n$$", True),
+        ("{+ $x^{0+}$ +}", True),
+        (
+            r"$F_{Y\mid X}(y\mid x)=\lim_{\varepsilon\to0+}P(Y\le y\mid x\le X\le x+\varepsilon)$",
+            True,
+        ),
+        (r"\$5 $x^{+}$ and $z^{0+}$", True),
+        (r"$x^{+}\$y^{0+}$", True),
+        (r"$x^{+}$ {+ $x$ +} $z^{0+}$ +}", False),
+        ("$$\nx^{0+}\n$$\n+}", False),
+        ("{+ $x^{0+}$", False),
+        ("$x^{0+}$ +}", False),
+        ("$x^{0+}$ {+a {+b+} +}", False),
+    ],
+)
+def test_math_markers(body, passed):
+    notes = NoteTriplet("# x\n\n" + body, "# y", "# z")
+    assert evaluate_l0(notes, supplement_level="extend").passed is passed
+
+
+def test_supplement_scope():
+    case = next(c for c in load_builtin_cases() if c.case_id == "topology_separation")
+    assert case.baseline is not None
+    assert evaluate_case(case, case.baseline).l0.passed
+    assert not evaluate_l0(case.baseline, supplement_level="none").passed
+
+
 def test_l1_and_l2_judges():
     cases = load_builtin_cases()
     assert len(cases) >= 2
@@ -110,47 +141,55 @@ def test_l1_and_l2_judges():
     assert l1.repair_accuracy == 0.5
     assert 0.80 <= l1.score <= 0.92
 
-    # Case 1: Position-consistent win (Candidate=A wins forward, Candidate=B wins swapped)
-    calls = 0
 
-    def consistent_arena(_messages):
-        nonlocal calls
-        calls += 1
-        pick = "A" if calls == 1 else "B"
-        return json.dumps(
-            {
-                "restructuring": pick,
-                "notation_consistency": pick,
-                "conciseness_and_clarity": pick,
-                "overall": pick,
-                "rationale": "逻辑重组更清晰．",
-            },
-            ensure_ascii=False,
+def test_published_runs(tmp_path):
+    from benchmarks.notebench.runner import compare_runs
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for path in (a, b):
+        path.mkdir()
+        (path / "lecture_source.md").write_text("x")
+        for name, content in NoteTriplet("# x\n\nx", "# y", "# z").files().items():
+            (path / name).write_text(content)
+
+    def compare(*votes):
+        choices = iter(votes)
+
+        def judge(messages):
+            pick = next(choices)
+            return json.dumps(
+                dict.fromkeys(
+                    (
+                        "overall",
+                        "correctness",
+                        "coverage",
+                        "provenance",
+                        "teaching",
+                        "clarity",
+                    ),
+                    pick,
+                )
+            )
+
+        return compare_runs(
+            a, b, generation_mode="default", supplement_level="none", complete_fn=judge
         )
 
-    arena_win = evaluate_l2_pairwise(
-        case, case.baseline, case.baseline, consistent_arena
-    )
-    assert arena_win.winner == "candidate"
-    assert arena_win.position_consistent is True
-    assert arena_win.dimension_winners["restructuring"] == "candidate"
-
-    # Case 2: Position-biased judge always picks "A" -> neutralized to "tie"!
-    def biased_arena(_messages):
-        return json.dumps(
-            {
-                "restructuring": "A",
-                "notation_consistency": "A",
-                "conciseness_and_clarity": "A",
-                "overall": "A",
-                "rationale": "偏好第一个位置．",
-            },
-            ensure_ascii=False,
-        )
-
-    arena_tie = evaluate_l2_pairwise(case, case.baseline, case.baseline, biased_arena)
-    assert arena_tie.winner == "tie"
-    assert arena_tie.position_consistent is False
+    assert not compare()["passed"]
+    (b / "note_notice.md").write_text("# z\n\nz")
+    assert compare("A", "B")["passed"]
+    assert compare("B", "A")["l2"]["winner"] == "baseline"
+    assert not compare("A", "A")["passed"]
+    assert not compare("A", "tie")["passed"]
+    (a / "note_knowledge.md").write_text("::: extra\nx\n:::")
+    assert not compare("A", "B")["passed"]
+    (a / "lecture_source.md").write_text("y")
+    with pytest.raises(ValueError):
+        compare()
+    (a / "lecture_source.md").write_text("x")
+    (a / "note_notice.md").unlink()
+    with pytest.raises(FileNotFoundError):
+        compare()
 
 
 def test_judge_client_and_orchestrator(monkeypatch):
@@ -172,9 +211,11 @@ def test_judge_client_and_orchestrator(monkeypatch):
                             "message": {
                                 "content": json.dumps(
                                     {
-                                        "restructuring": "tie",
-                                        "notation_consistency": "tie",
-                                        "conciseness_and_clarity": "tie",
+                                        "correctness": "tie",
+                                        "coverage": "tie",
+                                        "provenance": "tie",
+                                        "teaching": "tie",
+                                        "clarity": "tie",
                                         "overall": "tie",
                                         "rationale": "旗鼓相当．",
                                     }
@@ -225,7 +266,9 @@ def test_judge_client_and_orchestrator(monkeypatch):
     )
     try:
         assert case.baseline is not None
-        result = evaluate_case(case, case.baseline, complete_fn=client.complete)
+        result = evaluate_case(
+            case, NoteTriplet("# x", "# y", "# z"), complete_fn=client.complete
+        )
     finally:
         client.close()
 

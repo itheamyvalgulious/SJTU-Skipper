@@ -32,12 +32,13 @@ function placeAnchors(): void {
   const placed = new Map<Element, HTMLElement>();
   targets.value = props.anchors.map((anchor) => {
     const quote = anchor.anchor_quote?.trim() ?? "";
+    const before = anchor.before?.replace(/\n::: (?:fill|extra)\n$/, "");
     let offset = quote ? text.indexOf(quote) : -1;
-    if (quote && (anchor.before || anchor.after)) {
+    if (quote && (before || anchor.after)) {
       let candidate = offset;
       while (candidate >= 0) {
         if (
-          (!anchor.before || text.endsWith(anchor.before, candidate)) &&
+          (!before || text.endsWith(before, candidate)) &&
           (!anchor.after || text.startsWith(anchor.after, candidate + quote.length))
         ) {
           offset = candidate;

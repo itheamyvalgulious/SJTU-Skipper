@@ -19,7 +19,7 @@ def test_notes_settings_save_and_validate_modes(tmp_path):
         values = {
             "notes.chunks_enabled": False,
             "notes.generation_mode": "abstract",
-            "notes.supplement_level": "extend",
+            "notes.supplement_level": "none",
             "notes.review_max_rounds": 3,
             "notes.system_prompt": "Writer instructions",
         }
@@ -33,6 +33,12 @@ def test_notes_settings_save_and_validate_modes(tmp_path):
             with pytest.raises(ValueError):
                 settings.update_values({key: value})
             assert settings.get(key) == values[key]
+        key = "notes.supplement_level"
+        settings.set(key, "full")
+        assert SettingsStore(tmp_path / "settings.json").get(key) == "full"
+        settings.set(key, "extend")
+        assert not SettingsStore(tmp_path / "settings.json").has(key)
+        assert settings.get(key) == "extend"
     finally:
         pipeline.teardown()
 
