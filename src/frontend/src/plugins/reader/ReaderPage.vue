@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import type { ClassDocumentsResponse, DocEntry, DocumentContentResponse } from "../../api/schemas";
+import type { DocEntry, DocumentContentResponse } from "../../api/schemas";
 import { requestJson } from "../../api/client";
 import { selectionActions } from "../../core/pluginRegistry";
 import MarkdownView from "../../components/MarkdownView.vue";
 import QaThread from "../../components/QaThread.vue";
 import { appStore } from "../../stores/app";
 import { useViewUpdates } from "../../core/viewUpdates";
-import { readerNavigation, type TocEntry } from "./navigation";
+import { activeToc, headingPrefix as prefix, type TocEntry } from "./navigation";
 import AppSelect from "../../components/AppSelect.vue";
 import AppButton from "../../components/AppButton.vue";
 import {
@@ -16,6 +16,9 @@ import {
   documentGroupKey,
   documentTitle,
   groupDocuments,
+  fetchDocuments,
+  fetchContent,
+  preferredDocument,
 } from "./documents";
 const props = defineProps<{ pageId: string; classId?: string; activeKey?: string }>();
 const currentToc = ref<TocEntry[]>([]);
@@ -75,16 +78,13 @@ async function loadDocuments(): Promise<void> {
     return;
   }
   try {
-    const response = await requestJson<ClassDocumentsResponse>(
-      "GET",
-      `/api/reader/documents/${encodeURIComponent(classId.value)}`,
-    );
+    const result = await fetchDocuments(requestedClassId);
     if (requestedClassId !== classId.value) return;
-    documents.value = [...response.published, ...response.chunks, ...response.drafts];
+    documents.value = result;
     if (!selectedDoc.value)
       selectedPath.value =
         documents.value.find((item) => item.key === props.activeKey)?.key ??
-        documentGroups.value[0]?.documents[0]?.key ??
+        preferredDocument(documentGroups.value)?.key ??
         "";
     syncNavigation();
   } catch (cause) {
@@ -101,17 +101,7 @@ async function loadContent(): Promise<void> {
   loading.value = true;
   error.value = "";
   try {
-    const params = new URLSearchParams({
-      class_id: classId.value,
-      source_kind: doc.source_kind,
-      phase: doc.phase,
-      path: doc.path,
-    });
-    if (doc.step_id) params.set("step_id", doc.step_id);
-    const result = await requestJson<DocumentContentResponse>(
-      "GET",
-      `/api/reader/content?${params}`,
-    );
+    const result = await fetchContent(classId.value, doc);
     if (`${classId.value}:${selectedDoc.value?.key}` === requestedKey) content.value = result;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -209,10 +199,7 @@ async function submitAsk(): Promise<void> {
     submitting.value = false;
   }
 }
-const headingPrefix = computed(
-  () =>
-    `reader-${encodeURIComponent(classId.value)}-${props.activeKey ? "document" : "overview"}-${encodeURIComponent(selectedDoc.value?.key ?? "")}`,
-);
+const headingPrefix = computed(() => prefix(props.pageId, selectedPath.value));
 const baseUrl = computed(() => {
   const doc = selectedDoc.value;
   if (!doc?.phase || doc.source_kind === "draft") return undefined;
@@ -234,17 +221,18 @@ const graphUrls = computed(() => {
   }
   return urls;
 });
-function publishToc(): void {
-  if (!isActive.value) return;
-  readerNavigation.pageId = appStore.state.activePageId;
-  readerNavigation.title = selectedDoc.value?.title ?? "笔记";
-  readerNavigation.items = currentToc.value;
-}
-function updateToc(items: TocEntry[]): void {
-  currentToc.value = items;
-  publishToc();
-}
-watch(() => appStore.state.activePageId, publishToc);
+watch(
+  [isActive, currentToc, selectedDoc],
+  () => {
+    if (isActive.value)
+      activeToc.value = {
+        pageId: props.pageId,
+        title: selectedDoc.value?.title ?? "笔记",
+        items: selectedDoc.value ? currentToc.value : [],
+      };
+  },
+  { immediate: true },
+);
 async function refresh(): Promise<void> {
   const previous = selectedPath.value;
   if (asking.value) return;
@@ -266,6 +254,7 @@ watch(
   { immediate: true },
 );
 watch([selectedPath, classId], () => {
+  currentToc.value = [];
   content.value = emptyContent();
   selectedText.value = "";
   asking.value = false;
@@ -288,7 +277,7 @@ onUnmounted(() => {
   window.removeEventListener("reader:ask", openAsk);
   document.removeEventListener("selectionchange", captureSelection);
   editorTarget.value?.remove();
-  if (readerNavigation.pageId === appStore.state.activePageId) readerNavigation.items = [];
+  if (activeToc.value?.pageId === props.pageId) activeToc.value = undefined;
 });
 </script>
 
@@ -324,7 +313,7 @@ onUnmounted(() => {
           :base-url="baseUrl"
           :graph-urls="graphUrls"
           :heading-prefix="headingPrefix"
-          @toc="updateToc"
+          @toc="currentToc = $event"
           :anchors="qaItems.filter((item) => !item.parent_qa_id)"
         >
           <template #anchor="{ id }">

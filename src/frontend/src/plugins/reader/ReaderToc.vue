@@ -1,17 +1,111 @@
 <script setup lang="ts">
-import { readerNavigation, jumpToHeading } from "./navigation";
+import { computed, shallowRef, watch } from "vue";
 import AppPanel from "../../components/AppPanel.vue";
+import { headings, parseMarkdown } from "../../components/markdown";
+import { appStore } from "../../stores/app";
+import { useViewUpdates } from "../../core/viewUpdates";
+import { activeToc, headingPrefix, type TocEntry } from "./navigation";
+import {
+  fetchContent,
+  fetchDocuments,
+  groupDocuments,
+  preferredDocument,
+  documentGroupKey,
+  openDocument,
+} from "./documents";
+import type { DocEntry } from "../../api/schemas";
+const reader = computed(() => appStore.activePage.value?.kind === "reader");
+const source = computed(() => (reader.value ? "" : appStore.state.selectedClassId));
+const fallback = shallowRef<{ doc: DocEntry; items: TocEntry[] }>();
+const toc = computed(() =>
+  reader.value
+    ? activeToc.value?.pageId === appStore.state.activePageId
+      ? activeToc.value
+      : undefined
+    : fallback.value,
+);
+let markdown = "";
+async function refresh() {
+  const id = source.value;
+  if (!id) return;
+  try {
+    const doc = preferredDocument(groupDocuments(await fetchDocuments(id)));
+    if (id !== source.value) return;
+    if (!doc) {
+      fallback.value = undefined;
+      markdown = "";
+      return;
+    }
+    const result = await fetchContent(id, doc);
+    if (
+      id !== source.value ||
+      (doc.key === fallback.value?.doc.key && markdown === result.markdown)
+    )
+      return;
+    markdown = result.markdown;
+    fallback.value = {
+      doc,
+      items: headings(
+        parseMarkdown(markdown, headingPrefix(`reader:${id}:${documentGroupKey(doc)}`, doc.key)),
+      ),
+    };
+  } catch (error) {
+    if (id === source.value) {
+      fallback.value = undefined;
+      appStore.toast(error instanceof Error ? error.message : String(error), "error");
+    }
+  }
+}
+const { schedule, active } = useViewUpdates(
+  refresh,
+  (event) =>
+    (event.type === "reader.updated" || event.type === "scheduler.updated") &&
+    !!source.value &&
+    (!event.payload.class_id || event.payload.class_id === source.value),
+);
+watch(
+  [source, active],
+  () => {
+    fallback.value = undefined;
+    markdown = "";
+    if (source.value) schedule();
+  },
+  { immediate: true },
+);
+function jump(id: string) {
+  const selected = fallback.value;
+  if (!selected) {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  openDocument(source.value, selected.doc);
+  const pageId = appStore.state.activePageId;
+  const stop = watch(
+    [appStore.activePage, activeToc],
+    () => {
+      if (appStore.state.activePageId !== pageId) {
+        stop();
+        return;
+      }
+      if (activeToc.value?.pageId !== pageId || !activeToc.value.items.length) return;
+      document.getElementById(id)?.scrollIntoView({ block: "start" });
+      stop();
+    },
+    { flush: "post" },
+  );
+}
 </script>
 <template>
   <AppPanel class="reader-toc" title="目录">
-    <p v-if="!readerNavigation.items.length">打开笔记后，标题目录会显示在这里．</p>
-    <nav v-else :aria-label="readerNavigation.title">
+    <p v-if="!toc?.items.length">暂无目录．</p>
+    <nav v-else aria-label="目录">
       <button
-        v-for="item in readerNavigation.items"
+        v-for="item in toc.items"
+        :data-heading-id="item.id"
         :key="item.id"
         type="button"
         :style="{ paddingInlineStart: `${0.6 + (item.level - 1) * 0.8}rem` }"
-        @click="jumpToHeading(item.id)"
+        @click="jump(item.id)"
       >
         {{ item.title }}
       </button>

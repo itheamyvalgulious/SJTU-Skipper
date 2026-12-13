@@ -1,4 +1,36 @@
-import type { DocEntry } from "../../api/schemas";
+import { requestJson } from "../../api/client";
+import type { ClassDocumentsResponse, DocEntry, DocumentContentResponse } from "../../api/schemas";
+import { appStore } from "../../stores/app";
+
+export async function fetchDocuments(classId: string) {
+  const result = await requestJson<ClassDocumentsResponse>(
+    "GET",
+    `/api/reader/documents/${encodeURIComponent(classId)}`,
+  );
+  return [...result.published, ...result.chunks, ...result.drafts];
+}
+export function fetchContent(classId: string, doc: DocEntry) {
+  const params = new URLSearchParams({
+    class_id: classId,
+    source_kind: doc.source_kind,
+    phase: doc.phase,
+    path: doc.path,
+  });
+  if (doc.step_id) params.set("step_id", doc.step_id);
+  return requestJson<DocumentContentResponse>("GET", `/api/reader/content?${params}`);
+}
+export function openDocument(classId: string, doc: DocEntry) {
+  appStore.openPage({
+    id: `reader:${classId}:${documentGroupKey(doc)}`,
+    title: documentTitle(doc),
+    kind: "reader",
+    props: { classId: classId, activeKey: doc.key },
+  });
+}
+
+export function preferredDocument(groups: ReturnType<typeof groupDocuments>) {
+  return groups[0]?.documents[0];
+}
 
 const CATEGORIES = [
   ["note_knowledge.md", "知识"],

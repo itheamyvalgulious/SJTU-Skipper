@@ -117,7 +117,6 @@ async function refresh(force = true): Promise<void> {
 }
 function select(node: CourseClassNode): void {
   const value = node.action.value;
-  appStore.selectClass(value.id);
   appStore.openPage({
     id: `class:${value.id}`,
     title: value.name === node.label ? node.label : `${value.name} ${node.label}`.trim(),

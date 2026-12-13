@@ -368,7 +368,7 @@ def _active_log(page, session, address="main"):
     section.locator('.block-text[data-status="completed"]').wait_for()
     assert section.locator(".execution-preview").inner_text() == member
     params = parse_qs(urlsplit(page.url).query)
-    assert params["class"] == ["demo"]
+    assert params["class"] == ["other" if session == "run-b" else "demo"]
     assert params["page"] == [key]
     pages = json.loads(params["pages"][0])
     (active,) = [item for item in pages if item["id"] == key]
@@ -376,6 +376,82 @@ def _active_log(page, session, address="main"):
     origin = "other" if session == "run-b" else "demo"
     assert tab.inner_text() == active["title"] == f"{origin} / note / write / {address}"
     return [item["id"] for item in pages]
+
+
+def test_class_toc(reader_page, logs, tmp_path):
+    page = reader_page
+    url, _, _ = logs
+    page.add_init_script("localStorage.setItem('lecture-agent.tab.right', 'reader')")
+
+    def entry(key, kind):
+        return {
+            "key": key,
+            "title": key,
+            "source_kind": kind,
+            "phase": "prepare" if kind == "chunk" else "note",
+            "step_id": "write" if kind == "draft" else None,
+            "path": ("chunks/0002/" if kind == "chunk" else "") + "note_knowledge.md",
+            "start": None,
+            "end": None,
+            "video_ranges": [],
+        }
+
+    def documents(route):
+        demo = route.request.url.endswith("/demo")
+        route.fulfill(
+            json={
+                "published": [],
+                "chunks": [entry("k2", "chunk")] if demo else [],
+                "drafts": [entry("k1", "draft")] if demo else [],
+            }
+        )
+
+    page.route("**/api/reader/documents/*", documents)
+    page.route(
+        "**/api/reader/content?*",
+        lambda route: route.fulfill(
+            json={
+                "markdown": "# T1\n",
+                "readonly": True,
+                "qa_items": [],
+                "graph_versions": {},
+            }
+        ),
+    )
+    pages = [
+        {
+            "kind": "agent-log",
+            "id": s,
+            "title": s,
+            "props": {"sessionId": s, "agentId": s},
+        }
+        for s in ("run-a", "run-b")
+    ]
+    pages.append(
+        {
+            "kind": "reader",
+            "id": "chunk",
+            "title": "k2",
+            "props": {"classId": "demo", "activeKey": "k2"},
+        }
+    )
+    page.goto(
+        url
+        + "?"
+        + urlencode({"pages": json.dumps(pages), "page": "run-a", "class": "demo"})
+    )
+    draft = page.locator('[data-heading-id$="-k1-0"]')
+    draft.wait_for(timeout=5000)
+    page.locator('[data-page-id="run-b"] [role=tab]').click()
+    page.wait_for_url("**class=other", timeout=5000)
+    page.locator(".reader-toc nav").wait_for(state="detached", timeout=5000)
+    page.locator('[data-page-id="chunk"] [role=tab]').click()
+    page.locator('[data-heading-id$="-k2-0"]').wait_for(timeout=5000)
+    assert parse_qs(urlsplit(page.url).query)["class"] == ["demo"]
+    page.locator('[data-page-id="run-a"] [role=tab]').click()
+    draft.click(timeout=5000)
+    page.locator('.reader-page:visible h1[id$="-k1-0"]').wait_for(timeout=5000)
+    page.locator(".reader-toc").screenshot(path=tmp_path / "toc.png")
 
 
 def test_log_navigation(reader_page, logs, tmp_path):

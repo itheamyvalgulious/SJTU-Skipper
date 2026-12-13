@@ -146,13 +146,24 @@ function handleWs(event: WsEvent): void {
   }
 }
 
+const activePage = computed(() => state.openPages.find((page) => page.id === state.activePageId));
+watch(
+  () => {
+    const props = activePage.value?.props;
+    return props?.sessionId
+      ? state.agentLogSessions.find((session) => session.session_id === props.sessionId)?.class_id
+      : props?.classId;
+  },
+  (classId) => {
+    if (classId) state.selectedClassId = classId;
+  },
+);
+
 export const appStore = {
   refreshAgentLogSessions,
   logSession,
   state,
-  activePage: computed(
-    () => state.openPages.find((page) => page.id === state.activePageId) ?? null,
-  ),
+  activePage,
   async loadBootstrap(): Promise<BootstrapResponse> {
     const data = await requestJson<BootstrapResponse>("GET", "/api/bootstrap");
     defaultClassId = data.classes[0]?.class_id ?? "";
@@ -217,9 +228,6 @@ export const appStore = {
   disposeNavigation(): void {
     stopNavigation?.();
     if (restoreNavigation) window.removeEventListener("popstate", restoreNavigation);
-  },
-  selectClass(classId: string): void {
-    state.selectedClassId = classId;
   },
   openPage(page: OpenPage): void {
     const existing = state.openPages.findIndex((candidate) => candidate.id === page.id);

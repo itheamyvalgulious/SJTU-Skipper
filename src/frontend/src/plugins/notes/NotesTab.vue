@@ -2,7 +2,6 @@
 import { FilePenLine, FileText, Files, Logs, RefreshCw, Trash2 } from "@lucide/vue";
 import { computed, ref, shallowRef, watch } from "vue";
 import type {
-  ClassDocumentsResponse,
   DocEntry,
   NoteGenerateRequest,
   JsonPrimitive,
@@ -19,7 +18,12 @@ import AgentLogButton from "../../components/AgentLogButton.vue";
 import AppDropdown from "../../components/AppDropdown.vue";
 import AppSplitButton from "../../components/AppSplitButton.vue";
 
-import { documentGroupKey, documentTitle, groupDocuments } from "../reader/documents";
+import {
+  fetchDocuments,
+  openDocument,
+  preferredDocument,
+  groupDocuments,
+} from "../reader/documents";
 type Doc = DocEntry;
 const classId = computed(() => appStore.state.selectedClassId);
 const logSteps = computed(() =>
@@ -40,7 +44,7 @@ const documentGroups = computed(() =>
     title: `打开${group.title}`,
   })),
 );
-const defaultDocument = computed(() => documentGroups.value[0]);
+const defaultDocument = computed(() => preferredDocument(documentGroups.value));
 const loading = ref(false);
 const busy = ref(false);
 const error = ref("");
@@ -80,25 +84,13 @@ async function refresh(): Promise<void> {
   error.value = "";
   const requestedClassId = classId.value;
   try {
-    const result = await requestJson<ClassDocumentsResponse>(
-      "GET",
-      `/api/reader/documents/${encodeURIComponent(classId.value)}`,
-    );
-    if (requestedClassId !== classId.value) return;
-    docs.value = [...result.published, ...result.chunks, ...result.drafts];
+    const result = await fetchDocuments(requestedClassId);
+    if (requestedClassId === classId.value) docs.value = result;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     loading.value = false;
   }
-}
-function openDoc(doc: Doc): void {
-  appStore.openPage({
-    id: `reader:${classId.value}:${documentGroupKey(doc)}`,
-    title: documentTitle(doc),
-    kind: "reader",
-    props: { classId: classId.value, activeKey: doc.key },
-  });
 }
 async function generate(): Promise<void> {
   if (!classId.value) return;
@@ -146,7 +138,14 @@ const { schedule } = useViewUpdates(
     (event.type === "reader.updated" || event.type === "scheduler.updated") &&
     (!event.payload.class_id || event.payload.class_id === classId.value),
 );
-watch(classId, schedule, { immediate: true });
+watch(
+  classId,
+  () => {
+    docs.value = [];
+    schedule();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -215,23 +214,23 @@ watch(classId, schedule, { immediate: true });
       </AppDropdown>
       <AppSplitButton
         menu-label="选择笔记"
-        :title="defaultDocument?.title ?? '打开笔记'"
+        :title="documentGroups[0]?.title ?? '打开笔记'"
         :icon="
-          defaultDocument?.chunk
+          documentGroups[0]?.chunk
             ? Files
-            : defaultDocument?.doc.source_kind === 'draft'
+            : defaultDocument?.source_kind === 'draft'
               ? FilePenLine
               : FileText
         "
         :disabled="!documentGroups.length"
-        @click="defaultDocument && openDoc(defaultDocument.doc)"
+        @click="defaultDocument && openDocument(classId, defaultDocument)"
       >
         <AppButton
           v-for="group in documentGroups"
           :key="group.doc.key"
           :icon="group.chunk ? Files : group.doc.source_kind === 'draft' ? FilePenLine : FileText"
           type="button"
-          @click="openDoc(group.doc)"
+          @click="openDocument(classId, group.doc)"
         >
           {{ group.title }}
         </AppButton>
