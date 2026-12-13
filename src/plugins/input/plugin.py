@@ -42,6 +42,9 @@ class InputService:
     def __init__(self, plugin: InputPlugin) -> None:
         self._plugin = plugin
 
+    def reset_account(self, uid: str) -> None:
+        self._plugin.reset_account(uid)
+
     def get_tree(self):
         return self._plugin.get_tree()
 
@@ -90,7 +93,6 @@ class InputPlugin(Plugin):
         self._settings = ctx.require("settings")
         for spec in _INPUT_SETTINGS:
             self._settings.register(spec)
-        ctx.events.on("settings.changed", self._settings_changed)
         ctx.register_service("input", InputService(self))
 
     def _register_scope(self, uid, kind, scope_id, meta):
@@ -104,10 +106,7 @@ class InputPlugin(Plugin):
             state = self._user_states.get(uid)
             if state is None:
                 catalog = Catalog(
-                    settings=self._settings,
-                    token_getter=lambda: self._ctx.require("auth").get_canvas_token(
-                        uid
-                    ),
+                    lambda: self._ctx.require("central_db").get_canvas_credentials(uid)
                 )
                 state = _UserInputState(catalog=catalog)
                 self._user_states[uid] = state
@@ -119,15 +118,11 @@ class InputPlugin(Plugin):
         for state in states.values():
             state.catalog.close()
 
-    def _settings_changed(self, event):
-        if event.get("key") in {"input.canvas_token", "input.canvas_base_url"}:
-            uid = event.get("user_id") or require_user_id()
-            st = self._state(uid)
-            with st.directory_lock:
-                st.catalog.reset()
-                with st.lock:
-                    st.tree_loaded = False
-                    st.tree = [{**node, "loaded": False} for node in st.tree]
+    def reset_account(self, uid: str) -> None:
+        with self._lock:
+            state = self._user_states.pop(uid, None)
+        if state:
+            state.catalog.close()
 
     def resolve_sources(self, meta, ctx):
         with user_context(ctx.user_id):
@@ -491,25 +486,6 @@ class InputPlugin(Plugin):
 
 
 _INPUT_SETTINGS = [
-    SettingsSpec(
-        key="input.canvas_token",
-        label="访问令牌",
-        type=SettingType.STRING,
-        default="",
-        group="Canvas",
-        env=("CANVAS_TOKEN",),
-        secret=True,
-        order=10,
-    ),
-    SettingsSpec(
-        key="input.canvas_base_url",
-        label="Canvas 地址",
-        type=SettingType.STRING,
-        default="https://oc.sjtu.edu.cn",
-        group="Canvas",
-        env=("CANVAS_BASE_URL",),
-        order=0,
-    ),
     SettingsSpec(
         key="input.live_device",
         label="默认设备索引",

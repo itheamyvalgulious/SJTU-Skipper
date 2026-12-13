@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,7 @@ from core.context import (
     user_context,
     user_scope_dir,
 )
+from core.db import CreditBucket
 from core.events import Event
 from core.quota import QuotaExceededError
 from core.runtime import Runtime
@@ -230,7 +231,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         asyncio.run_coroutine_threadsafe(send(), event_loop)
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         nonlocal event_loop
         event_loop = asyncio.get_running_loop()
         owns = not runtime.started
@@ -277,7 +278,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         if not path.startswith("/api") or path in _PUBLIC_API_PATHS:
             return await call_next(request)
         raw_token = request.cookies.get(SESSION_COOKIE_NAME)
-        user = auth.authenticate_session(raw_token)
+        user = auth.authenticate_token(raw_token)
         if user is None:
             return JSONResponse(
                 {"detail": "未登录或会话已过期，请使用 Canvas Token 登录。"},
@@ -303,22 +304,14 @@ def create_app(runtime: Runtime) -> FastAPI:
         except AuthError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        uid = data["user"]["id"]
-        if req.canvas_base_url.strip():
-            settings = runtime.services.get("settings")
-            if settings is not None:
-                with user_context(uid):
-                    try:
-                        settings.set("input.canvas_base_url", data["canvas_base_url"])
-                    except Exception:
-                        logger.debug(
-                            "Skipping canvas_base_url setting seed", exc_info=True
-                        )
+        inputs = runtime.services.get("input")
+        if inputs is not None:
+            inputs.reset_account(data["user"]["id"])
 
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=raw_session,
-            max_age=int(runtime.config.session_ttl_seconds),
+            max_age=auth.session_ttl_seconds,
             httponly=True,
             secure=bool(runtime.config.cookie_secure),
             samesite="lax",
@@ -331,8 +324,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         }
 
     @app.post("/api/auth/logout")
-    def auth_logout(request: Request, response: Response) -> dict[str, bool]:
-        auth.logout(request.cookies.get(SESSION_COOKIE_NAME))
+    def auth_logout(response: Response) -> dict[str, bool]:
         response.delete_cookie(
             key=SESSION_COOKIE_NAME,
             httponly=True,
@@ -392,7 +384,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     def admin_user_ledger(
         target_user_id: str,
         request: Request,
-        bucket: str | None = None,
+        bucket: CreditBucket | None = None,
         limit: int = 100,
     ) -> Any:
         _require_admin(request)
@@ -402,7 +394,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         try:
             entries = runtime.quota.list_ledger(
                 user["id"],
-                bucket=bucket,  # type: ignore[arg-type]
+                bucket=bucket,
                 limit=limit,
             )
         except ValueError as exc:
@@ -979,7 +971,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     @app.websocket("/ws")
     async def websocket(ws: WebSocket) -> None:
         raw_token = ws.cookies.get(SESSION_COOKIE_NAME)
-        user = auth.authenticate_session(raw_token)
+        user = auth.authenticate_token(raw_token)
         if user is None:
             await ws.send_denial_response(
                 JSONResponse(

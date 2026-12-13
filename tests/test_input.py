@@ -5,9 +5,7 @@ from unittest import mock
 import pytest
 
 from plugins.input.ffmpeg import build_audio_cmd, build_reconnect_args, build_video_cmd
-from plugins.input.plugin import _INPUT_SETTINGS
 from plugins.input.tree import next_boundary
-from tests.support import FakeSettings
 
 
 class TestBuildCommands:
@@ -65,11 +63,11 @@ class TestCatalog:
         from plugins.input.catalog import Catalog
 
         monkeypatch.setenv("CANVAS_TOKEN", "env-token-123")
-        settings = FakeSettings({"input.canvas_token": ""}, specs=_INPUT_SETTINGS)
-        cat = Catalog(settings=settings)
+        token = ""
+        cat = Catalog(lambda: ("https://canvas.test", token) if token else None)
         assert not cat.has_token()
 
-        settings.set("input.canvas_token", "settings-token")
+        token = "account-token"
         assert cat.has_token()
 
     def test_ttl_cache_expires(self):
@@ -85,8 +83,7 @@ class TestCatalog:
             def close(self):
                 pass
 
-        settings = FakeSettings({"input.canvas_token": "fake"}, specs=_INPUT_SETTINGS)
-        cat = Catalog(settings=settings)
+        cat = Catalog(lambda: ("https://canvas.test", "fake"))
         cat._sjt_cat = FakeSJTUCatalog()
 
         cat.list_courses()
@@ -111,8 +108,7 @@ class TestCatalog:
             def close(self):
                 pass
 
-        settings = FakeSettings({"input.canvas_token": "fake"}, specs=_INPUT_SETTINGS)
-        cat = Catalog(settings=settings)
+        cat = Catalog(lambda: ("https://canvas.test", "fake"))
         cat._sjt_cat = FakeSJTUCatalog()
 
         cat.list_courses()
@@ -141,8 +137,7 @@ class TestCatalog:
             def close(self):
                 pass
 
-        settings = FakeSettings({"input.canvas_token": "fake"}, specs=_INPUT_SETTINGS)
-        cat = Catalog(settings=settings)
+        cat = Catalog(lambda: ("https://canvas.test", "fake"))
         cat._sjt_cat = FakeSJTUCatalog()
 
         r1a = cat.list_recordings("42")

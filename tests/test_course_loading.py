@@ -280,7 +280,9 @@ def test_class_navigation_after_restart(course_api, tmp_path, monkeypatch):
         plugins=[SettingsPlugin(), InputPlugin()],
     )
     with TestClient(create_app(runtime)) as client:
-        client.cookies.update(api.client.cookies)
+        seed_authenticated_client(
+            runtime, client, user_id="u-course", canvas_token="test-token"
+        )
         response = client.get(f"/api/input/classes/{class_id}")
         assert response.status_code == 200
         assert response.json()["class_id"] == class_id

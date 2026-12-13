@@ -7,7 +7,13 @@ from config import load_config
 from core.runtime import build_runtime
 from plugins.agent import AgentPlugin
 from plugins.preference import PreferencePlugin
-from plugins.preference.store import Operation, Preference, PreferenceStore, Scope
+from plugins.preference.store import (
+    Operation,
+    Preference,
+    PreferenceStore,
+    Scope,
+    Suggestion,
+)
 
 
 @pytest.fixture
@@ -92,19 +98,84 @@ def test_suggestions_require_acceptance_and_survive_restart(services):
         runtime.stop()
 
 
-def test_stale_suggestion_cannot_overwrite_manual_edit(tmp_path):
-    store = PreferenceStore(tmp_path / "preferences.sqlite3")
-    store.save(Preference("Original", frozenset({Scope.ASK})))
-    key, _ = store.items()[0]
+@pytest.fixture
+def store(tmp_path):
+    database = PreferenceStore(tmp_path / "preferences.sqlite3")
+    try:
+        yield database
+    finally:
+        database.close()
+
+
+def test_stale_suggestion_cannot_overwrite_manual_edit(store):
+    original = Preference("Original", frozenset({Scope.ASK}))
+    proposed = Preference("Proposed", original.scopes)
+    manual = Preference("Manual edit", original.scopes)
+    store.save(original)
+    ((key, _),) = store.items()
     suggestion = store.propose(
-        Operation.UPDATE,
-        Preference("Proposed", frozenset({Scope.ASK})),
-        target=key,
-        visible_scope=Scope.ASK,
+        Operation.UPDATE, proposed, target=key, visible_scope=Scope.ASK
     )
-    store.save(Preference("Manual edit", frozenset({Scope.ASK})), key)
+    store.save(manual, key)
     with pytest.raises(ValueError):
         store.resolve(suggestion, accept=True)
-    assert store.items()[0][1].text == "Manual edit"
+    assert store.items() == [(key, manual)]
+    assert store.suggestions() == [Suggestion(suggestion, original, proposed)]
     store.resolve(suggestion, accept=False)
     assert store.suggestions() == []
+    assert store.items() == [(key, manual)]
+
+
+def test_reopen_preserves_order_and_suggestion_snapshots(tmp_path):
+    path = tmp_path / "preferences.sqlite3"
+    first = Preference("Original", frozenset({Scope.ASK}))
+    second = Preference("Notes", frozenset({Scope.NOTES}))
+    replacement = Preference("'问答' ? \"笔记\"", frozenset({Scope.NOTES, Scope.ASK}))
+    store = PreferenceStore(path)
+    try:
+        store.save(first)
+        store.save(second)
+        (a, _), (b, _) = store.items()
+        change = store.propose(
+            Operation.UPDATE, replacement, target=a, visible_scope=Scope.ASK
+        )
+        remove = store.propose(
+            Operation.REMOVE, None, target=b, visible_scope=Scope.NOTES
+        )
+    finally:
+        store.close()
+
+    reopened = PreferenceStore(path)
+    try:
+        assert reopened.items() == [(a, first), (b, second)]
+        assert reopened.suggestions() == [
+            Suggestion(change, first, replacement),
+            Suggestion(remove, second, None),
+        ]
+        reopened.resolve(change, accept=True)
+        assert reopened.items() == [(a, replacement), (b, second)]
+        reopened.resolve(remove, accept=True)
+        assert reopened.items() == [(a, replacement)]
+        assert reopened.suggestions() == []
+    finally:
+        reopened.close()
+
+
+def test_hidden_or_deleted_target_cannot_be_changed(store):
+    value = Preference("Notes", frozenset({Scope.NOTES}))
+    store.save(value)
+    ((key, _),) = store.items()
+    with pytest.raises(ValueError):
+        store.propose(Operation.REMOVE, None, target=key, visible_scope=Scope.ASK)
+    pending = store.propose(
+        Operation.REMOVE, None, target=key, visible_scope=Scope.NOTES
+    )
+    store.remove(key)
+    with pytest.raises(ValueError):
+        store.save(value, key)
+    with pytest.raises(ValueError):
+        store.remove(key)
+    with pytest.raises(ValueError):
+        store.resolve(pending, accept=True)
+    assert store.items() == []
+    assert store.suggestions() == [Suggestion(pending, value, None)]

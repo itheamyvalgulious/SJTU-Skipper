@@ -14,9 +14,7 @@ from plugins.builtin import builtin_plugins
 from tests.support import seed_authenticated_client
 
 
-def test_multi_user_storage_settings_learning_preferences_and_403_isolation(
-    tmp_path: Path,
-) -> None:
+def test_user_data_isolation(tmp_path: Path) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
         cookie_secure=False,
@@ -217,7 +215,7 @@ def test_multi_user_storage_settings_learning_preferences_and_403_isolation(
         rt.stop()
 
 
-def test_websocket_events_isolated_per_user(tmp_path: Path) -> None:
+def test_websocket_event_isolation(tmp_path: Path) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
         cookie_secure=False,

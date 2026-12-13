@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from time import monotonic, time_ns
 from typing import Any
@@ -201,7 +201,7 @@ class TelemetryScope:
         *,
         kind: SpanKind = SpanKind.INTERNAL,
         attributes: Mapping[str, Any] | None = None,
-    ) -> Iterator[Any]:
+    ) -> Generator[Any]:
         with self._tracer().start_as_current_span(
             name,
             kind=kind,

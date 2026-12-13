@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { KeyRound, Info } from "@lucide/vue";
+import { KeyRound } from "@lucide/vue";
 import { ref } from "vue";
 import AppButton from "./AppButton.vue";
 import AppFormField from "./AppFormField.vue";
@@ -71,11 +71,6 @@ async function submit(): Promise<void> {
             :disabled="busy"
           >
         </AppFormField>
-
-        <div class="security-hint">
-          <Info :size="16" aria-hidden="true" />
-          <span>服务器以明文保存 Canvas 令牌，用于获取课表和录像．</span>
-        </div>
 
         <AppButton
           type="submit"
@@ -149,22 +144,6 @@ async function submit(): Promise<void> {
 .advanced-toggle {
   display: flex;
   justify-content: flex-end;
-}
-.security-hint {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--hover);
-  color: var(--muted);
-  font-size: 0.8rem;
-  line-height: 1.45;
-}
-.security-hint svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--accent);
 }
 .submit-btn {
   width: 100%;

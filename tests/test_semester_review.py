@@ -177,9 +177,7 @@ class _SemesterAgentBridge(Plugin):
         return SimpleNamespace(error=None, review_passed=True)
 
 
-def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_subagent(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_semester_review_reuses_materials(tmp_path: Path, monkeypatch) -> None:
     llm_backend = _SemesterTestLLMAndAgent()
     agent_bridge = _SemesterAgentBridge()
     cfg = AppConfig(

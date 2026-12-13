@@ -104,9 +104,7 @@ def _start_mock_openai_server():
     return server, base_url, requests_log, alice_entered, hold_alice
 
 
-def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session(
-    tmp_path: Path,
-) -> None:
+def test_byok_isolation_during_reconfiguration(tmp_path: Path) -> None:
     server, base_url, _, alice_entered, hold_alice = _start_mock_openai_server()
     cfg = AppConfig(
         data_dir=tmp_path,

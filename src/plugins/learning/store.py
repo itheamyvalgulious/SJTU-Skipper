@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-import sqlite3
 import threading
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import batched
 from pathlib import Path
+from typing import ClassVar
+
+from sqlalchemy import Engine, ForeignKey, LargeBinary, Text, and_, delete, select
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+from core.db.sqlite import create_sqlite_engine, transaction
 
 
 class Level(StrEnum):
@@ -50,12 +56,41 @@ class VectorSpace:
     response_model: str
     dimensions: int
 
-    def key(self) -> tuple[str, str, str, int]:
-        return self.endpoint, self.request_model, self.response_model, self.dimensions
+
+class _Base(DeclarativeBase):
+    pass
 
 
-def _assessment(row: sqlite3.Row) -> Assessment:
-    return Assessment(row["topic"], Level(row["level"]), row["evidence"])
+class _AssessmentRow(_Base):
+    __tablename__ = "assessments"
+    __table_args__: ClassVar[dict[str, bool]] = {"sqlite_autoincrement": True}
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    topic: Mapped[str] = mapped_column(Text)
+    level: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(server_default="1")
+
+    def record(self) -> Record:
+        return Record(self.id, Assessment(self.topic, Level(self.level), self.evidence))
+
+
+class _VectorRow(_Base):
+    __tablename__ = "vectors"
+    __table_args__: ClassVar[dict[str, bool]] = {"sqlite_with_rowid": False}
+
+    record_id: Mapped[int] = mapped_column(
+        ForeignKey("assessments.id", ondelete="CASCADE"), primary_key=True
+    )
+    endpoint: Mapped[str] = mapped_column(Text, primary_key=True)
+    request_model: Mapped[str] = mapped_column(Text, primary_key=True)
+    response_model: Mapped[str] = mapped_column(Text, primary_key=True)
+    dimensions: Mapped[int] = mapped_column(primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+def _fields(assessment: Assessment) -> tuple[str, str, str]:
+    return assessment.topic.strip(), assessment.level.value, assessment.evidence.strip()
 
 
 def _norm_topic(topic: str) -> str:
@@ -66,103 +101,56 @@ class LearningStore:
     def __init__(self, path: Path) -> None:
         self._path = path
         self._lock = threading.Lock()
-        self._conn: sqlite3.Connection | None = None
+        self._engine: Engine | None = None
         self._index_generation = 0
 
-    def _connection(self) -> sqlite3.Connection:
-        if self._conn is None:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(self._path, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            try:
-                conn.executescript("""
-                    PRAGMA foreign_keys = ON;
-                    DROP TABLE IF EXISTS suggestions;
-                    CREATE TABLE IF NOT EXISTS assessments (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        topic TEXT NOT NULL,
-                        level TEXT NOT NULL,
-                        evidence TEXT NOT NULL,
-                        revision INTEGER NOT NULL DEFAULT 1
-                    );
-                    CREATE TABLE IF NOT EXISTS vectors (
-                        record_id INTEGER NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
-                        endpoint TEXT NOT NULL,
-                        request_model TEXT NOT NULL,
-                        response_model TEXT NOT NULL,
-                        dimensions INTEGER NOT NULL,
-                        data BLOB NOT NULL,
-                        PRIMARY KEY (record_id, endpoint, request_model, response_model, dimensions)
-                    ) WITHOUT ROWID;
-                    """)
-            except sqlite3.Error:
-                conn.close()
-                raise
-            self._conn = conn
-        return self._conn
-
-    @contextmanager
-    def _write(self) -> Iterator[sqlite3.Connection]:
-        with self._lock:
-            conn = self._connection()
-            with conn:
-                conn.execute("BEGIN IMMEDIATE")
-                yield conn
+    def _get_engine(self) -> Engine:
+        if self._engine is None:
+            engine = create_sqlite_engine(self._path)
+            _Base.metadata.create_all(engine)
+            self._engine = engine
+        return self._engine
 
     def close(self) -> None:
         with self._lock:
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
+            if self._engine is not None:
+                self._engine.dispose()
+                self._engine = None
 
     @staticmethod
-    def _find(conn: sqlite3.Connection, record_id: int) -> sqlite3.Row:
-        row = conn.execute(
-            "SELECT * FROM assessments WHERE id = ?", (record_id,)
-        ).fetchone()
+    def _find(session: Session, record_id: int) -> _AssessmentRow:
+        row = session.get(_AssessmentRow, record_id)
         if row is None:
             raise LearningError("学情记录已删除．")
         return row
 
     @staticmethod
-    def _insert(conn: sqlite3.Connection, assessment: Assessment) -> int:
-        return int(
-            conn.execute(
-                "INSERT INTO assessments (topic, level, evidence) VALUES (?, ?, ?)",
-                (
-                    assessment.topic.strip(),
-                    assessment.level,
-                    assessment.evidence.strip(),
-                ),
-            ).lastrowid
-        )
+    def _insert(session: Session, assessment: Assessment) -> int:
+        topic, level, evidence = _fields(assessment)
+        row = _AssessmentRow(topic=topic, level=level, evidence=evidence)
+        session.add(row)
+        session.flush()
+        return row.id
 
-    @staticmethod
-    def _update(
-        conn: sqlite3.Connection, row: sqlite3.Row, assessment: Assessment
-    ) -> None:
-        cleaned = Assessment(
-            assessment.topic.strip(),
-            assessment.level,
-            assessment.evidence.strip(),
-        )
-        if _assessment(row) == cleaned:
+    def _update(self, session: Session, record_id: int, assessment: Assessment) -> None:
+        row = self._find(session, record_id)
+        topic, level, evidence = _fields(assessment)
+        if row.topic != topic:
+            session.execute(delete(_VectorRow).where(_VectorRow.record_id == record_id))
+        elif row.level == level and row.evidence == evidence:
             return
-        conn.execute(
-            """UPDATE assessments SET topic = ?, level = ?, evidence = ?,
-               revision = revision + 1 WHERE id = ?""",
-            (cleaned.topic, cleaned.level, cleaned.evidence, row["id"]),
-        )
-        if row["topic"] != cleaned.topic:
-            conn.execute("DELETE FROM vectors WHERE record_id = ?", (row["id"],))
+        row.topic = topic
+        row.level = level
+        row.evidence = evidence
+        row.revision += 1
 
     def create(self, assessment: Assessment) -> int:
-        with self._write() as conn:
-            return self._insert(conn, assessment)
+        with self._lock, transaction(self._get_engine(), write=True) as session:
+            return self._insert(session, assessment)
 
     def update(self, record_id: int, assessment: Assessment) -> None:
-        with self._write() as conn:
-            self._update(conn, self._find(conn, record_id), assessment)
+        with self._lock, transaction(self._get_engine(), write=True) as session:
+            self._update(session, record_id, assessment)
 
     def upsert(
         self, assessment: Assessment, *, record_id: int | None = None
@@ -173,70 +161,75 @@ class LearningStore:
         into an existing row whose normalized topic matches, or inserts a new row.
         Returns ``(record_id, created)``.
         """
-        with self._write() as conn:
-            if record_id is not None:
-                row = self._find(conn, record_id)
-                self._update(conn, row, assessment)
-                return int(row["id"]), False
-            target_norm = _norm_topic(assessment.topic)
-            for row in conn.execute("SELECT * FROM assessments ORDER BY id"):
-                if _norm_topic(row["topic"]) == target_norm:
-                    self._update(conn, row, assessment)
-                    return int(row["id"]), False
-            return self._insert(conn, assessment), True
+        with self._lock, transaction(self._get_engine(), write=True) as session:
+            if record_id is None:
+                target = _norm_topic(assessment.topic)
+                candidates = select(_AssessmentRow.id, _AssessmentRow.topic).order_by(
+                    _AssessmentRow.id
+                )
+                for candidate_id, topic in session.execute(candidates):
+                    if _norm_topic(topic) == target:
+                        record_id = candidate_id
+                        break
+                else:
+                    return self._insert(session, assessment), True
+            self._update(session, record_id, assessment)
+            return record_id, False
 
     def remove(self, record_id: int) -> None:
-        with self._write() as conn:
-            if not conn.execute(
-                "DELETE FROM assessments WHERE id = ?", (record_id,)
-            ).rowcount:
+        with self._lock, transaction(self._get_engine(), write=True) as session:
+            removal = (
+                delete(_AssessmentRow)
+                .where(_AssessmentRow.id == record_id)
+                .returning(_AssessmentRow.id)
+            )
+            if session.scalar(removal) is None:
                 raise LearningError("学情记录已删除．")
 
-    def _records(self) -> list[Record]:
-        return [
-            Record(row["id"], _assessment(row))
-            for row in self._connection().execute(
-                "SELECT * FROM assessments ORDER BY id"
-            )
-        ]
+    @staticmethod
+    def _records(session: Session) -> list[Record]:
+        rows = session.scalars(select(_AssessmentRow).order_by(_AssessmentRow.id))
+        return [row.record() for row in rows]
 
     def records(self) -> list[Record]:
-        with self._lock:
-            return self._records()
+        with self._lock, transaction(self._get_engine()) as session:
+            return self._records(session)
 
     def begin_search(self) -> int | None:
-        with self._lock:
-            if (
-                self._connection()
-                .execute("SELECT 1 FROM assessments LIMIT 1")
-                .fetchone()
-            ):
-                return self._index_generation
-            return None
+        with self._lock, transaction(self._get_engine()) as session:
+            if session.scalar(select(_AssessmentRow.id).limit(1)) is None:
+                return None
+            return self._index_generation
 
     def _check_generation(self, generation: int) -> None:
         if generation != self._index_generation:
             raise LearningError("搜索期间已重建索引．")
 
     def all_records(self, generation: int) -> list[Record]:
-        with self._lock:
+        with self._lock, transaction(self._get_engine()) as session:
             self._check_generation(generation)
-            return self._records()
+            return self._records(session)
 
     def indexed_records(
         self, space: VectorSpace, generation: int
     ) -> list[tuple[Record, bytes | None]]:
-        with self._lock:
+        with self._lock, transaction(self._get_engine()) as session:
             self._check_generation(generation)
-            return [
-                (Record(row["id"], _assessment(row)), row["data"])
-                for row in self._connection().execute(
-                    """SELECT a.*, v.data FROM assessments a LEFT JOIN vectors v
-                       ON v.record_id = a.id AND v.endpoint = ? AND v.request_model = ?
-                       AND v.response_model = ? AND v.dimensions = ? ORDER BY a.id""",
-                    space.key(),
+            indexed = (
+                select(_AssessmentRow, _VectorRow.data)
+                .outerjoin(
+                    _VectorRow,
+                    and_(
+                        _VectorRow.record_id == _AssessmentRow.id,
+                        _VectorRow.endpoint == space.endpoint,
+                        _VectorRow.request_model == space.request_model,
+                        _VectorRow.response_model == space.response_model,
+                        _VectorRow.dimensions == space.dimensions,
+                    ),
                 )
-            ]
+                .order_by(_AssessmentRow.id)
+            )
+            return [(row.record(), data) for row, data in session.execute(indexed)]
 
     def save_vectors(
         self,
@@ -244,19 +237,34 @@ class LearningStore:
         generation: int,
         vectors: Iterable[tuple[int, str, bytes]],
     ) -> None:
-        key = space.key()
-        with self._write() as conn:
-            # A search that starts before a rebuild must not restore discarded vectors.
+        with self._lock, transaction(self._get_engine(), write=True) as session:
             self._check_generation(generation)
-            conn.executemany(
-                """INSERT INTO vectors (record_id, endpoint, request_model, response_model,
-                                        dimensions, data)
-                   SELECT id, ?, ?, ?, ?, ? FROM assessments WHERE id = ? AND topic = ?
-                   ON CONFLICT DO NOTHING""",
-                ((*key, data, record_id, topic) for record_id, topic, data in vectors),
+            save = (
+                insert(_VectorRow)
+                .values(
+                    endpoint=space.endpoint,
+                    request_model=space.request_model,
+                    response_model=space.response_model,
+                    dimensions=space.dimensions,
+                )
+                .on_conflict_do_nothing()
             )
+            for batch in batched(vectors, 500):
+                ids = [record_id for record_id, _, _ in batch]
+                current = select(_AssessmentRow.id, _AssessmentRow.topic).where(
+                    _AssessmentRow.id.in_(ids)
+                )
+                topics = {key: topic for key, topic in session.execute(current)}
+                rows = [
+                    {"record_id": record_id, "data": data}
+                    for record_id, topic, data in batch
+                    if topics.get(record_id) == topic
+                ]
+                if rows:
+                    session.execute(save, rows)
 
     def clear_vectors(self) -> None:
-        with self._write() as conn:
-            conn.execute("DELETE FROM vectors")
+        with self._lock:
+            with transaction(self._get_engine(), write=True) as session:
+                session.execute(delete(_VectorRow))
             self._index_generation += 1

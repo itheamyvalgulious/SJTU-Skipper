@@ -85,7 +85,7 @@ class ManimVideoService:
             try:
                 meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
                 title = (
-                    " · ".join(
+                    " ".join(
                         str(meta[key])
                         for key in ("course_name", "title")
                         if meta.get(key)

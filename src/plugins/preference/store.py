@@ -1,12 +1,38 @@
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
+
+from sqlalchemy import Integer, Text, column, delete, select, update
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from core.db.sqlite import create_sqlite_engine, transaction
+
+
+class _Base(DeclarativeBase):
+    pass
+
+
+class _PreferenceRow(_Base):
+    __tablename__ = "preferences"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+class _SuggestionRow(_Base):
+    __tablename__ = "suggestions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    target: Mapped[str] = mapped_column(Text)
+    before: Mapped[str | None] = mapped_column(Text)
+    after: Mapped[str | None] = mapped_column(Text)
+
+
+_ROWID = column("rowid", Integer)
 
 
 class Scope(StrEnum):
@@ -50,70 +76,55 @@ class Suggestion:
 class PreferenceStore:
     def __init__(self, path: Path) -> None:
         self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connection() as conn:
-            conn.executescript("""
-                CREATE TABLE IF NOT EXISTS preferences (
-                    id TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS suggestions (
-                    id TEXT PRIMARY KEY,
-                    target TEXT NOT NULL,
-                    before TEXT,
-                    after TEXT
-                );
-                """)
+        self._engine = create_sqlite_engine(path)
+        _Base.metadata.create_all(self._engine)
 
-    @contextmanager
-    def _connection(self, *, write: bool = False):
-        with closing(sqlite3.connect(self.path)) as conn, conn:
-            if write:
-                conn.execute("BEGIN IMMEDIATE")
-            yield conn
+    def close(self) -> None:
+        self._engine.dispose()
 
     def items(self) -> list[tuple[str, Preference]]:
-        with self._connection() as conn:
+        query = select(_PreferenceRow.id, _PreferenceRow.value).order_by(_ROWID)
+        with transaction(self._engine) as session:
             return [
-                (key, Preference.decode(value))
-                for key, value in conn.execute(
-                    "SELECT id, value FROM preferences ORDER BY rowid"
-                )
+                (key, Preference.decode(value)) for key, value in session.execute(query)
             ]
 
     def suggestions(self) -> list[Suggestion]:
-        with self._connection() as conn:
+        query = select(
+            _SuggestionRow.id, _SuggestionRow.before, _SuggestionRow.after
+        ).order_by(_ROWID)
+        with transaction(self._engine) as session:
             return [
                 Suggestion(
                     key,
                     Preference.decode(before) if before is not None else None,
                     Preference.decode(after) if after is not None else None,
                 )
-                for key, before, after in conn.execute(
-                    "SELECT id, before, after FROM suggestions ORDER BY rowid"
-                )
+                for key, before, after in session.execute(query)
             ]
 
     def save(self, value: Preference, key: str = "") -> None:
-        with self._connection(write=True) as conn:
-            if key:
-                result = conn.execute(
-                    "UPDATE preferences SET value = ? WHERE id = ?",
-                    (value.encode(), key),
-                )
-                if not result.rowcount:
-                    raise ValueError("偏好已删除．")
-            else:
-                conn.execute(
-                    "INSERT INTO preferences VALUES (?, ?)",
-                    (uuid4().hex, value.encode()),
-                )
+        with transaction(self._engine, write=True) as session:
+            if not key:
+                session.add(_PreferenceRow(id=uuid4().hex, value=value.encode()))
+                return
+            updated = session.scalar(
+                update(_PreferenceRow)
+                .where(_PreferenceRow.id == key)
+                .values(value=value.encode())
+                .returning(_PreferenceRow.id)
+            )
+            if updated is None:
+                raise ValueError("偏好已删除．")
 
     def remove(self, key: str) -> None:
-        with self._connection(write=True) as conn:
-            if not conn.execute(
-                "DELETE FROM preferences WHERE id = ?", (key,)
-            ).rowcount:
+        with transaction(self._engine, write=True) as session:
+            removed = session.scalar(
+                delete(_PreferenceRow)
+                .where(_PreferenceRow.id == key)
+                .returning(_PreferenceRow.id)
+            )
+            if removed is None:
                 raise ValueError("偏好已删除．")
 
     def propose(
@@ -124,12 +135,14 @@ class PreferenceStore:
         target: str,
         visible_scope: Scope,
     ) -> str:
-        with self._connection(write=True) as conn:
+        with transaction(self._engine, write=True) as session:
             before = None
             if operation is Operation.ADD:
                 target = uuid4().hex
             else:
-                before = self._value(conn, target)
+                before = session.scalar(
+                    select(_PreferenceRow.value).where(_PreferenceRow.id == target)
+                )
                 if (
                     before is None
                     or visible_scope not in Preference.decode(before).scopes
@@ -139,38 +152,27 @@ class PreferenceStore:
             if before == next_value:
                 raise ValueError("建议没有修改偏好．")
             key = uuid4().hex
-            conn.execute(
-                "INSERT INTO suggestions VALUES (?, ?, ?, ?)",
-                (key, target, before, next_value),
+            session.add(
+                _SuggestionRow(id=key, target=target, before=before, after=next_value)
             )
         return key
 
     def resolve(self, key: str, *, accept: bool) -> None:
-        with self._connection(write=True) as conn:
-            row = conn.execute(
-                "SELECT target, before, after FROM suggestions WHERE id = ?", (key,)
-            ).fetchone()
-            if row is None:
+        with transaction(self._engine, write=True) as session:
+            suggestion = session.get(_SuggestionRow, key)
+            if suggestion is None:
                 raise ValueError("该建议已处理．")
             if accept:
-                target, before, after = row
-                if self._value(conn, target) != before:
+                current = session.get(_PreferenceRow, suggestion.target)
+                snapshot = current.value if current is not None else None
+                if snapshot != suggestion.before:
                     raise ValueError("偏好已修改或删除．请拒绝这条建议．")
-                if after is None:
-                    conn.execute("DELETE FROM preferences WHERE id = ?", (target,))
-                elif before is None:
-                    conn.execute(
-                        "INSERT INTO preferences VALUES (?, ?)", (target, after)
+                if current is None:
+                    session.add(
+                        _PreferenceRow(id=suggestion.target, value=suggestion.after)
                     )
+                elif suggestion.after is None:
+                    session.delete(current)
                 else:
-                    conn.execute(
-                        "UPDATE preferences SET value = ? WHERE id = ?", (after, target)
-                    )
-            conn.execute("DELETE FROM suggestions WHERE id = ?", (key,))
-
-    @staticmethod
-    def _value(conn: sqlite3.Connection, key: str) -> str | None:
-        row = conn.execute(
-            "SELECT value FROM preferences WHERE id = ?", (key,)
-        ).fetchone()
-        return row[0] if row is not None else None
+                    current.value = suggestion.after
+            session.delete(suggestion)

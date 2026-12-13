@@ -130,7 +130,9 @@ class PreferencePlugin(Plugin):
 
     def teardown(self) -> None:
         with self._stores_lock:
-            self._stores.clear()
+            stores, self._stores = self._stores, {}
+        for store in stores.values():
+            store.close()
 
     def _context(self, role: str) -> str:
         scope = ROLE_SCOPES[role]

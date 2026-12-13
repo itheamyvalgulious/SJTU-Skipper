@@ -44,7 +44,7 @@ async function initialize(): Promise<void> {
     }
     await mountEnabledPlugins(Array.from(new Set(["scheduler", ...(boot.plugins ?? [])])));
     appStore.initializeNavigation([...pages, ...tabs].map((page) => page.id));
-    appStore.connectWebSocket();
+    appStore.connectWebSocket(initialize);
     ready.value = true;
   } catch (error) {
     startupError.value = error instanceof Error ? error.message : String(error);
@@ -58,15 +58,6 @@ watch(authRequired, (required) => {
     ready.value = false;
   }
 });
-
-watch(
-  () => appStore.state.authenticated,
-  (isAuthed) => {
-    if (isAuthed && !ready.value && !initializing) {
-      void initialize();
-    }
-  },
-);
 
 onMounted(() => {
   window.addEventListener("keydown", onKeydown);

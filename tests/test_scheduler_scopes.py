@@ -29,9 +29,7 @@ def _wait_until(predicate, timeout: float = 4.0) -> None:
     raise AssertionError("Timed out waiting for scheduler condition")
 
 
-def test_fair_round_robin_across_users_and_strict_intra_user_order(
-    tmp_path: Path,
-) -> None:
+def test_round_robin_by_user(tmp_path: Path) -> None:
     engine = SchedulerEngine(tmp_path)
     engine.register_pool("test", "llm", "LLM", default_limit=1)
 
@@ -103,9 +101,7 @@ def test_fair_round_robin_across_users_and_strict_intra_user_order(
         engine.stop()
 
 
-def test_cross_scope_await_non_cascading_and_readonly_filespec(
-    tmp_path: Path,
-) -> None:
+def test_cross_scope_await(tmp_path: Path) -> None:
     engine = SchedulerEngine(tmp_path)
     engine.register_pool("test", "work", "Work", default_limit=2)
 
@@ -290,9 +286,7 @@ def test_cross_scope_await_non_cascading_and_readonly_filespec(
         engine.stop()
 
 
-def test_cancel_await_downstream_does_not_cancel_upstream_and_persists_state(
-    tmp_path: Path,
-) -> None:
+def test_cancelling_waiter_spares_upstream(tmp_path: Path) -> None:
     engine = SchedulerEngine(tmp_path)
     engine.register_pool("test", "work", "Work", default_limit=1)
     uid = "u-persist"

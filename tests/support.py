@@ -183,27 +183,19 @@ def seed_authenticated_client(
     canvas_token: str = "test-canvas-token",
     is_admin: bool = False,
 ) -> str:
-    """Seed a user & session in central_db and attach the session cookie to TestClient."""
-    import secrets
+    """Seed a user and attach a login cookie for this runtime to the client."""
+    from core.auth import SESSION_COOKIE_NAME
 
-    from core.auth import SESSION_COOKIE_NAME, hash_session_token
-
-    auth = runtime.auth
     user = runtime.central_db.upsert_canvas_user(
         canvas_user_id,
         login_id=login_id,
         display_name=display_name,
+        canvas_base_url=runtime.config.canvas_base_url,
         canvas_token=canvas_token,
         initial_stt=runtime.config.initial_stt_credits,
         initial_llm=runtime.config.initial_llm_credits,
         is_admin=is_admin,
         explicit_user_id=user_id,
     )
-    raw_session = secrets.token_urlsafe(32)
-    runtime.central_db.create_session(
-        hash_session_token(raw_session),
-        user["id"],
-        ttl_seconds=auth.session_ttl_seconds,
-    )
-    client.cookies.set(SESSION_COOKIE_NAME, raw_session)
+    client.cookies.set(SESSION_COOKIE_NAME, runtime.auth.issue_token(user["id"]))
     return str(user["id"])

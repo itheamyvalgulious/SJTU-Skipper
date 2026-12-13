@@ -23,6 +23,7 @@ from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin
 from tests.support import FakeLLM, seed_authenticated_client
+from tests.test_canvas_auth import _verifier
 from tests.test_integration import AgentFixture
 from tests.test_llm_catalog import ConfigurationRuntime
 from tests.test_note_worker import WritingAgent
@@ -123,7 +124,8 @@ def reader_page(monkeypatch):
             headless=True, executable_path=Path(chromium.strip()) / "bin/chromium"
         )
         try:
-            yield browser.new_page(viewport={"width": 1440, "height": 900})
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            yield context.new_page()
         finally:
             browser.close()
 
@@ -163,23 +165,25 @@ def draft(tmp_path, reader_page):
 
 
 @contextmanager
-def _serve(runtime, page):
+def _serve(runtime, page, *, port=0):
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
         sock.listen()
         server = uvicorn.Server(
             uvicorn.Config(create_app(runtime), log_config=None, access_log=False)
         )
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
         runtime.start()
-        client = TestClient(server.config.app)
-        seed_authenticated_client(runtime, client, user_id="default", is_admin=True)
-        page.context.add_cookies(
-            [
-                {"name": k, "value": v, "url": "http://127.0.0.1"}
-                for k, v in client.cookies.items()
-            ]
-        )
+        if page is not None:
+            client = TestClient(server.config.app)
+            seed_authenticated_client(runtime, client, user_id="default", is_admin=True)
+            page.context.add_cookies(
+                [
+                    {"name": k, "value": v, "url": "http://127.0.0.1"}
+                    for k, v in client.cookies.items()
+                ]
+            )
         thread.start()
         try:
             yield f"http://127.0.0.1:{sock.getsockname()[1]}/"
@@ -188,6 +192,189 @@ def _serve(runtime, page):
             thread.join(10)
             runtime.stop()
             assert not thread.is_alive()
+
+
+def _login_runtime(tmp_path):
+    return build_runtime(
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
+        plugins=[SettingsPlugin()],
+        canvas_verifier=_verifier,
+    )
+
+
+def _submit_login(page, account, status=200):
+    page.locator("#login-canvas-token").fill(f"canvas-tok-{account}-secret")
+    with page.expect_response("**/api/auth/login") as login:
+        page.locator(".login-form [type=submit]").click()
+    assert login.value.status == status
+
+
+def _login(page, account, status=200):
+    _submit_login(page, account, status)
+    if status == 200:
+        page.locator(".connection-dot.connected").wait_for()
+    else:
+        page.locator(".login-error").wait_for()
+
+
+def _workspace_link(url):
+    pages = [
+        {"kind": key, "id": key, "title": key, "props": {}}
+        for key in ("settings", "scheduler")
+    ]
+    query = urlencode(
+        {
+            "pages": json.dumps(pages),
+            "page": "settings",
+            "class": "demo",
+            "course": "course-a",
+            "extra": "a+b & c",
+        }
+    )
+    return f"{url}?{query}#section"
+
+
+def _address(url):
+    parts = urlsplit(url)
+    return parts.path, parse_qs(parts.query, keep_blank_values=True), parts.fragment
+
+
+def _workspace(page):
+    page.locator('.page-tab.active[data-page-id="settings"]').wait_for()
+    tabs = [
+        tab.get_attribute("data-page-id") for tab in page.locator(".page-tab").all()
+    ]
+    return _address(page.url), tabs
+
+
+@pytest.mark.parametrize("failure", ["network", "server"])
+def test_retry_bootstrap_after_login(reader_page, tmp_path, failure):
+    page = reader_page
+    with _serve(_login_runtime(tmp_path), None) as url:
+        link = _workspace_link(url)
+        page.goto(link)
+        page.locator(".login-form").wait_for()
+
+        def fail_bootstrap(route):
+            if failure == "network":
+                route.abort()
+            else:
+                route.fulfill(status=500)
+
+        page.route("**/api/bootstrap", fail_bootstrap, times=1)
+        _submit_login(page, "alice")
+        retry = page.get_by_role("alert").get_by_role("button")
+        retry.wait_for()
+        assert page.url == link
+        with page.expect_response("**/api/bootstrap") as bootstrap:
+            retry.click()
+        assert bootstrap.value.status == 200
+        page.locator(".connection-dot.connected").wait_for()
+        assert _workspace(page) == (_address(link), ["settings", "scheduler"])
+
+
+@pytest.mark.parametrize("account", ["alice", "bob"])
+def test_restart_requires_login(reader_page, tmp_path, account):
+    page = reader_page
+    with _serve(_login_runtime(tmp_path), None) as url:
+        link = _workspace_link(url)
+        page.goto(link)
+        _login(page, "alice")
+        original = _workspace(page)
+        assert original == (_address(link), ["settings", "scheduler"])
+        saved = page.url
+
+    with _serve(_login_runtime(tmp_path), None, port=urlsplit(url).port):
+        with page.expect_response("**/api/auth/me") as probe:
+            page.locator(".login-form").wait_for()
+        assert probe.value.status == 401
+        assert page.url == saved
+
+        if account == "bob":
+            other = page.context.new_page()
+            with other.expect_response("**/api/bootstrap") as bootstrap:
+                other.goto(saved)
+            assert bootstrap.value.status == 401
+            other.locator(".login-form").wait_for()
+            assert other.url == saved
+            _login(other, "invalid", 401)
+            assert other.url == saved
+            other.reload()
+            other.locator(".login-form").wait_for()
+            assert other.url == saved
+            _login(other, "alice")
+            assert _workspace(other) == original
+            other.close()
+            page.bring_to_front()
+
+        _login(page, account)
+        if account == "alice":
+            assert _workspace(page) == original
+        else:
+            assert page.locator(".page-tab").count() == 0
+            assert _address(page.url) == (
+                "/",
+                {"pages": ["[]"], "extra": ["a+b & c"]},
+                "section",
+            )
+
+        page.locator('.navbar > button[aria-haspopup="menu"]').click()
+        page.get_by_test_id("logout-button").click()
+        page.locator(".login-form").wait_for()
+        cleared = ("/", {"extra": ["a+b & c"]}, "section")
+        assert _address(page.url) == cleared
+        page.reload()
+        page.locator(".login-form").wait_for()
+        assert _address(page.url) == cleared
+
+
+def test_reconnect_after_network_error(reader_page, tmp_path):
+    page = reader_page
+    sockets = []
+    page.route_web_socket("**/ws", lambda ws: sockets.append(ws.connect_to_server()))
+    with _serve(_login_runtime(tmp_path), None) as url:
+        page.goto(_workspace_link(url))
+        _login(page, "alice")
+        original = _workspace(page)
+        page.route("**/api/auth/me", lambda route: route.abort(), times=1)
+        with page.expect_event(
+            "requestfailed", predicate=lambda req: req.url.endswith("/api/auth/me")
+        ):
+            sockets[0].close()
+        assert _workspace(page) == original
+        with page.expect_response("**/api/auth/me") as probe:
+            page.locator(".connection-dot.connected").wait_for()
+        assert probe.value.status == 200
+        assert _workspace(page) == original
+
+
+def test_reconnect_after_account_change(reader_page, tmp_path):
+    page = reader_page
+    sockets = []
+    page.route_web_socket("**/ws", lambda ws: sockets.append(ws.connect_to_server()))
+    with _serve(_login_runtime(tmp_path), None) as url:
+        other = page.context.new_page()
+        other.goto(url)
+        other.locator(".login-form").wait_for()
+        link = _workspace_link(url)
+        page.goto(link)
+        _login(page, "alice")
+        assert _workspace(page) == (_address(link), ["settings", "scheduler"])
+
+        _login(other, "bob")
+        other.close()
+        page.bring_to_front()
+        with page.expect_response("**/api/auth/me") as probe:
+            sockets[0].close()
+        assert probe.value.status == 200
+        page.locator(".connection-dot.connected").wait_for()
+        page.locator(".navbar").get_by_role("button", name="Bob Li").wait_for()
+        assert page.locator(".page-tab").count() == 0
+        assert _address(page.url) == (
+            "/",
+            {"pages": ["[]"], "extra": ["a+b & c"]},
+            "section",
+        )
 
 
 def _alt(page, path):

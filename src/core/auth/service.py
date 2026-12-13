@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
-import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 import httpx2
+from joserfc import jwt
+from joserfc.errors import JoseError
+from joserfc.jwe import JWERegistry
+from joserfc.jwk import OctKey
 
 from core.db.central import (
     DEFAULT_INITIAL_LLM_CREDITS,
@@ -19,6 +22,8 @@ from integrations.sjtu_canvas_assistant.config import _clean_base_url
 
 SESSION_COOKIE_NAME = "skipper_session"
 DEFAULT_CANVAS_BASE_URL = "https://oc.sjtu.edu.cn"
+_TOKEN_JWE = JWERegistry(algorithms=["dir", "A256GCM"])
+_TOKEN_CLAIMS = jwt.JWTClaimsRegistry(sub={"essential": True}, exp={"essential": True})
 
 
 class AuthError(RuntimeError):
@@ -110,10 +115,6 @@ def verify_canvas_token_http(
     )
 
 
-def hash_session_token(raw_token: str) -> str:
-    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-
-
 class AuthService:
     """Coordinates Canvas authentication, sessions, and ownership checks."""
 
@@ -131,11 +132,20 @@ class AuthService:
         self._verifier = verifier or (
             lambda token, base_url: verify_canvas_token_http(token, base_url)
         )
-        self.session_ttl_seconds = float(session_ttl_seconds)
+        self._token_key = OctKey.generate_key(256)
+        self.session_ttl_seconds = max(1, int(session_ttl_seconds))
         self.initial_stt_credits = int(initial_stt_credits)
         self.initial_llm_credits = int(initial_llm_credits)
         self.default_canvas_base_url = _clean_base_url(
             default_canvas_base_url or DEFAULT_CANVAS_BASE_URL
+        )
+
+    def issue_token(self, user_id: str) -> str:
+        return jwt.encode(
+            {"alg": "dir", "enc": "A256GCM", "typ": "JWT"},
+            {"sub": user_id, "exp": int(time.time()) + self.session_ttl_seconds},
+            self._token_key,
+            registry=_TOKEN_JWE,
         )
 
     def login(
@@ -153,37 +163,32 @@ class AuthService:
             identity.canvas_user_id,
             login_id=identity.login_id,
             display_name=identity.display_name,
+            canvas_base_url=base_url,
             canvas_token=token,
             initial_stt=self.initial_stt_credits,
             initial_llm=self.initial_llm_credits,
         )
         if user.get("status") != "active":
             raise AuthError("该账号已被禁用。", status_code=403)
-        raw_session = secrets.token_urlsafe(32)
-        self.db.create_session(
-            hash_session_token(raw_session),
-            user["id"],
-            ttl_seconds=self.session_ttl_seconds,
-        )
+        raw_session = self.issue_token(user["id"])
         credits = self.db.get_balances(user["id"])
         return raw_session, {
             "user": user,
             "credits": credits,
-            "canvas_base_url": base_url,
         }
 
-    def authenticate_session(self, raw_token: str | None) -> dict[str, Any] | None:
-        if not raw_token or not isinstance(raw_token, str):
-            return None
-        return self.db.get_session_user(hash_session_token(raw_token))
-
-    def logout(self, raw_token: str | None) -> bool:
+    def authenticate_token(self, raw_token: str | None) -> dict[str, Any] | None:
         if not raw_token:
-            return False
-        return self.db.delete_session(hash_session_token(raw_token))
-
-    def get_canvas_token(self, user_id: str) -> str:
-        return self.db.get_canvas_token(user_id) or ""
+            return None
+        try:
+            token = jwt.decode(raw_token, self._token_key, registry=_TOKEN_JWE)
+            _TOKEN_CLAIMS.validate(token.claims)
+        except JoseError:
+            return None
+        user = self.db.get_user(token.claims["sub"])
+        if user is None or user["status"] != "active":
+            return None
+        return user
 
     def get_user_status(self, user_id: str) -> dict[str, Any]:
         user = self.db.get_user(user_id)
@@ -207,6 +212,5 @@ __all__ = [
     "CanvasIdentity",
     "CanvasVerifier",
     "ScopeForbiddenError",
-    "hash_session_token",
     "verify_canvas_token_http",
 ]

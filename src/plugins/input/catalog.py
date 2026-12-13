@@ -1,6 +1,6 @@
 """Catalog abstraction: resolve courses → recordings → stream URLs.
 
-Wraps ``SJTUCatalog`` with per-user token/settings resolution and caching.
+Wraps ``SJTUCatalog`` with per-account caching.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import Any, TypeVar
 
-from integrations.sjtu_canvas import SJTUCatalog
+from integrations.sjtu_canvas import InputError, SJTUCatalog
 
 _log = logging.getLogger("lecture_agent.plugins.input.catalog")
 T = TypeVar("T")
@@ -30,26 +30,13 @@ class CatalogOperation(StrEnum):
 class Catalog:
     """Lazy catalog that resolves token/base-url per user."""
 
-    def __init__(
-        self,
-        *,
-        settings: Any,
-        token_getter: Callable[[], str] | None = None,
-    ) -> None:
-        self._settings = settings
-        self._token_getter = token_getter
+    def __init__(self, credentials: Callable[[], tuple[str, str] | None]) -> None:
+        self._credentials = credentials
         self._sjt_cat: SJTUCatalog | None = None
         self._cache: dict[tuple[Any, ...], tuple[float, Any]] = {}
         self._lock = threading.RLock()
         self._users: dict[SJTUCatalog, int] = {}
         self._retired: set[SJTUCatalog] = set()
-
-    def _resolve_token(self) -> str:
-        if self._token_getter is not None:
-            token = str(self._token_getter() or "").strip()
-            if token:
-                return token
-        return str(self._settings.get("input.canvas_token") or "").strip()
 
     def _cached(
         self, key: tuple[Any, ...], ttl: float, loader: Callable[[SJTUCatalog], T]
@@ -60,8 +47,10 @@ class Catalog:
             if hit is not None and now - hit[0] < ttl:
                 return hit[1]
             if self._sjt_cat is None:
-                token = self._resolve_token()
-                base_url = str(self._settings.get("input.canvas_base_url"))
+                credentials = self._credentials()
+                if not credentials:
+                    raise InputError("未配置 Canvas 访问令牌．")
+                base_url, token = credentials
                 self._sjt_cat = SJTUCatalog(token=token, base_url=base_url)
             cat = self._sjt_cat
             self._users[cat] = self._users.get(cat, 0) + 1
@@ -85,7 +74,7 @@ class Catalog:
                 cat.close()
 
     def has_token(self) -> bool:
-        return bool(self._resolve_token())
+        return self._credentials() is not None
 
     def list_courses(self) -> list[dict[str, Any]]:
         return self._cached(

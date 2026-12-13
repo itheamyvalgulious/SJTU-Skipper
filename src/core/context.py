@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -45,7 +45,7 @@ def require_user_id(*, allow_default: bool = True) -> str:
 
 
 @contextmanager
-def user_context(user_id: str | None) -> Iterator[str | None]:
+def user_context(user_id: str | None) -> Generator[str | None]:
     """Bind *user_id* to the current async task or worker thread execution scope."""
     normalized = validate_user_id(user_id) if user_id is not None else None
     token = _current_user_id.set(normalized)

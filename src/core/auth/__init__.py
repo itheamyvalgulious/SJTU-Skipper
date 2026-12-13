@@ -6,7 +6,6 @@ from .service import (
     CanvasIdentity,
     CanvasVerifier,
     ScopeForbiddenError,
-    hash_session_token,
     verify_canvas_token_http,
 )
 
@@ -18,6 +17,5 @@ __all__ = [
     "CanvasIdentity",
     "CanvasVerifier",
     "ScopeForbiddenError",
-    "hash_session_token",
     "verify_canvas_token_http",
 ]

@@ -139,7 +139,7 @@ async function handleLogout(): Promise<void> {
         <strong>{{ user.display_name || user.login_id }}</strong>
         <small
           >Canvas ID: {{ user.canvas_user_id
-          }}<template v-if="user.is_admin"> · 管理员</template></small
+          }}<template v-if="user.is_admin">（管理员）</template></small
         >
         <small class="menu-quota"
           ><Coins :size="12" aria-hidden="true" /> STT {{ credits.stt }}s / LLM

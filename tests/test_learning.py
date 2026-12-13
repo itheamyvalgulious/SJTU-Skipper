@@ -3,9 +3,22 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from sqlalchemy import select
 
+from core.context import user_context
+from core.db.sqlite import create_sqlite_engine, transaction
 from plugins.learning.embeddings import EmbeddingBatch, EmbeddingError
 from plugins.learning.plugin import LearningPlugin
+from plugins.learning.store import (
+    Assessment,
+    LearningError,
+    LearningStore,
+    Level,
+    Record,
+    VectorSpace,
+    _AssessmentRow,
+    _VectorRow,
+)
 from tests.support import FakeSettings, plugin_context
 
 
@@ -32,21 +45,130 @@ def learning(tmp_path):
         plugin.teardown()
 
 
-def test_learning_merge_edit_delete_and_reload(learning, tmp_path):
+def test_learning_merge_edit_delete_and_reload(learning):
     service, plugin, _ = learning
     first = service.upsert("Binary Search", "unfamiliar", "Cannot derive the bounds")
     again = service.upsert("binary search", "understand", "Can explain the invariant")
     assert first["id"] == again["id"]
     assert again["created"] is False
     assert len(service.records()) == 1
+    with user_context("other-student"):
+        other = service.upsert("Integration", "impression", "Knows the purpose")
+        assert other["id"] == first["id"]
+        other_records = service.records()
     service.upsert(
         "Binary Search", "proficient", "Solved independently", record_id=first["id"]
     )
+    with user_context("other-student"):
+        assert service.records() == other_records
     assert service.search("independently")[0]["level"] == "proficient"
     plugin.store.close()
     assert service.records()[0].assessment.evidence == "Solved independently"
     service.delete(first["id"])
     assert service.records() == []
+    with user_context("other-student"):
+        assert service.records() == other_records
+
+
+def test_upsert_selects_first_normalized_topic_and_preserves_order(learning):
+    _, plugin, _ = learning
+    store = plugin.store
+    initial = Assessment("Binary   Search", Level.IMPRESSION, "Recognizes the name")
+    first = store.create(initial)
+    second = store.create(initial)
+    merged = Assessment("binary search", Level.UNDERSTAND, "Explains the invariant")
+    assert store.upsert(merged) == (first, False)
+    explicit = Assessment("Binary Search", Level.PROFICIENT, "Derives both bounds")
+    assert store.upsert(explicit, record_id=second) == (second, False)
+    store.close()
+    assert store.records() == [Record(first, merged), Record(second, explicit)]
+    store.remove(second)
+    with pytest.raises(LearningError):
+        store.update(second, initial)
+    with pytest.raises(LearningError):
+        store.upsert(initial, record_id=second)
+    with pytest.raises(LearningError):
+        store.remove(second)
+    assert store.records() == [Record(first, merged)]
+
+
+def test_vectors_follow_topic_changes_and_record_deletion(tmp_path):
+    path = tmp_path / "assessments.sqlite3"
+    store = LearningStore(path)
+    engine = create_sqlite_engine(path)
+    try:
+        first = store.create(Assessment("Alpha", Level.IMPRESSION, "A"))
+        second = store.create(Assessment("Beta", Level.IMPRESSION, "B"))
+        space = VectorSpace("endpoint", "requested", "served", 1)
+        generation = store.begin_search()
+        assert generation is not None
+        batch = [(first, "Alpha", b"a"), (second, "Beta", b"b")]
+        store.save_vectors(space, generation, batch)
+        store.update(first, Assessment(" Alpha ", Level.IMPRESSION, " A "))
+        edited = Assessment("Beta", Level.PROFICIENT, "New evidence")
+        store.update(second, edited)
+        with transaction(engine) as session:
+            assert session.scalars(
+                select(_AssessmentRow.revision).order_by(_AssessmentRow.id)
+            ).all() == [1, 2]
+        renamed = Assessment("Gamma", Level.UNDERSTAND, "C")
+        store.update(first, renamed)
+        store.save_vectors(space, generation, [batch[0], (second, "Beta", b"new")])
+        assert store.indexed_records(space, generation) == [
+            (Record(first, renamed), None),
+            (Record(second, edited), b"b"),
+        ]
+        store.remove(second)
+        store.save_vectors(space, generation, batch)
+        with transaction(engine) as session:
+            assert session.scalars(select(_VectorRow.record_id)).all() == []
+    finally:
+        store.close()
+        engine.dispose()
+
+
+def test_vector_spaces_remain_independent_after_reopen(learning):
+    _, plugin, _ = learning
+    store = plugin.store
+    assessment = Assessment("Alpha", Level.UNDERSTAND, "A")
+    record_id = store.create(assessment)
+    record = Record(record_id, assessment)
+    generation = store.begin_search()
+    assert generation is not None
+    spaces = [
+        VectorSpace("endpoint", "requested", "served", 1),
+        VectorSpace("other", "requested", "served", 1),
+        VectorSpace("endpoint", "other", "served", 1),
+        VectorSpace("endpoint", "requested", "other", 1),
+        VectorSpace("endpoint", "requested", "served", 2),
+    ]
+    for index, space in enumerate(spaces):
+        assert store.indexed_records(space, generation) == [(record, None)]
+        store.save_vectors(space, generation, [(record_id, "Alpha", bytes([index]))])
+    store.close()
+    for index, space in enumerate(spaces):
+        assert store.indexed_records(space, generation) == [(record, bytes([index]))]
+
+
+def test_rebuild_rejects_in_flight_search_results(learning):
+    service, plugin, _ = learning
+    record_id = service.upsert("Alpha", "understand", "A")["id"]
+    store = plugin.store
+    space = VectorSpace("endpoint", "requested", "served", 1)
+    generation = store.begin_search()
+    assert generation is not None
+    batch = [(record_id, "Alpha", b"a")]
+    store.save_vectors(space, generation, batch)
+    service.rebuild()
+    with pytest.raises(LearningError):
+        store.save_vectors(space, generation, batch)
+    with pytest.raises(LearningError):
+        store.indexed_records(space, generation)
+    with pytest.raises(LearningError):
+        store.all_records(generation)
+    current = store.begin_search()
+    assert current is not None
+    assert store.indexed_records(space, current) == [(service.records()[0], None)]
 
 
 @pytest.mark.parametrize(

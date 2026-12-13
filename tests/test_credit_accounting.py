@@ -4,6 +4,9 @@ import io
 import json
 import threading
 import wave
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import httpx2
@@ -15,6 +18,8 @@ import cli
 from api.server import create_app
 from config import AppConfig
 from core.context import user_context
+from core.db import CentralDB, InsufficientCreditsError
+from core.db.sqlite import transaction
 from core.plugin import Plugin
 from core.quota import QuotaExceededError
 from core.runtime import build_runtime
@@ -31,6 +36,206 @@ from plugins.stt.client import STTClient
 from plugins.vlm import VLMPlugin
 from tests.support import FakeLLM, seed_authenticated_client
 from tests.test_note_worker import WritingAgent
+
+
+@pytest.fixture
+def central(tmp_path: Path) -> Iterator[CentralDB]:
+    with closing(CentralDB(tmp_path / "central.sqlite3")) as db:
+        yield db
+
+
+def test_repeat_login_preserves_account(central: CentralDB) -> None:
+    name = 'O\'Reilly "同学"?'
+    user = central.upsert_canvas_user(
+        "canvas-a",
+        login_id="alice",
+        display_name=name,
+        canvas_base_url="https://canvas.test",
+        canvas_token="first",
+        explicit_user_id="u-alice",
+        initial_stt=3,
+        initial_llm=-1,
+    )
+    uid = user["id"]
+    assert uid == "u-alice"
+    assert user["is_admin"] is False
+    assert "canvas_token" not in user
+    assert central.get_user(uid) == user
+    assert central.find_user("alice") == central.find_user("canvas-a") == user
+    assert central.find_user(uid) == user
+    assert central.get_balances(uid) == {"stt": 3, "llm": 0}
+    central.set_admin(uid, True)
+    central.adjust_credits(uid, "stt", -1, reason="usage")
+    again = central.upsert_canvas_user(
+        " canvas-a ", canvas_base_url="https://canvas.test", explicit_user_id="other"
+    )
+    assert again["id"] == uid
+    assert again["is_admin"] is True
+    assert again["display_name"] == name
+    assert central.get_canvas_credentials(uid) == ("https://canvas.test", "first")
+    central.upsert_canvas_user(
+        "canvas-a", canvas_base_url="https://canvas.test", canvas_token="second"
+    )
+    assert central.get_canvas_credentials(uid) == ("https://canvas.test", "second")
+    assert central.get_balances(uid) == {"stt": 2, "llm": 0}
+    assert sorted(
+        (entry["bucket"], entry["delta"], entry["ref_key"])
+        for entry in central.list_ledger(uid)
+        if entry["reason"] == "initial_grant"
+    ) == [("llm", 0, "signup"), ("stt", 3, "signup")]
+
+
+def test_numeric_ids_and_ambiguous_lookup(central: CentralDB) -> None:
+    central.upsert_canvas_user(
+        "a", canvas_base_url="https://canvas.test", explicit_user_id="u99"
+    )
+    first = central.upsert_canvas_user(
+        "b",
+        canvas_base_url="https://canvas.test",
+        explicit_user_id="009",
+        login_id="10",
+    )
+    second = central.upsert_canvas_user(
+        "c", canvas_base_url="https://canvas.test", initial_llm=7
+    )
+    assert second["id"] == "10"
+    assert central.find_user("10") == second
+    assert first["id"] == "009"
+    assert central.get_user("10") == second
+    assert {u["id"]: u["credits"] for u in central.list_users()}["10"]["llm"] == 7
+
+
+def test_scope_validation_for_missing_user(central: CentralDB) -> None:
+    with pytest.raises(ValueError):
+        central.register_scope("missing", "invalid", "x")
+    central.register_scope("missing", "class", "x")
+    assert central.list_scopes("missing") == []
+
+
+def test_scope_ownership_and_metadata(central: CentralDB) -> None:
+    a = central.upsert_canvas_user("a", canvas_base_url="https://canvas.test")["id"]
+    b = central.upsert_canvas_user("b", canvas_base_url="https://canvas.test")["id"]
+    central.register_scope(a, "class", "x", {"title": "old"})
+    original = central.list_scopes(a)[0]
+    meta = {"title": "'课次'?", "parts": [1, {"done": True}]}
+    central.register_scope(a, "class", "x", meta)
+    central.register_scope(b, "course", "x")
+    assert central.list_scopes(a, scope_kind="class") == [original | {"meta": meta}]
+    assert central.owns_scope(a, "class", "x")
+    assert not central.owns_scope(a, "course", "x")
+    assert central.scope_owned_by_others(b, "class", "x")
+    assert not central.scope_owned_by_others(b, "class", "y")
+    central.register_scope(b, "class", "x")
+    assert not central.scope_owned_by_others(b, "class", "x")
+    assert central.list_scopes(b, scope_kind="course")[0]["meta"] == {}
+
+
+def test_atomic_scope_and_admin_updates(central: CentralDB) -> None:
+    uid = central.upsert_canvas_user("a", canvas_base_url="https://canvas.test")["id"]
+    with pytest.raises(KeyError), transaction(central._engine, write=True) as session:
+        CentralDB._set_admin(session, uid, True)
+        CentralDB._register_scope(session, uid, "class", "x", {})
+        CentralDB._set_admin(session, "missing", True)
+    assert central.get_user(uid)["is_admin"] is False
+    assert not central.owns_scope(uid, "class", "x")
+    with transaction(central._engine, write=True) as session:
+        CentralDB._register_scope(session, uid, "class", "x", {})
+        CentralDB._set_admin(session, uid, True)
+    assert central.get_user(uid)["is_admin"] is True
+    assert central.owns_scope(uid, "class", "x")
+
+
+def test_credit_clamp_and_absolute_ledger(central: CentralDB) -> None:
+    uid = central.upsert_canvas_user(
+        "a", canvas_base_url="https://canvas.test", initial_stt=5, initial_llm=2
+    )["id"]
+    reason = 'O\'Reilly "补扣"?'
+    assert (
+        central.adjust_credits(
+            uid, "stt", -8, reason=reason, ref_key="x?", allow_clamp_zero=True
+        )
+        == 0
+    )
+    central.adjust_credits(uid, "stt", -1, reason="empty", allow_clamp_zero=True)
+    central.adjust_credits(uid, "stt", 0, reason="noop")
+    assert central.set_credits(uid, "stt", 0, reason="reset") == 0
+    assert central.set_credits(uid, "stt", 4, reason="grant") == 4
+    central.adjust_credits(uid, "llm", 1, reason="other")
+    assert central.get_balances(uid) == {"stt": 4, "llm": 3}
+    entries = central.list_ledger(uid, bucket="stt")
+    assert [(e["delta"], e["reason"], e["ref_key"]) for e in entries] == [
+        (4, "grant", ""),
+        (0, "reset", ""),
+        (-5, reason, "x?"),
+        (5, "initial_grant", "signup"),
+    ]
+    assert central.list_ledger(uid, bucket="stt", limit=0) == entries[:1]
+    assert central.list_ledger(uid, limit=2)[1] == entries[0]
+
+
+def test_rejected_changes_preserve_ledger(central: CentralDB) -> None:
+    uid = central.upsert_canvas_user(
+        "a", canvas_base_url="https://canvas.test", initial_llm=2
+    )["id"]
+    before = central.list_ledger(uid)
+    with pytest.raises(InsufficientCreditsError) as exc:
+        central.adjust_credits(uid, "llm", -3, reason="overdraw")
+    assert (exc.value.bucket, exc.value.balance, exc.value.required) == ("llm", 2, 3)
+    with pytest.raises(ValueError):
+        central.set_credits(uid, "llm", -1, reason="negative")
+    with pytest.raises(ValueError):
+        central.adjust_credits(uid, "unknown", 1, reason="invalid")
+    with pytest.raises(KeyError):
+        central.adjust_credits("missing", "stt", 1, reason="grant")
+    with pytest.raises(KeyError):
+        central.set_credits("missing", "llm", 1, reason="grant")
+    assert central.get_balance(uid, "llm") == 2
+    assert central.list_ledger(uid) == before
+    assert central.list_ledger("missing") == []
+
+
+def test_concurrent_debits_prevent_overdraft(central: CentralDB) -> None:
+    uid = central.upsert_canvas_user(
+        "a", canvas_base_url="https://canvas.test", initial_stt=1
+    )["id"]
+    start = threading.Barrier(2, timeout=5)
+
+    def debit(db: CentralDB) -> int | None:
+        start.wait()
+        try:
+            return db.adjust_credits(uid, "stt", -1, reason="usage")
+        except InsufficientCreditsError as exc:
+            assert (exc.bucket, exc.balance, exc.required) == ("stt", 0, 1)
+            return None
+
+    with closing(CentralDB(central.path)) as other, ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(debit, (central, other)))
+        assert results.count(0) == results.count(None) == 1
+        assert other.get_balance(uid, "stt") == 0
+    entries = central.list_ledger(uid, bucket="stt")
+    assert [(e["reason"], e["delta"]) for e in entries] == [
+        ("usage", -1),
+        ("initial_grant", 1),
+    ]
+
+
+def test_concurrent_signup_grants_once(central: CentralDB) -> None:
+    start = threading.Barrier(2, timeout=5)
+
+    def signup(db: CentralDB) -> str:
+        start.wait()
+        return db.upsert_canvas_user(
+            "same", canvas_base_url="https://canvas.test", initial_stt=3, initial_llm=7
+        )["id"]
+
+    with closing(CentralDB(central.path)) as other, ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(signup, (central, other))
+    assert first == second
+    assert central.get_balances(first) == {"stt": 3, "llm": 7}
+    assert sorted((e["bucket"], e["delta"]) for e in central.list_ledger(first)) == [
+        ("llm", 7),
+        ("stt", 3),
+    ]
 
 
 class _InjectedLLMPlugin(Plugin):
@@ -55,9 +260,7 @@ def _make_wav_bytes(duration_seconds: float = 1.0, rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
-def test_stt_compatible_client_sends_api_key_headers_and_registers_all_providers() -> (
-    None
-):
+def test_stt_providers_and_compatible_headers() -> None:
     assert stt_providers.provider_names() == (
         "compatible",
         "google",
@@ -98,9 +301,7 @@ def test_stt_compatible_client_sends_api_key_headers_and_registers_all_providers
         client.close()
 
 
-def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_platform_charges_and_exemptions(tmp_path: Path, monkeypatch) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
         initial_stt_credits=100,
@@ -133,6 +334,7 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
     try:
         user = rt.central_db.upsert_canvas_user(
             "40001",
+            canvas_base_url=rt.config.canvas_base_url,
             login_id="quota_tester",
             display_name="Quota Tester",
             initial_stt=100,
@@ -351,6 +553,7 @@ def test_exhausted_stt_produces_visual_notes(tmp_path: Path, monkeypatch) -> Non
     try:
         user = rt.central_db.upsert_canvas_user(
             "50001",
+            canvas_base_url=rt.config.canvas_base_url,
             login_id="degrade_user",
             display_name="Degrade User",
             initial_stt=0,

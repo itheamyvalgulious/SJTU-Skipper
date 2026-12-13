@@ -244,6 +244,7 @@ export const appStore = {
   state,
   activePage,
   async loadBootstrap(): Promise<BootstrapResponse | null> {
+    state.authRequired = false;
     try {
       const data = await requestJson<BootstrapResponse>("GET", "/api/bootstrap");
       state.classes = data.classes;
@@ -253,8 +254,6 @@ export const appStore = {
       state.user = data.user ?? null;
       state.credits = data.credits ?? { stt: 0, llm: 0 };
       state.authenticated = true;
-      state.authRequired = false;
-      restoreSelection(new URLSearchParams());
       return data;
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
@@ -264,16 +263,11 @@ export const appStore = {
       throw error;
     }
   },
-  async login(canvasToken: string, canvasBaseUrl = ""): Promise<AuthSessionResponse> {
-    const result = await requestJson<AuthSessionResponse>("POST", "/api/auth/login", {
+  login(canvasToken: string, canvasBaseUrl = ""): Promise<AuthSessionResponse> {
+    return requestJson<AuthSessionResponse>("POST", "/api/auth/login", {
       canvas_token: canvasToken,
       canvas_base_url: canvasBaseUrl,
     });
-    state.user = result.user;
-    state.credits = result.credits;
-    state.authenticated = true;
-    state.authRequired = false;
-    return result;
   },
   async logout(): Promise<void> {
     try {
@@ -281,17 +275,15 @@ export const appStore = {
     } catch {
       /* Clear local session regardless of network errors. */
     }
+    const url = new URL(location.href);
+    for (const key of ["pages", "page", "class", "course"]) url.searchParams.delete(key);
+    history.replaceState(null, "", url);
     this.clearSession();
   },
-  clearSession(): void {
+  clearSession(authRequired = true): void {
     this.disconnectWebSocket();
     this.disposeNavigation();
     cancelSessionRequests();
-    if (state.authenticated) {
-      const url = new URL(location.href);
-      for (const key of ["pages", "page", "class", "course"]) url.searchParams.delete(key);
-      history.replaceState(null, "", url);
-    }
     agentEnabled = false;
     indexRequest = undefined;
     indexChanged = false;
@@ -308,7 +300,7 @@ export const appStore = {
     state.selectedClassId = "";
     state.selectedCourseId = "";
     state.authenticated = false;
-    state.authRequired = true;
+    state.authRequired = authRequired;
   },
   async refreshQuota(): Promise<void> {
     if (!state.authenticated) return;
@@ -318,12 +310,20 @@ export const appStore = {
       /* Ignore transient refresh failures. */
     }
   },
-  connectWebSocket(): void {
+  connectWebSocket(onAccountChange: () => void): void {
     if (ws) return;
-    ws = new WsClient((connected) => {
-      state.connected = connected;
-      if (connected) void refreshAgentLogSessions();
-    });
+    ws = new WsClient(
+      (connected) => {
+        state.connected = connected;
+        if (connected) void refreshAgentLogSessions();
+      },
+      (userId) => {
+        if (userId === state.user?.id) return true;
+        this.clearSession(false);
+        onAccountChange();
+        return false;
+      },
+    );
     ws.subscribe(handleWs);
     ws.connect();
   },

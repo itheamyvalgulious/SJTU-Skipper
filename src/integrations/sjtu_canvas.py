@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -116,10 +116,7 @@ class SJTUCatalog:
     def _require_token(self) -> str:
         token = self._token
         if not token:
-            raise InputError(
-                "Canvas token 未配置．请在设置中填写 input.canvas_token，"
-                "或将 CANVAS_TOKEN 写入 .env 文件．"
-            )
+            raise InputError("未配置 Canvas 访问令牌．")
         return token
 
     def _canvas_client(self) -> CanvasClient:
@@ -135,13 +132,13 @@ class SJTUCatalog:
             return self._canvas
 
     @contextmanager
-    def _canvas_errors(self, label: str) -> Iterator[None]:
+    def _canvas_errors(self, label: str) -> Generator[None]:
         """Translate Canvas client exceptions into user-facing errors."""
 
         try:
             yield
         except CanvasAuthError:
-            raise InputError("Canvas token 无效．请在设置中更新 input.canvas_token．")
+            raise InputError("Canvas 访问令牌无效．")
         except CanvasNetworkError as exc:
             raise InputError(f"Canvas 网络错误：{exc}")
         except CanvasAPIError as exc:
@@ -208,7 +205,7 @@ class SJTUCatalog:
         try:
             courses = client.list_courses(active_only=active_only)
         except CanvasAuthError:
-            raise InputError("Canvas token 无效．请在设置中更新 input.canvas_token．")
+            raise InputError("Canvas 访问令牌无效．")
         except CanvasNetworkError as exc:
             raise InputError(f"Canvas 网络错误：{exc}")
         except (CanvasAPIError, CanvasPermissionError, CanvasNotFoundError) as exc:

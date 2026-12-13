@@ -1,16 +1,29 @@
-"""Central SQLite database (WAL mode) for multi-user identity, sessions, scopes, and credits."""
+"""Central SQLite database for users, scope ownership, and credits."""
 
 from __future__ import annotations
 
-import json
-import os
-import sqlite3
-import threading
 import time
 from pathlib import Path
 from typing import Any, Literal
 
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Float,
+    ForeignKey,
+    Index,
+    Text,
+    UniqueConstraint,
+    false,
+    or_,
+    select,
+)
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
 from core.context import validate_user_id
+from core.db.sqlite import create_sqlite_engine, transaction
 
 CreditBucket = Literal["stt", "llm"]
 VALID_BUCKETS: frozenset[str] = frozenset({"stt", "llm"})
@@ -30,122 +43,120 @@ class InsufficientCreditsError(RuntimeError):
         )
 
 
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    canvas_user_id TEXT UNIQUE NOT NULL,
-    login_id TEXT NOT NULL DEFAULT '',
-    display_name TEXT NOT NULL DEFAULT '',
-    is_admin INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'active',
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS canvas_credentials (
-    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    canvas_token TEXT NOT NULL,
-    updated_at REAL NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS auth_sessions (
-    token_hash TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at REAL NOT NULL,
-    created_at REAL NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
-
-CREATE TABLE IF NOT EXISTS user_scopes (
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    scope_kind TEXT NOT NULL,
-    scope_id TEXT NOT NULL,
-    meta_json TEXT NOT NULL DEFAULT '{}',
-    created_at REAL NOT NULL,
-    PRIMARY KEY (user_id, scope_kind, scope_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_user_scopes_lookup ON user_scopes(scope_kind, scope_id);
-
-CREATE TABLE IF NOT EXISTS credit_accounts (
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    bucket TEXT NOT NULL CHECK (bucket IN ('stt', 'llm')),
-    balance INTEGER NOT NULL,
-    updated_at REAL NOT NULL,
-    PRIMARY KEY (user_id, bucket)
-);
-
-CREATE TABLE IF NOT EXISTS credit_ledger (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    bucket TEXT NOT NULL CHECK (bucket IN ('stt', 'llm')),
-    delta INTEGER NOT NULL,
-    reason TEXT NOT NULL,
-    ref_key TEXT NOT NULL DEFAULT '',
-    created_at REAL NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_credit_ledger_user ON credit_ledger(user_id, id DESC);
-"""
+class _Base(DeclarativeBase):
+    pass
 
 
-def _validate_bucket(bucket: str) -> str:
+class _User(_Base):
+    __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("canvas_base_url", "canvas_user_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    canvas_base_url: Mapped[str] = mapped_column(Text)
+    canvas_user_id: Mapped[str] = mapped_column(Text)
+    login_id: Mapped[str] = mapped_column(Text, server_default="")
+    display_name: Mapped[str] = mapped_column(Text, server_default="")
+    is_admin: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    status: Mapped[str] = mapped_column(Text, server_default="active")
+    created_at: Mapped[float] = mapped_column(Float)
+    updated_at: Mapped[float] = mapped_column(Float)
+
+
+class _CanvasCredential(_Base):
+    __tablename__ = "canvas_credentials"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    canvas_token: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[float] = mapped_column(Float)
+
+
+class _UserScope(_Base):
+    __tablename__ = "user_scopes"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    scope_kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    meta_json: Mapped[dict[str, Any]] = mapped_column(JSON, server_default="{}")
+    created_at: Mapped[float] = mapped_column(Float)
+
+    __table_args__ = (Index("idx_user_scopes_lookup", scope_kind, scope_id),)
+
+
+class _CreditAccount(_Base):
+    __tablename__ = "credit_accounts"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    bucket: Mapped[str] = mapped_column(Text, primary_key=True)
+    balance: Mapped[int] = mapped_column()
+    updated_at: Mapped[float] = mapped_column(Float)
+
+    __table_args__ = (CheckConstraint(bucket.in_(sorted(VALID_BUCKETS))),)
+
+
+class _CreditEntry(_Base):
+    __tablename__ = "credit_ledger"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    bucket: Mapped[str] = mapped_column(Text)
+    delta: Mapped[int] = mapped_column()
+    reason: Mapped[str] = mapped_column(Text)
+    ref_key: Mapped[str] = mapped_column(Text, server_default="")
+    created_at: Mapped[float] = mapped_column(Float)
+
+    __table_args__ = (
+        CheckConstraint(bucket.in_(sorted(VALID_BUCKETS))),
+        Index("idx_credit_ledger_user", user_id, id.desc()),
+        {"sqlite_autoincrement": True},
+    )
+
+
+def _validate_bucket(bucket: str) -> None:
     if bucket not in VALID_BUCKETS:
         raise ValueError(f"Unsupported credit bucket: {bucket!r}")
-    return bucket
 
 
 class CentralDB:
-    """Thread-safe WAL SQLite store for accounts, sessions, scope ownership, and credits."""
+    """Use one transaction per operation, with SQLite serializing writers."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.path = Path(db_path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self._conn = sqlite3.connect(
-            str(self.path),
-            check_same_thread=False,
-            isolation_level=None,
-            timeout=15.0,
-        )
-        self._conn.row_factory = sqlite3.Row
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.execute("PRAGMA synchronous=NORMAL;")
-            self._conn.execute("PRAGMA foreign_keys=ON;")
-            self._conn.execute("PRAGMA busy_timeout=5000;")
-            self._conn.executescript(_SCHEMA_SQL)
+        self._engine = create_sqlite_engine(self.path, wal=True)
+        _Base.metadata.create_all(self._engine)
 
     def close(self) -> None:
-        with self._lock:
-            self._conn.close()
-
-    def _next_user_id_locked(self) -> str:
-        rows = self._conn.execute("SELECT id FROM users").fetchall()
-        max_num = 0
-        for row in rows:
-            raw = str(row["id"])
-            if raw.isdigit():
-                max_num = max(max_num, int(raw))
-        return str(max_num + 1)
+        self._engine.dispose()
 
     @staticmethod
-    def _row_to_user(row: sqlite3.Row) -> dict[str, Any]:
+    def _next_user_id(session: Session) -> str:
+        ids = session.scalars(select(_User.id))
+        return str(max((int(uid) for uid in ids if uid.isdigit()), default=0) + 1)
+
+    @staticmethod
+    def _row_to_user(row: _User) -> dict[str, Any]:
         return {
-            "id": str(row["id"]),
-            "canvas_user_id": str(row["canvas_user_id"]),
-            "login_id": str(row["login_id"]),
-            "display_name": str(row["display_name"]),
-            "is_admin": bool(row["is_admin"]),
-            "status": str(row["status"]),
-            "created_at": float(row["created_at"]),
-            "updated_at": float(row["updated_at"]),
+            "id": row.id,
+            "canvas_user_id": row.canvas_user_id,
+            "login_id": row.login_id,
+            "display_name": row.display_name,
+            "is_admin": row.is_admin,
+            "status": row.status,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
         }
+
+    @staticmethod
+    def _require_user(session: Session, user_id: str) -> _User:
+        user = session.get(_User, str(user_id))
+        if user is None:
+            raise KeyError(f"User not found: {user_id}")
+        return user
 
     # ------------------------------------------------------------------ users
 
@@ -155,6 +166,7 @@ class CentralDB:
         *,
         login_id: str = "",
         display_name: str = "",
+        canvas_base_url: str,
         canvas_token: str = "",
         initial_stt: int = DEFAULT_INITIAL_STT_SECONDS,
         initial_llm: int = DEFAULT_INITIAL_LLM_CREDITS,
@@ -164,249 +176,147 @@ class CentralDB:
         cid = str(canvas_user_id).strip()
         if not cid:
             raise ValueError("canvas_user_id must not be empty")
-        now = time.time()
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                existing = self._conn.execute(
-                    "SELECT * FROM users WHERE canvas_user_id = ?", (cid,)
-                ).fetchone()
-                if existing is None:
-                    uid = (
-                        validate_user_id(explicit_user_id)
-                        if explicit_user_id is not None
-                        else self._next_user_id_locked()
-                    )
-                    admin_flag = int(bool(is_admin)) if is_admin is not None else 0
-                    self._conn.execute(
-                        """
-                        INSERT INTO users (
-                            id, canvas_user_id, login_id, display_name,
-                            is_admin, status, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
-                        """,
-                        (
-                            uid,
-                            cid,
-                            login_id.strip(),
-                            display_name.strip() or login_id.strip() or f"User {uid}",
-                            admin_flag,
-                            now,
-                            now,
-                        ),
-                    )
-                    for bucket, amount in (
-                        ("stt", max(0, int(initial_stt))),
-                        ("llm", max(0, int(initial_llm))),
-                    ):
-                        self._conn.execute(
-                            """
-                            INSERT INTO credit_accounts (user_id, bucket, balance, updated_at)
-                            VALUES (?, ?, ?, ?)
-                            """,
-                            (uid, bucket, amount, now),
+        login = login_id.strip()
+        name = display_name.strip()
+        with transaction(self._engine, write=True) as session:
+            now = time.time()
+            user = session.scalar(
+                select(_User).where(
+                    _User.canvas_base_url == canvas_base_url,
+                    _User.canvas_user_id == cid,
+                )
+            )
+            if user is None:
+                uid = (
+                    validate_user_id(explicit_user_id)
+                    if explicit_user_id is not None
+                    else self._next_user_id(session)
+                )
+                user = _User(
+                    id=uid,
+                    canvas_base_url=canvas_base_url,
+                    canvas_user_id=cid,
+                    login_id=login,
+                    display_name=name or login or f"User {uid}",
+                    is_admin=bool(is_admin),
+                    status="active",
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(user)
+                session.flush()
+                for bucket, initial in (("stt", initial_stt), ("llm", initial_llm)):
+                    amount = max(0, int(initial))
+                    session.add(
+                        _CreditAccount(
+                            user_id=uid, bucket=bucket, balance=amount, updated_at=now
                         )
-                        self._conn.execute(
-                            """
-                            INSERT INTO credit_ledger (user_id, bucket, delta, reason, ref_key, created_at)
-                            VALUES (?, ?, ?, 'initial_grant', 'signup', ?)
-                            """,
-                            (uid, bucket, amount, now),
+                    )
+                    session.add(
+                        _CreditEntry(
+                            user_id=uid,
+                            bucket=bucket,
+                            delta=amount,
+                            reason="initial_grant",
+                            ref_key="signup",
+                            created_at=now,
                         )
-                else:
-                    uid = str(existing["id"])
-                    next_login = login_id.strip() or str(existing["login_id"])
-                    next_name = (
-                        display_name.strip()
-                        or str(existing["display_name"])
-                        or next_login
                     )
-                    admin_flag = (
-                        int(bool(is_admin))
-                        if is_admin is not None
-                        else int(existing["is_admin"])
-                    )
-                    self._conn.execute(
-                        """
-                        UPDATE users
-                        SET login_id = ?, display_name = ?, is_admin = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (next_login, next_name, admin_flag, now, uid),
-                    )
+            else:
+                user.login_id = login or user.login_id
+                user.display_name = name or user.display_name or user.login_id
+                if is_admin is not None:
+                    user.is_admin = bool(is_admin)
+                user.updated_at = now
 
-                if canvas_token:
-                    self._conn.execute(
-                        """
-                        INSERT INTO canvas_credentials (user_id, canvas_token, updated_at)
-                        VALUES (?, ?, ?)
-                        ON CONFLICT(user_id) DO UPDATE SET
-                            canvas_token = excluded.canvas_token,
-                            updated_at = excluded.updated_at
-                        """,
-                        (uid, canvas_token, now),
+            if canvas_token:
+                stmt = insert(_CanvasCredential).values(
+                    user_id=user.id,
+                    canvas_token=canvas_token,
+                    updated_at=now,
+                )
+                session.execute(
+                    stmt.on_conflict_do_update(
+                        index_elements=[_CanvasCredential.user_id],
+                        set_={
+                            _CanvasCredential.canvas_token: stmt.excluded.canvas_token,
+                            _CanvasCredential.updated_at: stmt.excluded.updated_at,
+                        },
                     )
-                user_row = self._conn.execute(
-                    "SELECT * FROM users WHERE id = ?", (uid,)
-                ).fetchone()
-                self._conn.execute("COMMIT")
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-        assert user_row is not None
-        return self._row_to_user(user_row)
+                )
+            return self._row_to_user(user)
 
     def get_user(self, user_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM users WHERE id = ?", (str(user_id),)
-            ).fetchone()
-        return self._row_to_user(row) if row is not None else None
+        with transaction(self._engine) as session:
+            user = session.get(_User, str(user_id))
+            return self._row_to_user(user) if user is not None else None
 
     def find_user(self, identifier: str) -> dict[str, Any] | None:
         needle = str(identifier).strip()
         if not needle:
             return None
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT * FROM users
-                WHERE id = ? OR canvas_user_id = ? OR login_id = ?
-                ORDER BY id ASC LIMIT 1
-                """,
-                (needle, needle, needle),
-            ).fetchone()
-        return self._row_to_user(row) if row is not None else None
+        with transaction(self._engine) as session:
+            user = session.get(_User, needle)
+            if user is None:
+                matches = session.scalars(
+                    select(_User)
+                    .where(
+                        or_(_User.canvas_user_id == needle, _User.login_id == needle)
+                    )
+                    .limit(2)
+                ).all()
+                if len(matches) != 1:
+                    return None
+                user = matches[0]
+            return self._row_to_user(user)
+            return self._row_to_user(user) if user is not None else None
 
     def list_users(self) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM users ORDER BY created_at ASC, id ASC"
-            ).fetchall()
-            balances_rows = self._conn.execute(
-                "SELECT user_id, bucket, balance FROM credit_accounts"
-            ).fetchall()
-        by_user: dict[str, dict[str, int]] = {}
-        for brow in balances_rows:
-            by_user.setdefault(str(brow["user_id"]), {})[str(brow["bucket"])] = int(
-                brow["balance"]
-            )
-        result = []
-        for row in rows:
-            user = self._row_to_user(row)
-            credits = by_user.get(user["id"], {})
-            user["credits"] = {
-                "stt": credits.get("stt", 0),
-                "llm": credits.get("llm", 0),
+        with transaction(self._engine) as session:
+            users = {
+                user.id: self._row_to_user(user) | {"credits": {"stt": 0, "llm": 0}}
+                for user in session.scalars(
+                    select(_User).order_by(_User.created_at, _User.id)
+                )
             }
-            result.append(user)
-        return result
+            for uid, bucket, balance in session.execute(
+                select(
+                    _CreditAccount.user_id,
+                    _CreditAccount.bucket,
+                    _CreditAccount.balance,
+                )
+            ):
+                users[uid]["credits"][bucket] = balance
+            return list(users.values())
+
+    @staticmethod
+    def _set_admin(session: Session, user_id: str, is_admin: bool) -> dict[str, Any]:
+        user = CentralDB._require_user(session, user_id)
+        user.is_admin = bool(is_admin)
+        user.updated_at = time.time()
+        return CentralDB._row_to_user(user)
 
     def set_admin(self, user_id: str, is_admin: bool) -> dict[str, Any]:
-        now = time.time()
-        with self._lock:
-            cur = self._conn.execute(
-                "UPDATE users SET is_admin = ?, updated_at = ? WHERE id = ?",
-                (int(bool(is_admin)), now, str(user_id)),
-            )
-            if cur.rowcount == 0:
-                raise KeyError(f"User not found: {user_id}")
-            row = self._conn.execute(
-                "SELECT * FROM users WHERE id = ?", (str(user_id),)
-            ).fetchone()
-        assert row is not None
-        return self._row_to_user(row)
+        with transaction(self._engine, write=True) as session:
+            return self._set_admin(session, user_id, is_admin)
 
     def set_user_status(self, user_id: str, status: str) -> dict[str, Any]:
         if status not in {"active", "disabled"}:
             raise ValueError("status must be 'active' or 'disabled'")
-        now = time.time()
-        with self._lock:
-            cur = self._conn.execute(
-                "UPDATE users SET status = ?, updated_at = ? WHERE id = ?",
-                (status, now, str(user_id)),
-            )
-            if cur.rowcount == 0:
-                raise KeyError(f"User not found: {user_id}")
-            row = self._conn.execute(
-                "SELECT * FROM users WHERE id = ?", (str(user_id),)
-            ).fetchone()
-        assert row is not None
-        return self._row_to_user(row)
+        with transaction(self._engine, write=True) as session:
+            user = self._require_user(session, user_id)
+            user.status = status
+            user.updated_at = time.time()
+            return self._row_to_user(user)
 
-    def get_canvas_token(self, user_id: str) -> str | None:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT canvas_token FROM canvas_credentials WHERE user_id = ?",
-                (str(user_id),),
-            ).fetchone()
-        return str(row["canvas_token"]) if row is not None else None
-
-    # --------------------------------------------------------------- sessions
-
-    def create_session(
-        self,
-        token_hash: str,
-        user_id: str,
-        *,
-        ttl_seconds: float = 7 * 86400.0,
-        now: float | None = None,
-    ) -> dict[str, Any]:
-        ts = time.time() if now is None else float(now)
-        expires_at = ts + max(1.0, float(ttl_seconds))
-        with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO auth_sessions (token_hash, user_id, expires_at, created_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (token_hash, str(user_id), expires_at, ts),
-            )
-        return {
-            "token_hash": token_hash,
-            "user_id": str(user_id),
-            "expires_at": expires_at,
-            "created_at": ts,
-        }
-
-    def get_session_user(
-        self, token_hash: str, *, now: float | None = None
-    ) -> dict[str, Any] | None:
-        ts = time.time() if now is None else float(now)
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT s.expires_at, u.*
-                FROM auth_sessions s
-                JOIN users u ON u.id = s.user_id
-                WHERE s.token_hash = ?
-                """,
-                (token_hash,),
-            ).fetchone()
-            if row is None:
-                return None
-            if float(row["expires_at"]) <= ts:
-                self._conn.execute(
-                    "DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,)
-                )
-                return None
-            if str(row["status"]) != "active":
-                return None
-            return self._row_to_user(row)
-
-    def delete_session(self, token_hash: str) -> bool:
-        with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,)
-            )
-            return cur.rowcount > 0
-
-    def delete_user_sessions(self, user_id: str) -> int:
-        with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM auth_sessions WHERE user_id = ?", (str(user_id),)
-            )
-            return cur.rowcount
+    def get_canvas_credentials(self, user_id: str) -> tuple[str, str] | None:
+        with transaction(self._engine) as session:
+            row = session.execute(
+                select(_User.canvas_base_url, _CanvasCredential.canvas_token)
+                .join(_CanvasCredential)
+                .where(_User.id == user_id)
+            ).one_or_none()
+            return tuple(row) if row else None
 
     # --------------------------------------------------------- scope registry
 
@@ -419,113 +329,149 @@ class CentralDB:
     ) -> None:
         if scope_kind not in {"class", "course"}:
             raise ValueError(f"Unsupported scope_kind: {scope_kind!r}")
-        now = time.time()
-        payload = json.dumps(meta or {}, ensure_ascii=False)
-        with self._lock:
-            user_exists = self._conn.execute(
-                "SELECT 1 FROM users WHERE id = ?", (str(user_id),)
-            ).fetchone()
-            if user_exists is None:
-                return
-            self._conn.execute(
-                """
-                INSERT INTO user_scopes (user_id, scope_kind, scope_id, meta_json, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(user_id, scope_kind, scope_id) DO UPDATE SET
-                    meta_json = excluded.meta_json
-                """,
-                (str(user_id), scope_kind, str(scope_id), payload, now),
+        with transaction(self._engine, write=True) as session:
+            uid = str(user_id)
+            if session.scalar(select(_User.id).where(_User.id == uid)) is not None:
+                self._register_scope(session, uid, scope_kind, scope_id, meta)
+
+    @staticmethod
+    def _register_scope(
+        session: Session,
+        user_id: str,
+        scope_kind: str,
+        scope_id: str,
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        stmt = insert(_UserScope).values(
+            user_id=str(user_id),
+            scope_kind=scope_kind,
+            scope_id=str(scope_id),
+            meta_json=meta or {},
+            created_at=time.time(),
+        )
+        session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[
+                    _UserScope.user_id,
+                    _UserScope.scope_kind,
+                    _UserScope.scope_id,
+                ],
+                set_={_UserScope.meta_json: stmt.excluded.meta_json},
             )
+        )
 
     def owns_scope(self, user_id: str, scope_kind: str, scope_id: str) -> bool:
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT 1 FROM user_scopes
-                WHERE user_id = ? AND scope_kind = ? AND scope_id = ?
-                """,
-                (str(user_id), scope_kind, str(scope_id)),
-            ).fetchone()
-        return row is not None
+        with transaction(self._engine) as session:
+            owner = session.scalar(
+                select(_UserScope.user_id).where(
+                    _UserScope.user_id == str(user_id),
+                    _UserScope.scope_kind == scope_kind,
+                    _UserScope.scope_id == str(scope_id),
+                )
+            )
+            return owner is not None
 
     def scope_owned_by_others(
         self, user_id: str, scope_kind: str, scope_id: str
     ) -> bool:
-        with self._lock:
-            own = self._conn.execute(
-                """
-                SELECT 1 FROM user_scopes
-                WHERE user_id = ? AND scope_kind = ? AND scope_id = ?
-                """,
-                (str(user_id), scope_kind, str(scope_id)),
-            ).fetchone()
-            if own is not None:
-                return False
-            other = self._conn.execute(
-                """
-                SELECT 1 FROM user_scopes
-                WHERE scope_kind = ? AND scope_id = ? AND user_id != ?
-                LIMIT 1
-                """,
-                (scope_kind, str(scope_id), str(user_id)),
-            ).fetchone()
-        return other is not None
+        # Prefer the caller's own registration when a scope has several owners.
+        own = _UserScope.user_id == str(user_id)
+        stmt = (
+            select(own)
+            .where(
+                _UserScope.scope_kind == scope_kind,
+                _UserScope.scope_id == str(scope_id),
+            )
+            .order_by(own.desc())
+            .limit(1)
+        )
+        with transaction(self._engine) as session:
+            return session.scalar(stmt) is False
 
     def list_scopes(
         self, user_id: str, *, scope_kind: str | None = None
     ) -> list[dict[str, Any]]:
-        with self._lock:
-            if scope_kind:
-                rows = self._conn.execute(
-                    """
-                    SELECT scope_kind, scope_id, meta_json, created_at
-                    FROM user_scopes
-                    WHERE user_id = ? AND scope_kind = ?
-                    ORDER BY created_at ASC
-                    """,
-                    (str(user_id), scope_kind),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    """
-                    SELECT scope_kind, scope_id, meta_json, created_at
-                    FROM user_scopes
-                    WHERE user_id = ?
-                    ORDER BY created_at ASC
-                    """,
-                    (str(user_id),),
-                ).fetchall()
-        return [
-            {
-                "scope_kind": str(row["scope_kind"]),
-                "scope_id": str(row["scope_id"]),
-                "meta": json.loads(row["meta_json"] or "{}"),
-                "created_at": float(row["created_at"]),
-            }
-            for row in rows
-        ]
+        stmt = select(_UserScope).where(_UserScope.user_id == str(user_id))
+        if scope_kind:
+            stmt = stmt.where(_UserScope.scope_kind == scope_kind)
+        with transaction(self._engine) as session:
+            return [
+                {
+                    "scope_kind": scope.scope_kind,
+                    "scope_id": scope.scope_id,
+                    "meta": scope.meta_json,
+                    "created_at": scope.created_at,
+                }
+                for scope in session.scalars(stmt.order_by(_UserScope.created_at))
+            ]
 
     # ------------------------------------------------------- credit & ledger
 
     def get_balances(self, user_id: str) -> dict[str, int]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT bucket, balance FROM credit_accounts WHERE user_id = ?",
-                (str(user_id),),
-            ).fetchall()
-        balances = {"stt": 0, "llm": 0}
-        for row in rows:
-            balances[str(row["bucket"])] = int(row["balance"])
-        return balances
+        with transaction(self._engine) as session:
+            balances = {"stt": 0, "llm": 0}
+            for bucket, balance in session.execute(
+                select(_CreditAccount.bucket, _CreditAccount.balance).where(
+                    _CreditAccount.user_id == str(user_id)
+                )
+            ):
+                balances[bucket] = balance
+            return balances
 
     def get_balance(self, user_id: str, bucket: str) -> int:
         _validate_bucket(bucket)
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT balance FROM credit_accounts WHERE user_id = ? AND bucket = ?",
-                (str(user_id), bucket),
-            ).fetchone()
-        return int(row["balance"]) if row is not None else 0
+        with transaction(self._engine) as session:
+            return (
+                session.scalar(
+                    select(_CreditAccount.balance).where(
+                        _CreditAccount.user_id == str(user_id),
+                        _CreditAccount.bucket == bucket,
+                    )
+                )
+                or 0
+            )
+
+    @staticmethod
+    def _change_balance(
+        session: Session,
+        uid: str,
+        bucket: str,
+        amount: int,
+        *,
+        absolute: bool,
+        reason: str,
+        ref_key: str,
+        allow_clamp_zero: bool = False,
+    ) -> int:
+        account = session.get(_CreditAccount, (uid, bucket))
+        now = time.time()
+        if account is None:
+            CentralDB._require_user(session, uid)
+            account = _CreditAccount(
+                user_id=uid, bucket=bucket, balance=0, updated_at=now
+            )
+            session.add(account)
+
+        current = account.balance
+        delta = amount - current if absolute else amount
+        if current + delta < 0:
+            if not allow_clamp_zero:
+                raise InsufficientCreditsError(bucket, current, -delta)
+            delta = -current
+        if absolute or delta:
+            account.balance = current + delta
+            account.updated_at = now
+            session.add(
+                _CreditEntry(
+                    user_id=uid,
+                    bucket=bucket,
+                    delta=delta,
+                    reason=reason,
+                    ref_key=ref_key,
+                    created_at=now,
+                )
+            )
+        return account.balance
 
     def adjust_credits(
         self,
@@ -538,63 +484,17 @@ class CentralDB:
         allow_clamp_zero: bool = False,
     ) -> int:
         _validate_bucket(bucket)
-        delta_int = int(delta)
-        now = time.time()
-        uid = str(user_id)
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = self._conn.execute(
-                    "SELECT balance FROM credit_accounts WHERE user_id = ? AND bucket = ?",
-                    (uid, bucket),
-                ).fetchone()
-                if row is None:
-                    user_exists = self._conn.execute(
-                        "SELECT 1 FROM users WHERE id = ?", (uid,)
-                    ).fetchone()
-                    if user_exists is None:
-                        raise KeyError(f"User not found: {uid}")
-                    current = 0
-                    self._conn.execute(
-                        """
-                        INSERT INTO credit_accounts (user_id, bucket, balance, updated_at)
-                        VALUES (?, ?, 0, ?)
-                        """,
-                        (uid, bucket, now),
-                    )
-                else:
-                    current = int(row["balance"])
-
-                effective_delta = delta_int
-                if current + effective_delta < 0:
-                    if allow_clamp_zero:
-                        effective_delta = -current
-                    else:
-                        raise InsufficientCreditsError(bucket, current, -delta_int)
-
-                new_balance = current + effective_delta
-                if effective_delta != 0:
-                    self._conn.execute(
-                        """
-                        UPDATE credit_accounts
-                        SET balance = ?, updated_at = ?
-                        WHERE user_id = ? AND bucket = ?
-                        """,
-                        (new_balance, now, uid, bucket),
-                    )
-                    self._conn.execute(
-                        """
-                        INSERT INTO credit_ledger (
-                            user_id, bucket, delta, reason, ref_key, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        (uid, bucket, effective_delta, reason, ref_key, now),
-                    )
-                self._conn.execute("COMMIT")
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-        return new_balance
+        with transaction(self._engine, write=True) as session:
+            return self._change_balance(
+                session,
+                str(user_id),
+                bucket,
+                int(delta),
+                absolute=False,
+                reason=reason,
+                ref_key=ref_key,
+                allow_clamp_zero=allow_clamp_zero,
+            )
 
     def set_credits(
         self,
@@ -609,53 +509,16 @@ class CentralDB:
         target = int(target_balance)
         if target < 0:
             raise ValueError("Target credit balance cannot be negative")
-        now = time.time()
-        uid = str(user_id)
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = self._conn.execute(
-                    "SELECT balance FROM credit_accounts WHERE user_id = ? AND bucket = ?",
-                    (uid, bucket),
-                ).fetchone()
-                if row is None:
-                    user_exists = self._conn.execute(
-                        "SELECT 1 FROM users WHERE id = ?", (uid,)
-                    ).fetchone()
-                    if user_exists is None:
-                        raise KeyError(f"User not found: {uid}")
-                    current = 0
-                    self._conn.execute(
-                        """
-                        INSERT INTO credit_accounts (user_id, bucket, balance, updated_at)
-                        VALUES (?, ?, 0, ?)
-                        """,
-                        (uid, bucket, now),
-                    )
-                else:
-                    current = int(row["balance"])
-                delta = target - current
-                self._conn.execute(
-                    """
-                    UPDATE credit_accounts
-                    SET balance = ?, updated_at = ?
-                    WHERE user_id = ? AND bucket = ?
-                    """,
-                    (target, now, uid, bucket),
-                )
-                self._conn.execute(
-                    """
-                    INSERT INTO credit_ledger (
-                        user_id, bucket, delta, reason, ref_key, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (uid, bucket, delta, reason, ref_key, now),
-                )
-                self._conn.execute("COMMIT")
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-        return target
+        with transaction(self._engine, write=True) as session:
+            return self._change_balance(
+                session,
+                str(user_id),
+                bucket,
+                target,
+                absolute=True,
+                reason=reason,
+                ref_key=ref_key,
+            )
 
     def list_ledger(
         self,
@@ -664,42 +527,25 @@ class CentralDB:
         bucket: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
+        stmt = select(_CreditEntry).where(_CreditEntry.user_id == str(user_id))
         if bucket is not None:
             _validate_bucket(bucket)
+            stmt = stmt.where(_CreditEntry.bucket == bucket)
         cap = max(1, min(1000, int(limit)))
-        with self._lock:
-            if bucket is not None:
-                rows = self._conn.execute(
-                    """
-                    SELECT id, user_id, bucket, delta, reason, ref_key, created_at
-                    FROM credit_ledger
-                    WHERE user_id = ? AND bucket = ?
-                    ORDER BY id DESC LIMIT ?
-                    """,
-                    (str(user_id), bucket, cap),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    """
-                    SELECT id, user_id, bucket, delta, reason, ref_key, created_at
-                    FROM credit_ledger
-                    WHERE user_id = ?
-                    ORDER BY id DESC LIMIT ?
-                    """,
-                    (str(user_id), cap),
-                ).fetchall()
-        return [
-            {
-                "id": int(row["id"]),
-                "user_id": str(row["user_id"]),
-                "bucket": str(row["bucket"]),
-                "delta": int(row["delta"]),
-                "reason": str(row["reason"]),
-                "ref_key": str(row["ref_key"]),
-                "created_at": float(row["created_at"]),
-            }
-            for row in rows
-        ]
+        stmt = stmt.order_by(_CreditEntry.id.desc()).limit(cap)
+        with transaction(self._engine) as session:
+            return [
+                {
+                    "id": entry.id,
+                    "user_id": entry.user_id,
+                    "bucket": entry.bucket,
+                    "delta": entry.delta,
+                    "reason": entry.reason,
+                    "ref_key": entry.ref_key,
+                    "created_at": entry.created_at,
+                }
+                for entry in session.scalars(stmt)
+            ]
 
 
 __all__ = [

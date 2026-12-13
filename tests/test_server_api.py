@@ -172,7 +172,6 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
             for item in group["items"]
         }
         for keys in (
-            ["input.canvas_base_url", "input.canvas_token"],
             [
                 "learning.embedding_base_url",
                 "learning.embedding_api_key",

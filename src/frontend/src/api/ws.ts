@@ -1,4 +1,5 @@
-import type { WsEvent } from "./schemas";
+import { ApiError, requestJson } from "./client";
+import type { AuthSessionResponse, WsEvent } from "./schemas";
 
 export type WsHandler = (event: WsEvent) => void;
 
@@ -8,7 +9,10 @@ export class WsClient {
   private static reconnectTimer: number | null = null;
   private static readonly clients = new Set<WsClient>();
   private readonly handlers = new Set<WsHandler>();
-  constructor(private readonly onConnectionChange?: (connected: boolean) => void) {}
+  constructor(
+    private readonly onConnectionChange?: (connected: boolean) => void,
+    private readonly canReconnect?: (userId: string) => boolean,
+  ) {}
 
   connect(): void {
     if (WsClient.clients.has(this)) return;
@@ -60,9 +64,24 @@ export class WsClient {
     if (WsClient.reconnectTimer !== null) return;
     const delay = WsClient.retryMs;
     WsClient.retryMs = Math.min(WsClient.retryMs * 2, 30_000);
-    WsClient.reconnectTimer = window.setTimeout(() => {
+    const timer = window.setTimeout(async () => {
+      let session: AuthSessionResponse;
+      try {
+        session = await requestJson<AuthSessionResponse>("GET", "/api/auth/me");
+      } catch (error) {
+        if (WsClient.reconnectTimer !== timer) return;
+        WsClient.reconnectTimer = null;
+        if (error instanceof ApiError && error.status === 401) return;
+        WsClient.scheduleReconnect();
+        return;
+      }
+      if (WsClient.reconnectTimer !== timer) return;
       WsClient.reconnectTimer = null;
-      WsClient.open();
+      for (const client of WsClient.clients) {
+        if (client.canReconnect?.(session.user.id) === false) return;
+      }
+      if (WsClient.clients.size && !WsClient.socket) WsClient.open();
     }, delay);
+    WsClient.reconnectTimer = timer;
   }
 }
