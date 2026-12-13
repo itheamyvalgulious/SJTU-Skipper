@@ -179,6 +179,9 @@ class NotesPipeline:
                     options=options,
                     section=section,
                     order=order,
+                    scope="server"
+                    if key in ("max_subagents", "review_max_rounds")
+                    else "user",
                     visible_when=("notes.chunks_enabled", (True,))
                     if key
                     in ("chunk_seconds", "overlap_seconds", "chunk_system_prompt")

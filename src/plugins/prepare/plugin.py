@@ -18,6 +18,7 @@ _PREPARE_SETTINGS = [
         type=SettingType.FLOAT,
         default=4.0,
         group="媒体处理",
+        scope="server",
     ),
     SettingsSpec(
         key="prepare.download_chunk_seconds",
@@ -25,6 +26,7 @@ _PREPARE_SETTINGS = [
         type=SettingType.INT,
         default=120,
         group="媒体处理",
+        scope="server",
     ),
 ]
 

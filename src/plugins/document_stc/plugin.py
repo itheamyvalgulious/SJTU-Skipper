@@ -79,6 +79,7 @@ class DocumentSTCPlugin(Plugin):
                 default=True,
                 group="文稿检查",
                 order=120,
+                scope="server",
             ),
             plugin_id=self.id,
         )
@@ -93,6 +94,7 @@ class DocumentSTCPlugin(Plugin):
                 group="文稿检查",
                 description="JSON 数组，每项包含 avoid、type、why、use．保存后下次检查生效．",
                 order=121,
+                scope="server",
             ),
             plugin_id=self.id,
         )

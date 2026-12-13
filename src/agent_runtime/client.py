@@ -59,10 +59,20 @@ _DEFAULT_PLATFORM_ROLES: dict[str, str] = {"default": "deepseek/deepseek-flash:h
 
 
 class RuntimeClient:
-    def __init__(self, data_dir: Path, *, settings=None, telemetry=None):
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        settings=None,
+        telemetry=None,
+        platform_llm: Mapping[str, Any] | None = None,
+    ):
         self.data_dir = Path(data_dir).resolve()
         self._settings = settings
         self._telemetry = telemetry
+        self._platform_llm_config: dict[str, Any] = (
+            deepcopy(dict(platform_llm)) if isinstance(platform_llm, Mapping) else {}
+        )
         self._shared_dir: Path | None = None
         self._reader: threading.Thread | None = None
         self._process = None
@@ -330,17 +340,48 @@ class RuntimeClient:
         return self._ensure_shared_dir() / "platform_llm.json"
 
     def _load_saved_credentials(self) -> dict[str, Any]:
-        for path in (self._auth_json_path(), self.data_dir / "auth.json"):
-            if path.is_file():
-                try:
-                    return dict(
-                        (json.loads(path.read_text("utf-8")) or {}).get("llm") or {}
-                    )
-                except (OSError, ValueError):
-                    continue
+        path = self._auth_json_path()
+        if path.is_file():
+            try:
+                return dict((json.loads(path.read_text("utf-8")) or {}).get("llm") or {})
+            except (OSError, ValueError):
+                return {}
         return {}
 
-    def _load_platform_llm(self) -> tuple[dict[str, Any], dict[str, str]]:
+    def _build_platform_llm_from_config(
+        self, cfg: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, str], str]:
+        pid = str(cfg.get("provider_id") or "platform").strip() or "platform"
+        base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
+        api = str(cfg.get("api") or "openai-completions").strip() or "openai-completions"
+        api_key = str(cfg.get("api_key") or "").strip()
+        raw_models = cfg.get("models")
+        models_list = deepcopy(list(raw_models)) if isinstance(raw_models, list) else []
+        raw_roles = cfg.get("roles")
+        roles = (
+            {str(k): str(v) for k, v in raw_roles.items() if str(k).strip() and str(v).strip()}
+            if isinstance(raw_roles, Mapping)
+            else {}
+        )
+        if base_url and models_list:
+            models = {
+                "providers": {
+                    pid: {
+                        "baseUrl": base_url,
+                        "api": api,
+                        "auth": "apiKey",
+                        "models": models_list,
+                    }
+                }
+            }
+            if "default" not in roles:
+                first_id = str(models_list[0].get("id") or "").strip()
+                if first_id:
+                    roles["default"] = f"{pid}/{first_id}"
+            return models, (roles or dict(_DEFAULT_PLATFORM_ROLES)), api_key
+        return {}, {}, api_key
+
+    def _load_platform_llm_record(self) -> dict[str, Any]:
         pfile = self._platform_llm_path()
         if pfile.is_file():
             try:
@@ -350,29 +391,159 @@ class RuntimeClient:
                 if isinstance(models, dict) and isinstance(
                     models.get("providers"), dict
                 ):
-                    return deepcopy(models), dict(roles or _DEFAULT_PLATFORM_ROLES)
+                    return {
+                        "provider_id": str(raw.get("provider_id") or "").strip(),
+                        "api_key": str(raw.get("api_key") or "").strip(),
+                        "models": deepcopy(models),
+                        "roles": dict(roles or _DEFAULT_PLATFORM_ROLES),
+                    }
             except (OSError, ValueError):
                 pass
-        default_store = self._settings_store(DEFAULT_USER_ID)
-        d_models = default_store.get("llm.models")
-        d_roles = default_store.get("llm.roles")
-        if isinstance(d_models, dict) and isinstance(d_models.get("providers"), dict):
-            return deepcopy(d_models), dict(d_roles or _DEFAULT_PLATFORM_ROLES)
-        return deepcopy(_DEFAULT_PLATFORM_MODELS), dict(_DEFAULT_PLATFORM_ROLES)
+        if self._platform_llm_config:
+            models, roles, api_key = self._build_platform_llm_from_config(
+                self._platform_llm_config
+            )
+            if models:
+                return {
+                    "provider_id": str(
+                        self._platform_llm_config.get("provider_id") or "platform"
+                    ).strip()
+                    or "platform",
+                    "api_key": api_key,
+                    "models": models,
+                    "roles": roles,
+                }
+        return {
+            "provider_id": "deepseek",
+            "api_key": "",
+            "models": deepcopy(_DEFAULT_PLATFORM_MODELS),
+            "roles": dict(_DEFAULT_PLATFORM_ROLES),
+        }
+
+    def _load_platform_llm(self) -> tuple[dict[str, Any], dict[str, str]]:
+        rec = self._load_platform_llm_record()
+        return deepcopy(rec["models"]), dict(rec["roles"])
 
     def _save_platform_llm(
-        self, models: Mapping[str, Any], roles: Mapping[str, str]
+        self,
+        models: Mapping[str, Any],
+        roles: Mapping[str, str],
+        *,
+        provider_id: str | None = None,
+        api_key: str | None = None,
     ) -> None:
         pfile = self._platform_llm_path()
+        prev_key = ""
+        prev_pid = ""
+        if pfile.is_file():
+            try:
+                old = json.loads(pfile.read_text("utf-8"))
+                prev_key = str(old.get("api_key") or "").strip()
+                prev_pid = str(old.get("provider_id") or "").strip()
+            except (OSError, ValueError):
+                pass
+        elif self._platform_llm_config:
+            prev_key = str(self._platform_llm_config.get("api_key") or "").strip()
+            prev_pid = str(self._platform_llm_config.get("provider_id") or "").strip()
+        providers = dict(models.get("providers") or {})
+        resolved_pid = (
+            (provider_id or "").strip()
+            or prev_pid
+            or next(iter(providers), "platform")
+        )
+        resolved_key = prev_key if api_key is None else str(api_key).strip()
         pfile.write_text(
             json.dumps(
-                {"models": dict(models), "roles": dict(roles)},
+                {
+                    "provider_id": resolved_pid,
+                    "api_key": resolved_key,
+                    "models": dict(models),
+                    "roles": dict(roles),
+                },
                 ensure_ascii=False,
                 indent=2,
             ),
             encoding="utf-8",
         )
         pfile.chmod(0o600)
+
+    def get_platform_llm(self) -> dict[str, Any]:
+        rec = self._load_platform_llm_record()
+        providers = dict((rec["models"] or {}).get("providers") or {})
+        pid = rec.get("provider_id") or next(iter(providers), "platform")
+        pdef = dict(providers.get(pid) or {})
+        creds = self._load_saved_credentials()
+        has_cred = bool(rec.get("api_key")) or bool(
+            isinstance(creds.get(pid), Mapping) and str(creds[pid].get("key") or "").strip()
+        )
+        return {
+            "provider_id": pid,
+            "base_url": str(pdef.get("baseUrl") or ""),
+            "api": str(pdef.get("api") or "openai-completions"),
+            "api_key_configured": has_cred,
+            "models": deepcopy(rec["models"]),
+            "roles": dict(rec["roles"]),
+        }
+
+    def update_platform_llm(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        rec = self._load_platform_llm_record()
+        providers = deepcopy(dict((rec["models"] or {}).get("providers") or {}))
+        pid = str(payload.get("provider_id") or rec.get("provider_id") or "platform").strip() or "platform"
+        current_pdef = dict(providers.get(pid) or {})
+        raw_models = payload.get("models")
+        if isinstance(raw_models, Mapping) and isinstance(raw_models.get("providers"), Mapping):
+            next_models = deepcopy(dict(raw_models))
+        else:
+            next_pdef = {
+                **current_pdef,
+                "baseUrl": str(
+                    payload.get("base_url") or current_pdef.get("baseUrl") or ""
+                ).strip().rstrip("/"),
+                "api": str(
+                    payload.get("api") or current_pdef.get("api") or "openai-completions"
+                ).strip(),
+                "auth": str(current_pdef.get("auth") or "apiKey"),
+                "models": deepcopy(
+                    list(payload.get("provider_models"))
+                    if isinstance(payload.get("provider_models"), list)
+                    else list(current_pdef.get("models") or [])
+                ),
+            }
+            if not next_pdef["baseUrl"]:
+                raise ValueError("base_url 不能为空")
+            if not next_pdef["models"]:
+                raise ValueError("至少需要配置一个模型")
+            providers[pid] = next_pdef
+            next_models = {"providers": providers}
+        raw_roles = payload.get("roles")
+        next_roles = (
+            {str(k): str(v) for k, v in raw_roles.items() if str(k).strip() and str(v).strip()}
+            if isinstance(raw_roles, Mapping)
+            else dict(rec["roles"])
+        )
+        raw_key = payload.get("api_key")
+        next_key: str | None = (
+            str(raw_key).strip()
+            if isinstance(raw_key, str) and raw_key.strip()
+            else None
+        )
+        self._save_platform_llm(
+            next_models,
+            next_roles,
+            provider_id=pid,
+            api_key=next_key,
+        )
+        with self._byok_lock:
+            merged = self._collect_all_multi_user_providers(next_models)
+            prev_suppress = self._suppress_settings_persist
+            self._suppress_settings_persist = True
+            try:
+                if next_key is not None:
+                    self._raw_call(IPCMethod.CREDENTIALS, provider=pid, key=next_key)
+                self._raw_call(IPCMethod.CONFIGURE, models=merged, roles=next_roles)
+            finally:
+                self._suppress_settings_persist = prev_suppress
+        return self.get_platform_llm()
 
     def _settings_store(self, uid: str | None = None):
         from plugins.settings.store import SettingsStore
@@ -461,9 +632,16 @@ class RuntimeClient:
         return merged_cfg
 
     def _bootstrap(self):
-        platform_models, platform_roles = self._load_platform_llm()
+        rec = self._load_platform_llm_record()
+        platform_models = deepcopy(rec["models"])
+        platform_roles = dict(rec["roles"])
         merged_models = self._collect_all_multi_user_providers(platform_models)
         creds = self._load_saved_credentials()
+        if rec.get("api_key") and rec.get("provider_id"):
+            creds[str(rec["provider_id"])] = {
+                "type": "api_key",
+                "key": str(rec["api_key"]),
+            }
         with self._roles_lock, user_context(DEFAULT_USER_ID):
             saved = self._load_role_selectors()
             bootstrap: dict[str, Any] = {

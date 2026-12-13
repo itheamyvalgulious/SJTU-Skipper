@@ -6,7 +6,7 @@ import json
 import math
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 
 class SettingType(StrEnum):
@@ -128,10 +128,13 @@ class SettingsSpec:
     action: str = ""
     button_label: str = ""
     secret: bool = False
+    scope: Literal["user", "server"] = "user"
 
     def __post_init__(self) -> None:
         if not isinstance(self.type, SettingType):
             raise TypeError(f"unsupported setting type {self.type!r}")
+        if self.scope not in ("user", "server"):
+            raise ValueError(f"unsupported setting scope {self.scope!r}")
         if not self.key:
             raise ValueError("setting key is required")
 

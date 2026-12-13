@@ -71,6 +71,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         section="STT 提供方",
         order=20,
         visible_when=("stt.provider", ("compatible",)),
+        scope="server",
     ),
     SettingsSpec(
         key="stt.api_key",
@@ -103,6 +104,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         section="STT 提供方",
         order=40,
         visible_when=("stt.provider", ("google",)),
+        scope="server",
     ),
     SettingsSpec(
         key="stt.google.project_id",
@@ -184,6 +186,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="STT",
         section="语音转写",
         order=100,
+        scope="server",
     ),
     SettingsSpec(
         key="stt.google.model",
@@ -255,6 +258,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="STT",
         section="请求限制",
         order=200,
+        scope="server",
     ),
     SettingsSpec(
         key="stt.max_attempts",
@@ -264,6 +268,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="STT",
         section="请求限制",
         order=210,
+        scope="server",
     ),
     SettingsSpec(
         key="stt.tencent.poll_interval",
@@ -274,6 +279,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         section="请求限制",
         order=220,
         visible_when=("stt.provider", ("tencent_asr",)),
+        scope="server",
     ),
 ]
 
@@ -325,19 +331,11 @@ class STTPlugin(Plugin):
         return bool(self._setting("stt.enabled"))
 
     def is_byok(self) -> bool:
-        """Return True when the active user supplies their own STT endpoint or cloud BYOK key."""
+        """Return True when the active user supplies an external STT provider or compatible API key."""
         provider_name = str(self._setting("stt.provider") or "compatible").strip()
         if provider_name != "compatible":
             return True
-        api_key = str(self._setting("stt.api_key") or "").strip()
-        if api_key:
-            return True
-        server_url = (
-            str(self._setting("stt.server_url") or DEFAULT_SERVER_URL)
-            .strip()
-            .rstrip("/")
-        )
-        return bool(server_url) and server_url != DEFAULT_SERVER_URL.rstrip("/")
+        return bool(str(self._setting("stt.api_key") or "").strip())
 
     def _quota(self) -> Any:
         return self._ctx.service("quota")

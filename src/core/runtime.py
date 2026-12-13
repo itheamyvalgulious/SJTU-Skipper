@@ -225,6 +225,7 @@ def build_runtime(
     )
     services.register("central_db", central_db, plugin_id="<injected>")
     services.register("quota", quota, plugin_id="<injected>")
+    services.register("app_config", config, plugin_id="<injected>")
 
     default_sender = email_sender or build_smtp_sender(
         SmtpConfig(
@@ -247,6 +248,11 @@ def build_runtime(
         default_canvas_base_url=config.canvas_base_url,
         email_sender=default_sender,
         email_subject=config.email_subject,
+        email_code_ttl_seconds=config.email_code_ttl_seconds,
+        email_resend_cooldown_seconds=config.email_resend_cooldown_seconds,
+        email_max_attempts=config.email_max_attempts,
+        admin_username=config.admin_username,
+        admin_password=config.admin_password,
     )
     services.register("auth", auth, plugin_id="<injected>")
 
@@ -292,6 +298,7 @@ def build_runtime(
                 type=SettingType.INT,
                 default=definition.default_limit,
                 group="任务配额",
+                scope="server",
             ),
             plugin_id=definition.owner,
         )

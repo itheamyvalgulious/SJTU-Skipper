@@ -10,6 +10,7 @@ secret masking and change notification on top.
 from __future__ import annotations
 
 import collections
+from dataclasses import replace
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from core.context import require_user_id, validate_user_id
 from core.settings_spec import SECRET_MASK, SettingsSpec
@@ -251,6 +252,9 @@ class SettingsService:
         self,
         store: SettingsStore | UserSettingsStoreRegistry,
         *,
+        server_store: SettingsStore | None = None,
+        server_defaults: Mapping[str, Any] | None = None,
+        user_defaults: Mapping[str, Any] | None = None,
         emit: Callable[..., Any] | None = None,
         logger_: logging.Logger | None = None,
         seed_env: bool = True,
@@ -259,6 +263,17 @@ class SettingsService:
         self._emit = emit
         self._logger = logger_ or logger
         self._seed_env = seed_env
+        if server_store is not None:
+            self._server_store = server_store
+        elif isinstance(store, UserSettingsStoreRegistry):
+            self._server_store = SettingsStore(
+                store.users_dir.parent / "server_settings.json",
+                logger_=self._logger,
+            )
+        else:
+            self._server_store = store
+        self._server_defaults: dict[str, Any] = dict(server_defaults or {})
+        self._user_defaults: dict[str, Any] = dict(user_defaults or {})
         self._specs: dict[str, SettingsSpec] = {}
         self._owners: dict[str, str] = {}
         self._listeners: list[Listener] = []
@@ -270,11 +285,22 @@ class SettingsService:
             return self._store.store_for(user_id)
         return self._store
 
-    def specs(self) -> list[SettingsSpec]:
-        with self._lock:
-            return sorted(self._specs.values(), key=lambda s: (s.group, s.order, s.key))
+    @property
+    def server_store(self) -> SettingsStore:
+        return self._server_store
 
-    def schema(self) -> list[dict[str, Any]]:
+    def specs(
+        self, *, scope: Literal["user", "server"] | None = None
+    ) -> list[SettingsSpec]:
+        with self._lock:
+            items = list(self._specs.values())
+        if scope is not None:
+            items = [spec for spec in items if spec.scope == scope]
+        return sorted(items, key=lambda s: (s.group, s.order, s.key))
+
+    def schema(
+        self, *, scope: Literal["user", "server"] | None = None
+    ) -> list[dict[str, Any]]:
         return [
             {
                 "key": spec.key,
@@ -300,20 +326,60 @@ class SettingsService:
                     else None
                 ),
             }
-            for spec in self.specs()
+            for spec in self.specs(scope=scope)
         ]
 
-    def update_values(self, values: Mapping[str, Any]) -> dict[str, Any]:
-        return self.set_many(values)
+    def update_values(
+        self,
+        values: Mapping[str, Any],
+        *,
+        scope: Literal["user", "server"] | None = None,
+    ) -> dict[str, Any]:
+        return self.set_many(values, scope=scope)
+
+    def update_server_values(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        return self.set_many(values, scope="server")
 
     def get_spec(self, key: str) -> SettingsSpec | None:
         with self._lock:
             return self._specs.get(key)
 
-    def _all_keys(self) -> list[str]:
+    def _all_keys(
+        self, *, scope: Literal["user", "server"] | None = None
+    ) -> list[str]:
         with self._lock:
-            declared = list(self._specs)
-        return list(dict.fromkeys([*sorted(declared), *self._store.keys()]))
+            all_specs = dict(self._specs)
+        declared = [
+            spec.key
+            for spec in sorted(
+                all_specs.values(), key=lambda s: (s.group, s.order, s.key)
+            )
+            if scope is None or spec.scope == scope
+        ]
+        if scope == "server":
+            extra = (
+                [
+                    key
+                    for key in self._server_store.keys()
+                    if key not in all_specs or all_specs[key].scope == "server"
+                ]
+                if self._server_store is not self._store
+                else []
+            )
+            return list(dict.fromkeys([*declared, *extra]))
+        if scope == "user":
+            extra = [
+                key
+                for key in self._store.keys()
+                if key not in all_specs or all_specs[key].scope == "user"
+            ]
+            return list(dict.fromkeys([*declared, *extra]))
+        extra_server = (
+            self._server_store.keys()
+            if self._server_store is not self._store
+            else []
+        )
+        return list(dict.fromkeys([*declared, *self._store.keys(), *extra_server]))
 
     def register_section(
         self, section_id: str, title: str, render: Callable[[], list[dict[str, Any]]]
@@ -361,6 +427,16 @@ class SettingsService:
     def register(self, spec: SettingsSpec, *, plugin_id: str = "") -> SettingsSpec:
         if not isinstance(spec, SettingsSpec):
             raise TypeError("register() expects a SettingsSpec")
+        defaults_map = (
+            self._server_defaults if spec.scope == "server" else self._user_defaults
+        )
+        if spec.key in defaults_map:
+            try:
+                spec = replace(spec, default=spec.coerce(defaults_map[spec.key]))
+            except (TypeError, ValueError):
+                self._logger.warning(
+                    "ignoring invalid %s default from config.yaml", spec.key
+                )
         with self._lock:
             self._specs[spec.key] = spec
             if plugin_id:
@@ -422,10 +498,14 @@ class SettingsService:
         return removed
 
     def get(self, key: str, *, user_id: str | None = None) -> Any:
+        spec = self.get_spec(key)
+        if spec is not None and spec.scope == "server":
+            if self._server_store.has(key):
+                return self._server_store.get(key)
+            return spec.default
         store = self.store_for(user_id) if user_id is not None else self._store
         if store.has(key):
             return store.get(key)
-        spec = self.get_spec(key)
         return spec.default if spec is not None else None
 
     def _public_value(self, key: str) -> Any:
@@ -438,15 +518,31 @@ class SettingsService:
     def set(self, key: str, value: Any) -> Any:
         return self.set_many({key: value}).get(key, value)
 
-    def set_many(self, values: Mapping[str, Any]) -> dict[str, Any]:
+    def set_many(
+        self,
+        values: Mapping[str, Any],
+        *,
+        scope: Literal["user", "server"] | None = None,
+    ) -> dict[str, Any]:
         if not isinstance(values, Mapping):
             raise TypeError("set_many() expects a mapping")
-        pending: dict[str, Any] = {}
+        pending_user: dict[str, Any] = {}
+        pending_server: dict[str, Any] = {}
         old_values: dict[str, Any] = {}
         with self._lock:
             specs = dict(self._specs)
         for key, value in values.items():
             spec = specs.get(key)
+            target_scope = spec.scope if spec is not None else "user"
+            if scope == "user" and (
+                target_scope == "server"
+                or key.startswith("pool.")
+                or key.startswith("learning.embedding_")
+                or key == "stt.google.credentials_file"
+            ):
+                raise PermissionError(f"设置项 {key!r} 仅管理员可在服务端面板修改。")
+            if scope == "server" and (spec is None or spec.scope != "server"):
+                raise ValueError(f"设置项 {key!r} 不是服务端设置项。")
             current_val = self.get(key)
             if (
                 spec is not None
@@ -455,40 +551,74 @@ class SettingsService:
                 and current_val not in (None, "")
             ):
                 continue
-            pending[key] = (
+            coerced = (
                 spec.coerce(value) if spec is not None else _ensure_jsonable(key, value)
             )
             old_values[key] = current_val
-        if not pending:
+            if target_scope == "server":
+                pending_server[key] = coerced
+            else:
+                pending_user[key] = coerced
+
+        if not pending_user and not pending_server:
             return {}
-        defaults = {
-            key
-            for key, value in pending.items()
-            if key in specs and _values_equal(value, specs[key].default)
-        }
-        self._store.update(
-            {key: value for key, value in pending.items() if key not in defaults},
-            delete_keys=defaults,
-        )
-        for key, new in pending.items():
+
+        if pending_user:
+            defaults_user = {
+                key
+                for key, value in pending_user.items()
+                if key in specs and _values_equal(value, specs[key].default)
+            }
+            self._store.update(
+                {key: value for key, value in pending_user.items() if key not in defaults_user},
+                delete_keys=defaults_user,
+            )
+        if pending_server:
+            defaults_server = {
+                key
+                for key, value in pending_server.items()
+                if key in specs and _values_equal(value, specs[key].default)
+            }
+            self._server_store.update(
+                {
+                    key: value
+                    for key, value in pending_server.items()
+                    if key not in defaults_server
+                },
+                delete_keys=defaults_server,
+            )
+
+        combined = {**pending_user, **pending_server}
+        for key, new in combined.items():
             old = old_values[key]
             if not _values_equal(old, new):
                 self._emit_changed(key, old, new)
             self._notify(f"set:{key}")
-        return pending
+        return combined
 
     def reset(self, key: str) -> Any:
         old = self.get(key)
-        existed = self._store.delete(key)
+        spec = self.get_spec(key)
+        store = (
+            self._server_store
+            if spec is not None and spec.scope == "server"
+            else self._store
+        )
+        existed = store.delete(key)
         new = self.get(key)
         if existed or old != new:
             self._emit_changed(key, old, new)
             self._notify(f"reset:{key}")
         return new
 
-    def all(self, *, public: bool = False) -> dict[str, Any]:
+    def all(
+        self,
+        *,
+        public: bool = False,
+        scope: Literal["user", "server"] | None = None,
+    ) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for key in self._all_keys():
+        for key in self._all_keys(scope=scope):
             out[key] = self._public_value(key) if public else self.get(key)
         return out
 

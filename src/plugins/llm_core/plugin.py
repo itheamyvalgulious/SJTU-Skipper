@@ -142,6 +142,12 @@ class LLMService:
     def opencode_cancel(self):
         return self._plugin.opencode_cancel()
 
+    def get_platform_llm(self):
+        return self._runtime().get_platform_llm()
+
+    def update_platform_llm(self, payload: Mapping[str, Any]):
+        return self._runtime().update_platform_llm(payload)
+
 
 class LLMPlugin(Plugin):
     id = "llm"
@@ -165,8 +171,12 @@ class LLMPlugin(Plugin):
         self._settings = ctx.require("settings")
         ctx.scheduler.register_pool(self.id, "llm", "LLM", default_limit=32)
         self._telemetry = ctx.service("telemetry")
+        app_cfg = ctx.service("app_config")
         self._runtime = RuntimeClient(
-            ctx.data_dir, settings=self._settings, telemetry=self._telemetry
+            ctx.data_dir,
+            settings=self._settings,
+            telemetry=self._telemetry,
+            platform_llm=getattr(app_cfg, "platform_llm", None),
         )
         service = LLMService(self)
         if self._telemetry is not None:

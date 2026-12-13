@@ -27,6 +27,7 @@ _SPECS = (
         order=0,
         placeholder="http://127.0.0.1:8080/v1",
         description="留空时自动使用关键词子串模糊检索；配置后启用向量与关键词混合检索．",
+        scope="server",
     ),
     SettingsSpec(
         key="learning.embedding_model",
@@ -35,6 +36,7 @@ _SPECS = (
         group="学情",
         section="向量检索",
         order=20,
+        scope="server",
     ),
     SettingsSpec(
         key="learning.embedding_api_key",
@@ -43,7 +45,9 @@ _SPECS = (
         group="学情",
         section="向量检索",
         order=10,
+        secret=True,
         description="向量端点的 API 密钥．无需鉴权时留空．",
+        scope="server",
     ),
 )
 
