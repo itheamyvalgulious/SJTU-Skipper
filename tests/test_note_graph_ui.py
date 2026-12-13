@@ -2,6 +2,7 @@ import json
 import socket
 import subprocess
 import threading
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from queue import Queue
@@ -16,11 +17,13 @@ from config import AppConfig
 from core.agent_types import AgentEvent, AgentEventType
 from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace
+from plugins.llm_core import plugin as llm_plugin
 from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin
 from tests.support import FakeLLM
 from tests.test_integration import AgentFixture
+from tests.test_llm_catalog import ConfigurationRuntime
 from tests.test_note_worker import WritingAgent
 
 GRAPH = "tikz-graphs/region.svg"
@@ -149,6 +152,17 @@ def draft(tmp_path):
     query = urlencode(
         {"pages": json.dumps(pages), "page": "reader:demo", "class": "demo"}
     )
+    with _serve(runtime) as url:
+        runtime.services.require("settings").set_many(
+            {"notes.chunks_enabled": False, "notes.review_enabled": False}
+        )
+        runtime.services.require("notes").generate("demo")
+        assert writer.ready.wait(10), runtime.scheduler.snapshot()
+        yield f"{url}?{query}", writer
+
+
+@contextmanager
+def _serve(runtime):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen()
@@ -159,12 +173,7 @@ def draft(tmp_path):
         runtime.start()
         thread.start()
         try:
-            runtime.services.require("settings").set_many(
-                {"notes.chunks_enabled": False, "notes.review_enabled": False}
-            )
-            runtime.services.require("notes").generate("demo")
-            assert writer.ready.wait(10), runtime.scheduler.snapshot()
-            yield f"http://127.0.0.1:{sock.getsockname()[1]}/?{query}", writer
+            yield f"http://127.0.0.1:{sock.getsockname()[1]}/"
         finally:
             server.should_exit = True
             thread.join(10)
@@ -250,3 +259,250 @@ def test_note_graph_ui(reader_page, draft, tmp_path):
         page.get_by_role("option", name=label).click()
         page.locator(f'html[data-theme="{theme}"]').wait_for()
         _pixels(page, blue, tmp_path / f"{theme}.png")
+
+
+class LogAgent(WritingAgent):
+    def __init__(self):
+        super().__init__()
+        self.logs = {}
+        self.messages = []
+
+    def add(self, session_id, class_id, phase, step_id, members):
+        summary = {
+            "session_id": session_id,
+            "class_id": class_id,
+            "phase": phase,
+            "step_id": step_id,
+        }
+        agents = {}
+        for address, role in members.items():
+            member = session_id if address == "main" else f"{session_id}-{address}"
+            agents[member] = {
+                "id": member,
+                "name": address,
+                "role": role,
+                "blocks": [
+                    {"id": "1", "kind": "text", "status": "completed", "text": member}
+                ],
+                "metrics": {"model": role},
+            }
+        self.logs[session_id] = summary, agents
+
+    def list_logs(self):
+        return [summary for summary, _ in reversed(tuple(self.logs.values()))]
+
+    def get_log(self, session_id):
+        _, agents = self.logs[session_id]
+        return {"state": "running", "can_message": True, "agents": agents}
+
+    def send_message(self, session_id, message):
+        self.messages.append((session_id, message))
+        return {"accepted": True}
+
+
+@pytest.fixture
+def logs(tmp_path):
+    plugin = AgentFixture()
+    agent = plugin.agent = LogAgent()
+    agent.add(
+        "run-a",
+        "demo",
+        "note",
+        "write",
+        {
+            "review": "note_review",
+            "assistant-1": "note_assistant",
+            "assistant-2": "note_assistant",
+            "main": "note_writer",
+        },
+    )
+    agent.add("run-b", "other", "note", "write", {"main": "note_writer"})
+    agent.add(
+        "run-c",
+        "demo",
+        "ask",
+        "ask_q1",
+        {"main": "ask_research", "review": "note_review"},
+    )
+    runtime = build_runtime(
+        AppConfig(data_dir=tmp_path),
+        llm=FakeLLM(),
+        plugins=[SettingsPlugin(), plugin, ReaderPlugin(), NotesPlugin()],
+    )
+
+    def remove(session_id):
+        del agent.logs[session_id]
+        runtime.bus.emit(
+            "agent.log.updated", session_id=session_id, sessions_changed=True
+        )
+
+    with _serve(runtime) as url:
+        yield url, agent, remove
+
+
+def _page_url(url, kind, **props):
+    item = {"kind": kind, "id": kind, "title": kind, "props": props}
+    return (
+        url
+        + "?"
+        + urlencode({"pages": json.dumps([item]), "page": kind, "class": "demo"})
+    )
+
+
+def _open_writer(page):
+    page.locator("[data-notes-log-menu]").click()
+    page.locator('[data-log-session-id="run-a"]').click()
+
+
+def _select(page, control, value):
+    page.locator(f"[data-log-{control}-select]:visible").click()
+    page.get_by_role("listbox").locator(f'[data-option-value="{value}"]').click()
+
+
+def _active_log(page, session, address="main"):
+    member = session if address == "main" else f"{session}-{address}"
+    key = f"agent:{session}:{member}"
+    tab = page.locator(f'.page-tab.active[data-page-id="{key}"] [role=tab]')
+    tab.wait_for()
+    section = page.locator(f'.agent-section[data-agent-id="{member}"]:visible')
+    section.locator('.block-text[data-status="completed"]').wait_for()
+    assert section.locator(".execution-preview").inner_text() == member
+    params = parse_qs(urlsplit(page.url).query)
+    assert params["class"] == ["demo"]
+    assert params["page"] == [key]
+    pages = json.loads(params["pages"][0])
+    (active,) = [item for item in pages if item["id"] == key]
+    assert active["props"] == {"sessionId": session, "agentId": member}
+    origin = "other" if session == "run-b" else "demo"
+    assert tab.inner_text() == active["title"] == f"{origin} / note / write / {address}"
+    return [item["id"] for item in pages]
+
+
+def test_log_navigation(reader_page, logs, tmp_path):
+    page = reader_page
+    url, agent, _ = logs
+    page.goto(url + "?class=demo")
+    _open_writer(page)
+    _active_log(page, "run-a")
+    _select(page, "session", "run-b")
+    _active_log(page, "run-b")
+    page.locator(".execution-composer textarea").fill("b-only")
+    _select(page, "session", "run-a")
+    _active_log(page, "run-a")
+    assert page.locator(".execution-composer textarea").input_value() == ""
+    for address in ("review", "assistant-1", "assistant-2"):
+        _select(page, "member", f"run-a-{address}")
+        assert _active_log(page, "run-a", address) == [f"agent:run-a:run-a-{address}"]
+    page.locator(".agent-log").screenshot(path=tmp_path / "assistant.png")
+    page.go_back()
+    _active_log(page, "run-a", "assistant-1")
+    page.go_forward()
+    _active_log(page, "run-a", "assistant-2")
+    page.reload()
+    _active_log(page, "run-a", "assistant-2")
+    page.locator(".execution-composer textarea").fill("m1")
+    with page.expect_response("**/api/agent/logs/run-a/message") as sent:
+        page.locator('.execution-composer [type="submit"]').click()
+    assert sent.value.ok
+    assert agent.messages == [("run-a", "m1")]
+    _open_writer(page)
+    keys = ["agent:run-a:run-a-assistant-2", "agent:run-a:run-a"]
+    assert _active_log(page, "run-a") == keys
+    _select(page, "member", "run-a-assistant-2")
+    assert _active_log(page, "run-a", "assistant-2") == keys
+    assert page.locator(".page-tab").count() == 2
+
+
+def test_log_lifetime(reader_page, logs):
+    page = reader_page
+    url, _, remove = logs
+    page.goto(url + "?class=demo")
+    _open_writer(page)
+    _active_log(page, "run-a")
+    delayed = []
+    page.route("**/api/agent/logs/run-b", lambda route: delayed.append(route), times=1)
+    with page.expect_request("**/api/agent/logs/run-b") as pending:
+        _select(page, "session", "run-b")
+    _select(page, "session", "run-a")
+    _active_log(page, "run-a")
+    with page.expect_request_finished(lambda req: req == pending.value):
+        delayed[0].continue_()
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
+    _active_log(page, "run-a")
+    remove("run-a")
+    page.locator(".agent-section").wait_for(state="detached")
+    assert page.locator(".execution-composer").count() == 0
+    page.locator('.page-tab.active[data-page-id="agent:run-a:run-a"]').wait_for()
+    _select(page, "session", "run-b")
+    _active_log(page, "run-b")
+    remove("run-c")
+    remove("run-b")
+    page.locator("[data-log-session-select]:disabled").wait_for()
+    assert (
+        page.locator(".agent-section, .execution-composer, .execution-metric").count()
+        == 0
+    )
+    assert page.locator("[data-log-member-select]").is_disabled()
+
+
+def test_question_log(reader_page, logs, tmp_path):
+    page = reader_page
+    url, _, remove = logs
+    note = PhaseWorkspace(tmp_path, "demo", "note").resolve("note_knowledge.md")
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("# x1\n")
+    qa = PhaseWorkspace(tmp_path, "demo", "ask").resolve("qa.json")
+    qa.parent.mkdir(parents=True, exist_ok=True)
+    item = {
+        "id": "q1",
+        "target_path": note.name,
+        "question": "q1",
+        "status": "pending",
+        "anchor_quote": "x1",
+    }
+    qa.write_text(json.dumps([item]))
+    page.goto(_page_url(url, "reader", classId="demo"))
+    inline = page.locator('[data-qa-id="q1"] .agent-log.inline')
+    inline.locator('[data-agent-id="run-c"]').wait_for()
+    assert inline.get_by_role("combobox").count() == 1
+    before = page.url
+    inline.locator("[data-log-member-select]").click()
+    options = page.get_by_role("option")
+    assert set(
+        options.evaluate_all("items => items.map(i => i.dataset.optionValue)")
+    ) == {"run-c", "run-c-review"}
+    page.locator('[data-option-value="run-c-review"]').click()
+    inline.locator('[data-agent-id="run-c-review"]').wait_for()
+    assert page.url == before
+    inline.screenshot(path=tmp_path / "question.png")
+    remove("run-c")
+    inline.wait_for(state="detached")
+
+
+def test_assistant_role(reader_page, tmp_path, monkeypatch):
+    page = reader_page
+    monkeypatch.setattr(llm_plugin, "RuntimeClient", ConfigurationRuntime)
+    runtime = build_runtime(
+        AppConfig(data_dir=tmp_path), plugins=[SettingsPlugin(), llm_plugin.LLMPlugin()]
+    )
+    with _serve(runtime) as url:
+        page.goto(_page_url(url, "settings"))
+        page.locator('[data-category="section:llm"]').click()
+        page.locator('[data-llm-tab="roles"]').click()
+        role = page.locator('[data-llm-role="note_assistant"]')
+        target = role.locator("#llm-role-note_assistant")
+        assert target.input_value() == "@note_writer"
+        resolved = role.locator("[data-llm-resolved-model]")
+        assert resolved.inner_text() == "lecture/example:medium"
+        target.fill("opencode/flash")
+        with page.expect_response("**/api/llm/configuration") as saved:
+            role.locator('[data-llm-action="save-role"]').click()
+        assert saved.value.ok
+        selectors = saved.value.json()["selectors"]
+        assert selectors["note_assistant"] == "opencode/flash"
+        assert selectors["note_writer"] == "lecture/example:medium"
+        page.reload()
+        page.locator('[data-category="section:llm"]').click()
+        page.locator('[data-llm-tab="roles"]').click()
+        assert target.input_value() == "opencode/flash"
+        assert resolved.inner_text() == "opencode/flash"

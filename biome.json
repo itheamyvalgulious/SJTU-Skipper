@@ -22,6 +22,8 @@
       "!!.venv",
       "!!data",
       "!!node_modules",
+      "!!build",
+      "!!.pytest_cache",
       "!!src/frontend/dist",
       "!**/*.min.js",
       "!**/*.min.css"

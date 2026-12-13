@@ -396,10 +396,15 @@ class ExecutionAgent(APIModel):
     metrics: dict[str, Any] = Field(default_factory=dict)
 
 
-class AgentLogResponse(APIModel):
+class AgentLogSession(APIModel):
+    session_id: str
+    class_id: str
+    phase: str
     step_id: str
+
+
+class AgentLogResponse(APIModel):
     state: str
-    agent_session_id: str | None
     can_message: bool
     agents: dict[str, ExecutionAgent] = Field(default_factory=dict)
 

@@ -65,8 +65,18 @@ class LLMService:
     def stream(self, method: IPCMethod, **params: Any):
         return self._runtime().stream(method, **params)
 
-    def register_role(self, owner, role, title, *, input=("text",)):
-        self._runtime().register_role(owner, role, title, input=input)
+    def register_role(
+        self,
+        owner: str,
+        role: str,
+        title: str,
+        *,
+        input: tuple[str, ...] = ("text",),
+        default_selector: str | None = None,
+    ) -> None:
+        self._runtime().register_role(
+            owner, role, title, input=input, default_selector=default_selector
+        )
 
     def unregister_roles(self, owner):
         self._runtime().unregister_roles(owner)

@@ -225,15 +225,16 @@ def test_sequential_runs_and_events(tmp_path):
         {"finished": True},
     ],
 )
-def test_reviewer_events_preserve_run(tmp_path, payload):
+def test_subagent_events_preserve_run(tmp_path, payload):
     def script(sdk, params):
         yield {
             "type": "event",
-            "name": "agent.reviewer",
+            "name": "agent.subagent",
             "data": {
                 "role": "note_review",
                 **payload,
-                "reviewer_id": "writer-review",
+                "child_id": params["session_id"] + "-review",
+                "step": 9,
                 "text": "Review text",
             },
         }
@@ -246,10 +247,11 @@ def test_reviewer_events_preserve_run(tmp_path, payload):
         result = agent.run(session.id, "Write notes", on_event=observed.append)
         assert result.error is None
         assert result.final_message == "Notes complete"
-        forwarded = next(item for item in observed if item.type == "agent.reviewer")
+        forwarded = next(item for item in observed if item.type == "agent.subagent")
         for name, value in payload.items():
             assert forwarded.data[name] is value
-        assert forwarded.data["reviewer_id"] == "writer-review"
+        assert forwarded.data["child_id"] == session.id + "-review"
+        assert forwarded.step == 9
     finally:
         runtime.stop()
 
@@ -852,7 +854,10 @@ def test_note_tool_permissions(tmp_path, monkeypatch):
                 role="note_writer",
                 class_id="demo",
                 files={"tikz-graphs/*.tex": state.root},
-                meta={"review": {"role": "note_review", "targets": [], "sources": []}},
+                meta={
+                    "review": {"role": "note_review", "targets": [], "sources": []},
+                    "assistant": {"role": "note_assistant", "limit": 1, "system": "a"},
+                },
             )
             pipeline._diagrams[writer.id] = state
             chunk = agent.create_session("chunk", role="note_chunk", class_id="demo")
@@ -866,6 +871,7 @@ def test_note_tool_permissions(tmp_path, monkeypatch):
                 session_id = {
                     "note_writer": writer.id,
                     "note_review": writer.id + "-review",
+                    "note_assistant": writer.id + "-assistant-1",
                     "note_chunk": chunk.id,
                 }[role]
                 return sdk.callback_handler(
@@ -894,7 +900,10 @@ def test_note_tool_permissions(tmp_path, monkeypatch):
             assert (
                 call("note_writer", "get_video_frame")["details"]["timestamp_ms"] == 42
             )
-            assert requests == [("demo", 2)]
+            call("note_assistant", "get_video_frame")
+            assert requests == [("demo", 2)] * 2
+            call("note_assistant", "render_tikz", {logical: str(live)})
+            assert live.with_suffix(".svg").read_bytes() == b"svg:current"
             current = call("note_writer", "render_tikz", {logical: str(live)})
             assert current["details"] == {"file": logical, "ok": True}
             assert live.with_suffix(".svg").read_bytes() == b"svg:current"
@@ -909,6 +918,51 @@ def test_note_tool_permissions(tmp_path, monkeypatch):
             state.close()
     finally:
         pipeline.teardown()
+        runtime.stop()
+
+
+def test_assistant_callbacks(tmp_path):
+    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
+    try:
+        agent.register_extension(
+            "notes",
+            AgentExtension(
+                id="ctx", roles=("note_assistant",), context=lambda role: role
+            ),
+        )
+        config = {"role": "note_assistant", "limit": 1, "system": "a"}
+        writer = agent.create_session(
+            "w", role="note_writer", meta={"assistant": config}
+        )
+        disabled = agent.create_session("d", role="note_writer")
+        assert "assistant" not in sdk.sessions[disabled.id]["extensions"]
+        assert sdk.sessions[writer.id]["extensions"]["assistant"]["context"]
+        agent.unregister_extensions("notes")
+
+        def context(child, role="note_assistant"):
+            return sdk.callback_handler(
+                {
+                    "session_id": child,
+                    "role": role,
+                    "kind": "context",
+                    "name": "context",
+                    "arguments": {},
+                }
+            )
+
+        child = writer.id + "-assistant-2"
+        assert context(child) == "note_assistant"
+        with pytest.raises(PermissionError):
+            context(child, "note_writer")
+        with pytest.raises(PermissionError):
+            context(disabled.id + "-assistant-1")
+        for index in ("0", "01", "-1", "1x"):
+            with pytest.raises(KeyError):
+                context(writer.id + "-assistant-" + index)
+        agent.close(writer.id)
+        with pytest.raises(KeyError):
+            context(child)
+    finally:
         runtime.stop()
 
 
@@ -1089,7 +1143,18 @@ def test_extensions_reject_tool_collisions(tmp_path):
                     id="second", roles=("default",), tools=(_custom_tool(),)
                 ),
             )
-        for reserved in ("read", "grep", "glob", "edit", "write", "request_review"):
+        for reserved in (
+            "read",
+            "grep",
+            "glob",
+            "edit",
+            "write",
+            "request_review",
+            "spawn_subagent",
+            "wait_subagent",
+            "list_agents",
+            "send_message",
+        ):
             with pytest.raises(ValueError):
                 agent.register_extension(
                     "reserved",

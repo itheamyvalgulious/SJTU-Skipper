@@ -111,7 +111,11 @@ def merge_periods(
 
 
 def _merge_periods(
-    periods: Iterable[dict[str, Any]], max_gap_minutes: int, max_parts: int, *, live: bool
+    periods: Iterable[dict[str, Any]],
+    max_gap_minutes: int,
+    max_parts: int,
+    *,
+    live: bool,
 ) -> list[dict[str, Any]]:
     items = [
         (begin, item)

@@ -225,23 +225,25 @@ def test_cached_auth_is_replaced_before_expired_request_retries(monkeypatch):
 
 def test_failed_forced_renewal_clears_previous_auth():
     portal = VideoPortal("launch", [(401, {"message": "denied"})])
-    with httpx2.Client(transport=httpx2.MockTransport(portal)) as http:
-        with SJTUVideoClient(
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(portal)) as http,
+        SJTUVideoClient(
             "https://canvas.test",
             "test-token",
             video_token="eyJstale",
             video_course_id="stale-course",
             http_client=http,
-        ) as client:
-            client._is_new_system = True
-            assert client.resolve_course_video_auth(94992).video_token == "eyJstale"
-            assert portal.launches == 0
-            with pytest.raises(VideoAuthError):
-                client.resolve_course_video_auth(94992, force=True)
-            assert client.current_auth().video_token == ""
-            assert client.current_auth().video_course_id == ""
-            assert client.current_auth().source is VideoAuthSource.NONE
-            assert client._is_new_system is False
+        ) as client,
+    ):
+        client._is_new_system = True
+        assert client.resolve_course_video_auth(94992).video_token == "eyJstale"
+        assert portal.launches == 0
+        with pytest.raises(VideoAuthError):
+            client.resolve_course_video_auth(94992, force=True)
+        assert client.current_auth().video_token == ""
+        assert client.current_auth().video_course_id == ""
+        assert client.current_auth().source is VideoAuthSource.NONE
+        assert client._is_new_system is False
 
 
 @pytest.mark.parametrize("caller", ["get_recording_url", "get_recording_streams"])

@@ -19,6 +19,7 @@ import { generate } from "./generate";
 import { compact as compactContext } from "@oh-my-pi/pi-agent-core/compaction";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { ReviewGate } from "./review";
+import { SubagentGroup, ChildKind, type ChildRun } from "./subagents";
 import {
   extensionTools,
   completionHooks,
@@ -54,6 +55,7 @@ import {
   rolesConfigurationSchema,
   type RoleDefinition,
   type SessionExtensions,
+  type CreateSessionInput,
   type IpcParams,
   type IpcOperation,
   type RuntimeEventData,
@@ -152,6 +154,13 @@ interface Configuration {
   selectors: Record<string, string>;
 }
 type RoleInspection = { error: string } | (ResolvedModelRoleValue & { model: Model<Api> });
+const FILE_TOOLS = new Set<string>([
+  WorkspaceTool.READ,
+  WorkspaceTool.WRITE,
+  WorkspaceTool.GREP,
+  WorkspaceTool.GLOB,
+  WorkspaceTool.EDIT,
+]);
 interface Conversation {
   run?: RunControl;
   closing?: Promise<void>;
@@ -160,8 +169,9 @@ interface Conversation {
   compactionError?: string;
   workspace: Workspace;
   emit: Emit;
-  review?: ReviewGate;
-  reviewerId?: string;
+  group?: SubagentGroup;
+  self: string;
+  flush: () => Promise<void>;
   taskPrompt?: string;
   extensions: SessionExtensions;
   reviewTargets?: string[];
@@ -306,7 +316,7 @@ export class Runtime {
         await conversation.session.abort();
         await conversation.session.waitForIdle();
       }),
-      conversation.review?.cancel(),
+      conversation.self === "main" ? conversation.group?.cancel() : undefined,
     ]).then(() => {});
     return control.termination;
   }
@@ -319,7 +329,10 @@ export class Runtime {
     } else {
       conversation.session.clearQueue({ forInterrupt: true });
       conversation.session.agent.clearAllQueues();
-      await Promise.all([conversation.session.abort(), conversation.review?.cancel()]);
+      await Promise.all([
+        conversation.session.abort(),
+        conversation.self === "main" ? conversation.group?.cancel() : undefined,
+      ]);
       await conversation.session.waitForIdle();
     }
   }
@@ -402,8 +415,10 @@ export class Runtime {
     const parsed = validate(modelsConfigurationSchema, Bun.YAML.parse(models), "models.yml");
     const supplied = validate(rolesConfigurationSchema, Bun.YAML.parse(roles), "roles.yml");
     const selectors: Record<string, string> = {};
-    for (const role of this.roleDefinitions.keys()) {
-      const value = Object.hasOwn(supplied, role) ? supplied[role] : "@default";
+    for (const [role, definition] of this.roleDefinitions) {
+      const value = Object.hasOwn(supplied, role)
+        ? supplied[role]
+        : (definition.default_selector ?? "@default");
       selectors[role] = validate(agentRoleSchema, value, `role ${role}`);
     }
     for (const [provider, value] of Object.entries(parsed.providers)) {
@@ -585,8 +600,8 @@ export class Runtime {
     return {
       id,
       auth,
-      // biome-ignore lint/style/noNonNullAssertion: Both callers load the configuration first.
-      configured: auth === "none" || !!provider.apiKey || this.auth!.credentials.list(id).length > 0,
+      configured:
+        auth === "none" || !!provider.apiKey || Boolean(this.auth?.credentials.list(id).length),
       source: provider.apiKey ? ProviderSource.CONFIG : ProviderSource.PROJECT,
     };
   }
@@ -690,7 +705,7 @@ export class Runtime {
       const conversation = this.sessions.get(params.session_id);
       if (conversation?.run) void this.stopRun(conversation, conversation.run).catch(() => {});
     }
-    await this.initialize();
+    if (method !== IpcMethod.RUN) await this.initialize();
     if (method === IpcMethod.PING) return { bun: Bun.version };
     if (method === IpcMethod.GENERATE) {
       const id = params.session_id ?? crypto.randomUUID();
@@ -844,374 +859,7 @@ export class Runtime {
       return { ok: true };
     }
     if (method === IpcMethod.INFO) return this.info();
-    if (method === IpcMethod.CREATE_SESSION) {
-      const config = await this.load();
-      const id = params.id;
-      const existing = this.sessions.get(id);
-      if (existing) {
-        return { id, model: existing.session.model?.id ?? "" };
-      }
-      if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
-        throw new Error("Invalid session ID");
-      }
-      if (this.opening.has(id)) throw new Error(`Session is already opening: ${id}`);
-      this.opening.add(id);
-      try {
-        const role = params.role ?? AgentRole.DEFAULT;
-        const classId = params.class_id;
-        const resolved = this.resolve(config, role);
-        const extensions = params.extensions ?? {};
-        const taskPrompt = [params.prompt ?? "", ...(extensions.prompts ?? [])]
-          .filter(Boolean)
-          .join("\n\n");
-        const compact = this.inspectRole(config, AgentRole.COMPACTION);
-        const compactionError =
-          "error" in compact
-            ? this.roleError(AgentRole.COMPACTION, config.selectors.compaction, compact.error)
-                .message
-            : undefined;
-        const cwd = path.join(this.root, "workspaces", id);
-        await mkdir(cwd, { recursive: true });
-        const workspace = new Workspace(cwd);
-        await workspace.initialize(params.files ?? {}, params.readonly ?? []);
-        const compactionOverrides = params.compaction ?? {};
-        const settings = Settings.isolated({
-          modelRoles: config.selectors,
-          steeringMode: "all",
-          followUpMode: "all",
-          "tools.format": "auto",
-          "edit.mode": "hashline",
-          "autolearn.enabled": false,
-          skillful: false,
-          includeWorkspaceTree: false,
-          "compaction.enabled": true,
-          ...compactionOverrides,
-          systemPromptTemplates: Object.fromEntries(
-            config.allowed.map((model) => [
-              `${model.provider}/${model.id}`,
-              path.join(import.meta.dir, "prompts", "classroom.md"),
-            ]),
-          ),
-        });
-        const reviewOptions = params.meta?.review;
-        if (reviewOptions) {
-          const files = workspace.entries(true);
-          for (const name of [...reviewOptions.targets, ...reviewOptions.sources]) {
-            if (!files.has(name)) throw new Error(`Unknown review file: ${name}`);
-          }
-        }
-        const gate = reviewOptions
-          ? new ReviewGate(
-              cwd,
-              reviewOptions,
-              async (role, prompt, files, signal, operation) => {
-                const child = `${id}-review`;
-                const reviewerEvent = (data: RuntimeEventData) =>
-                  this.sessions.get(id)?.emit(RuntimeEvent.REVIEWER, {
-                    ...data,
-                    session_id: id,
-                    reviewer_id: child,
-                    role,
-                    round: operation.round,
-                    stale: operation.isStale(),
-                  });
-                const childEvents: Emit = (name, data) => reviewerEvent({ ...data, event: name });
-                signal?.throwIfAborted();
-                let cancellation: Promise<{ ok: boolean }> | undefined;
-                let output:
-                  | { final_message: string; final_message_block_ids: string[] }
-                  | undefined;
-                const abort = () => {
-                  cancellation ??= this.dispatch(IpcMethod.CANCEL, { session_id: child }, emit);
-                  void cancellation.catch(() => {});
-                };
-                signal?.addEventListener("abort", abort, { once: true });
-                try {
-                  reviewerEvent({ finished: false });
-                  const reviewer = this.sessions.get(child);
-                  if (reviewer) {
-                    await reviewer.workspace.initialize(files, Object.keys(files));
-                    reviewer.reviewTargets = operation.targets;
-                    reviewer.changedTargets = operation.changedTargets;
-                  } else {
-                    await this.dispatch(
-                      IpcMethod.CREATE_SESSION,
-                      {
-                        id: child,
-                        role,
-                        ...(classId !== undefined && { class_id: classId }),
-                        prompt: reviewOptions.system,
-                        files,
-                        readonly: Object.keys(files),
-                        tools: [WorkspaceTool.READ, WorkspaceTool.GREP, WorkspaceTool.GLOB],
-                        extensions: extensions.reviewer ?? {},
-                        meta: {
-                          review_targets: operation.targets,
-                          changed_targets: operation.changedTargets,
-                        },
-                      },
-                      childEvents,
-                    );
-                  }
-                  if (signal?.aborted) {
-                    await this.dispatch(IpcMethod.CANCEL, { session_id: child }, emit);
-                    signal.throwIfAborted();
-                  }
-                  const result = await this.dispatch(
-                    IpcMethod.RUN,
-                    { session_id: child, instruction: prompt },
-                    childEvents,
-                  );
-                  if (result.error) throw new Error(result.error);
-                  signal?.throwIfAborted();
-                  const childSession = this.sessions.get(child);
-                  const failures = childSession?.roundFailures;
-                  if (childSession && failures) {
-                    // Only a current, delivered round may replace the last valid render results.
-                    operation.onCurrent = () => {
-                      childSession.failedTargets = failures;
-                    };
-                  }
-                  output = result;
-                  return result.final_message;
-                } finally {
-                  signal?.removeEventListener("abort", abort);
-                  reviewerEvent({
-                    finished: true,
-                    ...(output && {
-                      content: output.final_message,
-                      block_ids: output.final_message_block_ids,
-                    }),
-                  });
-                  await cancellation;
-                }
-              },
-              () =>
-                [...workspace.entries(true).keys()].filter(
-                  (name) => workspace.resolve(name)?.mutableName,
-                ),
-            )
-          : undefined;
-        const events: Emit = (name, data) => this.sessions.get(id)?.emit(name, data);
-        const sessionHooks: ExtensionFactory = (api) => {
-          if (extensions.context) {
-            api.on("context", async ({ messages }) => {
-              if (messages.every((message) => message.role === "user" && message.steering)) return;
-              if (!this.callback) throw new Error("Runtime callback handler is unavailable");
-              const text = (await this.callback({
-                session_id: id,
-                role,
-                kind: "context",
-                name: "context",
-                arguments: {},
-              })) as string;
-              if (text) {
-                return {
-                  messages: [
-                    { role: "user", synthetic: true, content: text, timestamp: 0 },
-                    ...messages,
-                  ],
-                };
-              }
-            });
-          }
-          api.on("before_provider_request", (event) =>
-            providerView(event.payload, [cwd, this.root, process.cwd()]),
-          );
-          api.on("session_before_compact", async (event) => {
-            if ("error" in compact) {
-              console.error(compactionError);
-              return { cancel: true };
-            }
-            const recordCompaction = (message: AssistantMessage, durationMs: number) =>
-              recordModelCall({
-                operation: "compaction",
-                role: AgentRole.COMPACTION,
-                classId: classId ?? null,
-                requestedModel: compact.model.id,
-                message,
-                durationMs,
-                priced: hasModelPricing(compact.model),
-              });
-            return {
-              compaction: await compactContext(
-                event.preparation,
-                await this.requestModel(compact.model, id),
-                config.registry.resolver(compact.model, id),
-                event.customInstructions,
-                event.signal,
-                {
-                  thinkingLevel:
-                    compact.thinkingLevel === "auto" ? undefined : compact.thinkingLevel,
-                  sessionId: id,
-                  completeImpl: async (model, context, options) => {
-                    const started = Date.now();
-                    const message = await completeSimple(model, context, options);
-                    recordCompaction(message, Date.now() - started);
-                    return message;
-                  },
-                  onRemoteUsage: (message) => recordCompaction(message, message.duration ?? 0),
-                },
-              ),
-            };
-          });
-        };
-        const customTools = extensionTools(
-          extensions.tools ?? [],
-          async (name, parameters, signal) => {
-            if (!this.callback) throw new Error("Runtime callback handler is unavailable");
-            return (await this.callback(
-              {
-                session_id: id,
-                role,
-                kind: "tool",
-                name,
-                arguments: {
-                  parameters,
-                  workspace: Object.fromEntries(workspace.entries(true)),
-                },
-              },
-              signal,
-            )) as ExtensionToolResult;
-          },
-        );
-        const builtins = new Set<string>(Object.values(WorkspaceTool));
-        for (const tool of customTools) {
-          if (builtins.has(tool.name)) throw new Error(`Reserved tool name: ${tool.name}`);
-        }
-        builtins.delete(WorkspaceTool.REQUEST_REVIEW);
-        if (gate) customTools.push(gate.tool());
-        const customNames = new Set<string>();
-        for (const tool of customTools) {
-          if (customNames.has(tool.name)) throw new Error(`Duplicate tool: ${tool.name}`);
-          customNames.add(tool.name);
-        }
-        const toolNames = new Set(params.tools ?? []);
-        for (const name of toolNames)
-          if (!builtins.has(name) && !customNames.has(name))
-            throw new Error(`Unknown tool: ${name}`);
-        for (const name of customNames) toolNames.add(name);
-        const manager = SessionManager.inMemory(cwd);
-        const result = await createAgentSession({
-          cwd,
-          agentId: id,
-          agentName: role,
-          agentDir: this.root,
-          settings,
-          authStorage: this.auth,
-          modelRegistry: config.registry,
-          telemetry: createSessionTelemetry({
-            sessionId: id,
-            role,
-            classId: classId ?? null,
-            hasPricing: (providerId, modelId) => {
-              const model = config.registry.find(providerId, modelId);
-              return model ? hasModelPricing(model) : false;
-            },
-          }),
-          model: {
-            ...(await this.requestModel(resolved.model, id)),
-            ...("model" in compact && {
-              compactionModel: `${compact.model.provider}/${compact.model.id}`,
-            }),
-          },
-          thinkingLevel: resolved.thinkingLevel,
-          sessionManager: manager,
-          toolNames: [...toolNames],
-          restrictToolNames: true,
-          allowRestrictedCustomTools: true,
-          customTools: customTools.map((tool) =>
-            Object.assign(tool, { __isToolDefinition: true as const }),
-          ),
-          preloadedPreparedExtensions: [
-            {
-              path: "<classroom-session>",
-              resolvedPath: "<classroom-session>",
-              factory: sessionHooks,
-              error: null,
-            },
-          ],
-          skills: [],
-          rules: [],
-          contextFiles: [],
-          promptTemplates: [],
-          slashCommands: [],
-          noContextFiles: true,
-          disableExtensionDiscovery: true,
-          enableMCP: false,
-          enableLsp: false,
-          enableIrc: false,
-          skipPythonPreflight: true,
-          cacheWarming: "off",
-          disableModelFallback: true,
-          disableServerSideFallback: true,
-          assertDispatchModel: (model) => {
-            if (!config.allowed.some((m) => m.provider === model.provider && m.id === model.id))
-              throw new Error("Model is outside the project configuration");
-          },
-        });
-        for (const tool of result.session.agent.state.tools) {
-          if (customNames.has(tool.name)) continue;
-          const execute = tool.execute.bind(tool);
-          Object.defineProperty(tool, "openArgStream", { value: undefined, configurable: true });
-          tool.execute = async (callId, args, signal, onUpdate, context) => {
-            const mode = resolveEditMode({
-              settings,
-              getActiveModelString: () => resolved.model.id,
-            });
-            await workspace.check(
-              tool.name as WorkspaceTool,
-              args,
-              mode === "none" ? "replace" : mode,
-            );
-            let failed = false;
-            try {
-              const output = await execute(callId, args, signal, onUpdate, context);
-              if (tool.name !== WorkspaceTool.WRITE || output.isError) return output;
-              const details = output.details;
-              const diagnostics =
-                details && typeof details === "object" && "diagnostics" in details
-                  ? details.diagnostics
-                  : undefined;
-              output.content = diagnostics
-                ? [{ type: "text", text: JSON.stringify(diagnostics) }]
-                : [];
-              return output;
-            } catch (error) {
-              failed = true;
-              throw error;
-            } finally {
-              if (tool.name === WorkspaceTool.WRITE || tool.name === WorkspaceTool.EDIT) {
-                try {
-                  for (const change of await workspace.changes())
-                    events(RuntimeEvent.FILE, { session_id: id, ...change });
-                } catch (error) {
-                  // biome-ignore lint/correctness/noUnsafeFinally: Propagate change errors only when execute succeeded, preserving its original failure.
-                  if (!failed) throw error;
-                }
-              }
-            }
-          };
-        }
-        this.sessions.set(id, {
-          session: result.session,
-          role,
-          compactionError,
-          workspace,
-          emit,
-          review: gate,
-          reviewerId: gate ? `${id}-review` : undefined,
-          taskPrompt,
-          extensions,
-          reviewTargets: params.meta?.review_targets,
-          changedTargets: params.meta?.changed_targets ?? [],
-          failedTargets: new Set(),
-        });
-        return { id, model: result.session.model?.id ?? "" };
-      } finally {
-        this.opening.delete(id);
-      }
-    }
+    if (method === IpcMethod.CREATE_SESSION) return this.createSession(params, emit);
     const id = params.session_id;
     const generation = this.generations.get(id);
     if (method === IpcMethod.CANCEL && generation) {
@@ -1229,12 +877,6 @@ export class Runtime {
     if (method === IpcMethod.CLOSE_SESSION) {
       conversation.closing ??= (async () => {
         await this.terminate(conversation);
-        if (conversation.reviewerId)
-          await this.dispatch(
-            IpcMethod.CLOSE_SESSION,
-            { session_id: conversation.reviewerId },
-            emit,
-          );
         await conversation.session.dispose();
         this.sessions.delete(id);
       })();
@@ -1306,18 +948,23 @@ export class Runtime {
       });
       try {
         emit(RuntimeEvent.RUN_READY, { session_id: id });
+        const { group, self } = conversation;
+        const owned = self === "main" ? group : undefined;
+        const pending = () => owned?.hasPending() || group?.hasMail(self);
         const task = [conversation.taskPrompt, params.instruction].filter(Boolean).join("\n\n");
         let prompts = [task, ...(params.follow_ups ?? [])];
         conversation.taskPrompt = undefined;
         for (;;) {
           await this.settleRun(conversation, control);
           if (control.cancelled) throw new Error("Agent run cancelled");
-          await conversation.review?.waitForPreparation();
-          if (control.cancelled) throw new Error("Agent run cancelled");
           if (control.inbox.length) {
             prompts.push(...control.inbox.splice(0));
           }
-          const delivery = !prompts.length ? conversation.review?.takeDelivery() : undefined;
+          const delivery = prompts.length
+            ? undefined
+            : group?.hasMail(self)
+              ? group.drain(self)
+              : owned?.take();
           if (prompts.length || delivery) {
             const generation = control.generation;
             try {
@@ -1333,7 +980,8 @@ export class Runtime {
                 await conversation.session.prompt(prompt, {
                   expandPromptTemplates: false,
                   runCommands: false,
-                  userInitiated: true,
+                  synthetic: params.synthetic && prompt === task,
+                  userInitiated: !(params.synthetic && prompt === task),
                   followUps,
                 });
               }
@@ -1345,8 +993,7 @@ export class Runtime {
               if (control.cancelled || generation === control.generation || !aborted) throw error;
             }
             await this.settleRun(conversation, control);
-            for (const change of await conversation.workspace.changes())
-              emit(RuntimeEvent.FILE, { session_id: id, ...change });
+            await conversation.workspace.exclusive(conversation.flush);
             const last = this.lastAssistant(conversation);
             if (last?.role === "assistant" && last.stopReason === "error")
               throw new Error(last.errorMessage ?? "Model run failed");
@@ -1360,14 +1007,12 @@ export class Runtime {
             prompts = [];
             if (control.inbox.length) continue;
           }
-          if (conversation.review?.hasPending()) {
+          if (group?.hasMail(self)) continue;
+          if (owned?.hasPending()) {
             const notification = control.notification;
             const waiter = new AbortController();
             try {
-              await Promise.race([
-                conversation.review.waitForPending(waiter.signal),
-                notification.promise,
-              ]);
+              await Promise.race([owned.waitForPending(waiter.signal), notification.promise]);
             } finally {
               waiter.abort();
               if (control.notification === notification)
@@ -1376,15 +1021,14 @@ export class Runtime {
             continue;
           }
           const generation = control.generation;
-          for (const change of await conversation.workspace.changes())
-            emit(RuntimeEvent.FILE, { session_id: id, ...change });
-          const reviewPassed = (await conversation.review?.satisfied()) ?? true;
+          await conversation.workspace.exclusive(conversation.flush);
+          const reviewPassed = owned?.review?.satisfied() ?? true;
           if (control.cancelled) throw new Error("Agent run cancelled");
           if (
             generation !== control.generation ||
             control.inbox.length ||
             control.barrier ||
-            conversation.review?.hasPending()
+            pending()
           )
             continue;
           if (!reviewPassed) {
@@ -1418,7 +1062,12 @@ export class Runtime {
               diagramReview,
             );
             if (control.cancelled) throw new Error("Agent run cancelled");
-            if (generation !== control.generation || control.inbox.length || control.barrier)
+            if (
+              generation !== control.generation ||
+              control.inbox.length ||
+              control.barrier ||
+              pending()
+            )
               continue;
             if (reasons.length) {
               prompts = [reasons.join("\n\n")];
@@ -1481,12 +1130,457 @@ export class Runtime {
     throw new Error(`Unknown runtime method: ${method}`);
   }
 
+  private async runChild(
+    parent: CreateSessionInput,
+    request: ChildRun,
+    signal: AbortSignal,
+  ): Promise<RunResult> {
+    const owner = this.sessions.get(parent.id);
+    if (!owner) throw new Error(`Unknown session: ${parent.id}`);
+    const child = `${parent.id}-${request.id}`;
+    const operation = request.kind === ChildKind.REVIEW ? request.operation : undefined;
+    const options = operation ? parent.meta?.review : parent.meta?.assistant;
+    if (!options) throw new Error(`Missing configuration for ${request.kind}`);
+    const role = options.role;
+    const event = (data: RuntimeEventData) =>
+      owner.emit(RuntimeEvent.SUBAGENT, {
+        ...data,
+        session_id: parent.id,
+        child_id: child,
+        role,
+        ...(operation && { round: operation.round, stale: operation.isStale() }),
+      });
+    const emit: Emit = (name, data) => event({ ...data, event: name });
+    signal.throwIfAborted();
+    let output: RunResult | undefined;
+    const abort = () => {
+      const member = this.sessions.get(child);
+      if (member?.run) void this.stopRun(member, member.run);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      event({ finished: false });
+      const existing = this.sessions.get(child);
+      if (existing && operation) {
+        await existing.workspace.initialize(operation.files, Object.keys(operation.files));
+        existing.reviewTargets = operation.targets;
+        existing.changedTargets = operation.changedTargets;
+      } else if (!existing) {
+        await this.createSession(
+          {
+            id: child,
+            role,
+            class_id: parent.class_id,
+            prompt: options.system,
+            ...(operation
+              ? {
+                  files: operation.files,
+                  readonly: Object.keys(operation.files),
+                  tools: [WorkspaceTool.READ, WorkspaceTool.GREP, WorkspaceTool.GLOB],
+                  extensions: parent.extensions?.reviewer,
+                  meta: {
+                    review_targets: operation.targets,
+                    changed_targets: operation.changedTargets,
+                  },
+                }
+              : {
+                  tools: parent.tools?.filter((name) => FILE_TOOLS.has(name)),
+                  extensions: parent.extensions?.assistant,
+                }),
+          },
+          emit,
+          { owner, address: request.id, shared: !operation },
+        );
+      }
+      signal.throwIfAborted();
+      output = await this.dispatch(
+        IpcMethod.RUN,
+        {
+          session_id: child,
+          instruction: request.instruction,
+          synthetic: request.kind === ChildKind.ASSISTANT && request.resumed,
+        },
+        emit,
+      );
+      signal.throwIfAborted();
+      if (output.error) throw new Error(output.error);
+      const member = this.sessions.get(child);
+      const failures = member?.roundFailures;
+      if (operation && member && failures)
+        operation.onCurrent = () => {
+          member.failedTargets = failures;
+        };
+      return output;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      event({
+        finished: true,
+        ...(output && { content: output.final_message, block_ids: output.final_message_block_ids }),
+      });
+    }
+  }
+
+  private async createSession(
+    params: CreateSessionInput,
+    emit: Emit,
+    child?: { owner: Conversation; address: string; shared: boolean },
+  ) {
+    const config = await this.load();
+    const id = params.id;
+    const existing = this.sessions.get(id);
+    if (existing?.group?.closed)
+      await this.dispatchRequest(IpcMethod.CLOSE_SESSION, { session_id: id }, emit);
+    else if (existing) {
+      return { id, model: existing.session.model?.id ?? "" };
+    }
+    if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+      throw new Error("Invalid session ID");
+    }
+    if (this.opening.has(id)) throw new Error(`Session is already opening: ${id}`);
+    this.opening.add(id);
+    try {
+      const role = params.role ?? AgentRole.DEFAULT;
+      const classId = params.class_id;
+      const resolved = this.resolve(config, role);
+      const extensions = params.extensions ?? {};
+      const taskPrompt = [params.prompt ?? "", ...(extensions.prompts ?? [])]
+        .filter(Boolean)
+        .join("\n\n");
+      const compact = this.inspectRole(config, AgentRole.COMPACTION);
+      const compactionError =
+        "error" in compact
+          ? this.roleError(AgentRole.COMPACTION, config.selectors.compaction, compact.error).message
+          : undefined;
+      const shared = child?.shared ? child.owner.workspace : undefined;
+      const cwd = shared?.cwd ?? path.join(this.root, "workspaces", id);
+      const workspace = shared ?? new Workspace(cwd);
+      if (!shared) {
+        await mkdir(cwd, { recursive: true });
+        await workspace.initialize(params.files ?? {}, params.readonly ?? []);
+      }
+      const compactionOverrides = params.compaction ?? {};
+      const settings = Settings.isolated({
+        modelRoles: config.selectors,
+        steeringMode: "all",
+        followUpMode: "all",
+        "tools.format": "auto",
+        "edit.mode": "hashline",
+        "autolearn.enabled": false,
+        skillful: false,
+        includeWorkspaceTree: false,
+        "compaction.enabled": true,
+        ...compactionOverrides,
+        systemPromptTemplates: Object.fromEntries(
+          config.allowed.map((model) => [
+            `${model.provider}/${model.id}`,
+            path.join(import.meta.dir, "prompts", "classroom.md"),
+          ]),
+        ),
+      });
+      const reviewOptions = params.meta?.review;
+      if (reviewOptions) {
+        const files = workspace.entries(true);
+        for (const name of [...reviewOptions.targets, ...reviewOptions.sources]) {
+          if (!files.has(name)) throw new Error(`Unknown review file: ${name}`);
+        }
+      }
+      const gate = reviewOptions
+        ? new ReviewGate(workspace, reviewOptions, () =>
+            [...workspace.entries(true).keys()].filter(
+              (name) => workspace.resolve(name)?.mutableName,
+            ),
+          )
+        : undefined;
+      const self = child?.address ?? "main";
+      const limit =
+        role === "note_writer" && params.meta?.assistant?.role === "note_assistant"
+          ? params.meta.assistant.limit
+          : 0;
+      const memberId = (address: string) => (address === "main" ? id : `${id}-${address}`);
+      const group =
+        child?.owner.group ??
+        (gate || limit > 0
+          ? new SubagentGroup({
+              role,
+              limit,
+              review: gate,
+              runChild: (request, signal) => this.runChild(params, request, signal),
+              messages: (address) => this.sessions.get(memberId(address))?.session.messages,
+              closeChild: async (address) => {
+                await this.dispatchRequest(
+                  IpcMethod.CLOSE_SESSION,
+                  { session_id: memberId(address) },
+                  emit,
+                );
+              },
+            })
+          : undefined);
+      const events: Emit = (name, data) => this.sessions.get(id)?.emit(name, data);
+      const flush = child?.shared
+        ? child.owner.flush
+        : async () => {
+            for (const change of await workspace.changes())
+              events(RuntimeEvent.FILE, { session_id: id, ...change });
+          };
+      const sessionHooks: ExtensionFactory = (api) => {
+        if (group)
+          api.on("context", ({ messages }) => {
+            const mail = group.drain(self);
+            if (mail.length)
+              return {
+                messages: [
+                  ...messages,
+                  ...mail.map((item) => ({
+                    role: "user" as const,
+                    synthetic: true,
+                    content: JSON.stringify(item),
+                    timestamp: Date.now(),
+                  })),
+                ],
+              };
+          });
+        if (extensions.context) {
+          api.on("context", async ({ messages }) => {
+            if (messages.every((message) => message.role === "user" && message.steering)) return;
+            if (!this.callback) throw new Error("Runtime callback handler is unavailable");
+            const text = (await this.callback({
+              session_id: id,
+              role,
+              kind: "context",
+              name: "context",
+              arguments: {},
+            })) as string;
+            if (text) {
+              return {
+                messages: [
+                  { role: "user", synthetic: true, content: text, timestamp: 0 },
+                  ...messages,
+                ],
+              };
+            }
+          });
+        }
+        api.on("before_provider_request", (event) =>
+          providerView(event.payload, [cwd, this.root, process.cwd()]),
+        );
+        api.on("session_before_compact", async (event) => {
+          if ("error" in compact) {
+            console.error(compactionError);
+            return { cancel: true };
+          }
+          const recordCompaction = (message: AssistantMessage, durationMs: number) =>
+            recordModelCall({
+              operation: "compaction",
+              role: AgentRole.COMPACTION,
+              classId: classId ?? null,
+              requestedModel: compact.model.id,
+              message,
+              durationMs,
+              priced: hasModelPricing(compact.model),
+            });
+          return {
+            compaction: await compactContext(
+              event.preparation,
+              await this.requestModel(compact.model, id),
+              config.registry.resolver(compact.model, id),
+              event.customInstructions,
+              event.signal,
+              {
+                thinkingLevel: compact.thinkingLevel === "auto" ? undefined : compact.thinkingLevel,
+                sessionId: id,
+                completeImpl: async (model, context, options) => {
+                  const started = Date.now();
+                  const message = await completeSimple(model, context, options);
+                  recordCompaction(message, Date.now() - started);
+                  return message;
+                },
+                onRemoteUsage: (message) => recordCompaction(message, message.duration ?? 0),
+              },
+            ),
+          };
+        });
+      };
+      const customTools = extensionTools(
+        extensions.tools ?? [],
+        async (name, parameters, signal) => {
+          if (!this.callback) throw new Error("Runtime callback handler is unavailable");
+          return (await this.callback(
+            {
+              session_id: id,
+              role,
+              kind: "tool",
+              name,
+              arguments: {
+                parameters,
+                workspace: Object.fromEntries(workspace.entries(true)),
+              },
+            },
+            signal,
+          )) as ExtensionToolResult;
+        },
+      );
+      const builtins = new Set<string>(Object.values(WorkspaceTool));
+      for (const tool of customTools) {
+        if (builtins.has(tool.name)) throw new Error(`Reserved tool name: ${tool.name}`);
+      }
+      if (group) customTools.push(...group.tools(self));
+      const customNames = new Set<string>();
+      for (const tool of customTools) {
+        if (customNames.has(tool.name)) throw new Error(`Duplicate tool: ${tool.name}`);
+        customNames.add(tool.name);
+      }
+      const toolNames = new Set(params.tools ?? []);
+      for (const name of toolNames)
+        if (!FILE_TOOLS.has(name) && !customNames.has(name))
+          throw new Error(`Unknown tool: ${name}`);
+      for (const name of customNames) toolNames.add(name);
+      const manager = SessionManager.inMemory(cwd);
+      const result = await createAgentSession({
+        cwd,
+        agentId: id,
+        agentName: role,
+        agentDir: this.root,
+        settings,
+        authStorage: this.auth,
+        modelRegistry: config.registry,
+        telemetry: createSessionTelemetry({
+          sessionId: id,
+          role,
+          classId: classId ?? null,
+          hasPricing: (providerId, modelId) => {
+            const model = config.registry.find(providerId, modelId);
+            return model ? hasModelPricing(model) : false;
+          },
+        }),
+        model: {
+          ...(await this.requestModel(resolved.model, id)),
+          ...("model" in compact && {
+            compactionModel: `${compact.model.provider}/${compact.model.id}`,
+          }),
+        },
+        thinkingLevel: resolved.thinkingLevel,
+        sessionManager: manager,
+        toolNames: [...toolNames],
+        restrictToolNames: true,
+        allowRestrictedCustomTools: true,
+        customTools: customTools.map((tool) =>
+          Object.assign(tool, { __isToolDefinition: true as const }),
+        ),
+        preloadedPreparedExtensions: [
+          {
+            path: "<classroom-session>",
+            resolvedPath: "<classroom-session>",
+            factory: sessionHooks,
+            error: null,
+          },
+        ],
+        skills: [],
+        rules: [],
+        contextFiles: [],
+        promptTemplates: [],
+        slashCommands: [],
+        noContextFiles: true,
+        disableExtensionDiscovery: true,
+        enableMCP: false,
+        enableLsp: false,
+        enableIrc: false,
+        skipPythonPreflight: true,
+        cacheWarming: "off",
+        disableModelFallback: true,
+        disableServerSideFallback: true,
+        assertDispatchModel: (model) => {
+          if (!config.allowed.some((m) => m.provider === model.provider && m.id === model.id))
+            throw new Error("Model is outside the project configuration");
+        },
+      });
+      for (const tool of result.session.agent.state.tools) {
+        if (customNames.has(tool.name)) continue;
+        const execute = tool.execute.bind(tool);
+        Object.defineProperty(tool, "openArgStream", { value: undefined, configurable: true });
+        if (group && tool.name === WorkspaceTool.READ)
+          Object.defineProperty(tool, "description", {
+            value:
+              tool.description +
+              " Read agent://<id> for progress or output. Use ?run=N to select a run and /field/index for JSON. Read history:// for members or history://<id> for turns. Use turns=-1, budget or detail to select history.",
+            configurable: true,
+          });
+        tool.execute = async (callId, args, signal, onUpdate, context) => {
+          if (
+            group &&
+            tool.name === WorkspaceTool.READ &&
+            typeof args.path === "string" &&
+            /^(agent|history):\/\//.test(args.path)
+          ) {
+            return { content: [{ type: "text", text: group.read(args.path) }], details: {} };
+          }
+          const writing = tool.name === WorkspaceTool.WRITE || tool.name === WorkspaceTool.EDIT;
+          const invoke = async () => {
+            const mode = resolveEditMode({
+              settings,
+              getActiveModelString: () => resolved.model.id,
+            });
+            await workspace.check(
+              tool.name as WorkspaceTool,
+              args,
+              mode === "none" ? "replace" : mode,
+            );
+            let failed = false;
+            try {
+              const output = await execute(callId, args, signal, onUpdate, context);
+              if (tool.name !== WorkspaceTool.WRITE || output.isError) return output;
+              const details = output.details;
+              const diagnostics =
+                details && typeof details === "object" && "diagnostics" in details
+                  ? details.diagnostics
+                  : undefined;
+              output.content = diagnostics
+                ? [{ type: "text", text: JSON.stringify(diagnostics) }]
+                : [];
+              return output;
+            } catch (error) {
+              failed = true;
+              throw error;
+            } finally {
+              if (writing) {
+                try {
+                  await flush();
+                } catch (error) {
+                  // biome-ignore lint/correctness/noUnsafeFinally: Propagate change errors only when execute succeeded, preserving its original failure.
+                  if (!failed) throw error;
+                }
+              }
+            }
+          };
+          return writing ? workspace.exclusive(invoke) : invoke();
+        };
+      }
+      this.sessions.set(id, {
+        session: result.session,
+        role,
+        compactionError,
+        workspace,
+        emit,
+        group,
+        self,
+        flush,
+        taskPrompt,
+        extensions,
+        reviewTargets: params.meta?.review_targets,
+        changedTargets: params.meta?.changed_targets ?? [],
+        failedTargets: new Set(),
+      });
+      return { id, model: result.session.model?.id ?? "" };
+    } finally {
+      this.opening.delete(id);
+    }
+  }
+
   async close() {
     for (const controller of this.generations.values()) controller.abort();
     await Promise.all(
-      [...this.sessions.keys()].map((id) =>
-        this.dispatchRequest(IpcMethod.CLOSE_SESSION, { session_id: id }, () => {}),
-      ),
+      [...this.sessions.keys()]
+        .filter((id) => this.sessions.get(id)?.self === "main")
+        .map((id) => this.dispatchRequest(IpcMethod.CLOSE_SESSION, { session_id: id }, () => {})),
     );
     this.auth?.close();
     await flushTelemetry();

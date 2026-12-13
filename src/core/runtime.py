@@ -35,9 +35,17 @@ class LLMProxy:
         return service
 
     def register_role(
-        self, owner: str, role: str, title: str, *, input: tuple[str, ...] = ("text",)
+        self,
+        owner: str,
+        role: str,
+        title: str,
+        *,
+        input: tuple[str, ...] = ("text",),
+        default_selector: str | None = None,
     ) -> None:
-        self._service().register_role(owner, role, title, input=input)
+        self._service().register_role(
+            owner, role, title, input=input, default_selector=default_selector
+        )
 
     def unregister_roles(self, owner: str) -> None:
         service = self._services.get("llm")

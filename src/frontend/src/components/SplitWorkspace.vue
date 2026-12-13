@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { logViewKey } from "../plugins/agent/navigation";
 import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { pages, tabs, type SidebarSide } from "../core/pluginRegistry";
@@ -177,13 +178,20 @@ onUnmounted(() => {
       <main class="main-panel">
         <PageTabs />
         <div class="page-content">
-          <template v-for="page in appStore.state.openPages" :key="page.id">
+          <template
+            v-for="page in appStore.state.openPages"
+            :key="page.kind === 'agent-log' ? logViewKey(page) : page.id"
+          >
             <ViewContainer :active="page.id === appStore.state.activePageId">
               <component
                 :is="pageComponent(page.kind)"
                 v-if="pageComponent(page.kind)"
                 v-show="page.id === appStore.state.activePageId"
-                v-bind="page.kind === 'reader' ? { ...page.props, pageId: page.id } : page.props"
+                v-bind="
+                  page.kind === 'reader' || page.kind === 'agent-log'
+                    ? { ...page.props, pageId: page.id }
+                    : page.props
+                "
               />
             </ViewContainer>
           </template>

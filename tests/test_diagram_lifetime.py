@@ -1,14 +1,27 @@
+from types import SimpleNamespace
+
 import pytest
 
 from core.agent_types import AgentEvent, AgentEventType
 from core.scheduler import GroupChannel, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
-from plugins.notes import diagrams
+from plugins.notes import diagrams, frames
 from plugins.notes.prompts import NOTE_HEADERS
 
 
 def test_preview_lifetime(note_env, tmp_path, monkeypatch):
-    pipeline, _, agent, _ = note_env
+    pipeline, ctx, agent, _ = note_env
+    recording = tmp_path / "demo.mp4"
+    ctx.services.register(
+        "input",
+        SimpleNamespace(recording_path=lambda key, number: tmp_path / f"{key}.mp4"),
+    )
+
+    def decode(path, timestamp):
+        assert path == recording
+        return timestamp + 1, b"frame"
+
+    monkeypatch.setattr(frames, "nearest_frame", decode)
     compiled = []
 
     def compile_source(source, *, cancelled):
@@ -20,6 +33,12 @@ def test_preview_lifetime(note_env, tmp_path, monkeypatch):
     monkeypatch.setattr(diagrams, "render_graph", compile_source)
     monkeypatch.setattr(diagrams, "preview_png", lambda svg, **_: b"png:" + svg)
     run = agent.run
+    assert set(agent.extensions["frames"].roles) == {"note_writer", "note_assistant"}
+    assert set(agent.extensions["diagrams"].roles) == {
+        "note_writer",
+        "note_assistant",
+        "note_review",
+    }
     handler = agent.extensions["diagrams"].tools[0].handler
     logical = "tikz-graphs/points.tex"
     snapshot = tmp_path / "snapshot.tex"
@@ -49,8 +68,21 @@ def test_preview_lifetime(note_env, tmp_path, monkeypatch):
                 }
             )
 
+        frame = (
+            agent.extensions["frames"]
+            .tools[0]
+            .handler(
+                {
+                    "role": "note_assistant",
+                    "owner_session_id": session_id,
+                    "class_id": "demo",
+                    "parameters": {"video_number": 1, "timestamp_ms": 42},
+                }
+            )
+        )
+        assert frame["details"] == {"video_number": 1, "timestamp_ms": 43}
         snapshot.write_bytes(b"one")
-        assert preview("note_writer")["details"]["ok"]
+        assert preview("note_assistant")["details"]["ok"]
         assert not svg.exists()
         workspace.write(logical, "one")
         notify()
@@ -95,6 +127,7 @@ def test_preview_lifetime(note_env, tmp_path, monkeypatch):
                 workspace,
                 GroupChannel(),
                 CancellationEvent(),
+                quota={"llm": 2},
             ),
             None,
         )

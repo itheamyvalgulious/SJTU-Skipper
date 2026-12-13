@@ -13,6 +13,7 @@ ROLE_SCOPES = {
     "ask_research": Scope.ASK,
     "note_chunk": Scope.NOTES,
     "note_writer": Scope.NOTES,
+    "note_assistant": Scope.NOTES,
     "note_review": Scope.NOTES,
 }
 

@@ -47,6 +47,49 @@ class WritingAgent:
         pass
 
 
+@pytest.mark.parametrize(
+    "pool,maximum,expected",
+    [(1, 7, 1), (4, 7, 4), (12, 7, 8), (8, 0, 1), (8, 2, 3), (8, -1, 1)],
+)
+def test_writer_quota(note_env, tmp_path, pool, maximum, expected):
+    pipeline, ctx, agent, settings = note_env
+    settings.set("notes.max_subagents", maximum)
+    review = maximum in (0, 2)
+    settings.set("notes.review_enabled", review)
+    groups, _ = pipeline._plan("lecture")
+    writer = groups[-1].steps[0]
+    with StepWorkspace(tmp_path, "lecture", "note", "write") as workspace:
+        workspace.path("lecture_source.md").write_text("Source")
+        step = StepContext(
+            "lecture",
+            "note",
+            "write",
+            "write",
+            workspace,
+            GroupChannel(),
+            CancellationEvent(),
+        )
+        assert writer.quota_fn(step) == {"llm": 1}
+        ctx.scheduler.register_pool("test", "llm", "LLM", default_limit=pool)
+        step.quota = writer.quota_fn(step)
+        assert step.quota == {"llm": expected}
+        chunk = pipeline.chunk_group(0, 0, 60, 0, (), ()).steps[0]
+        live = pipeline.live_step({"class_id": "lecture"}, None, None)
+        assert chunk.quota_fn(step) == live.quota_fn(step) == {"llm": 1}
+        ctx.scheduler.set_pool_limit("llm", 2)
+        settings.set("notes.max_subagents", 1)
+        assert writer.quota_fn(step) == {"llm": 2}
+        writer.runner(step)
+        (session,) = agent.sessions
+        if expected > 1:
+            assistant = session.meta["assistant"]
+            assert assistant["role"] == "note_assistant"
+            assert assistant["limit"] == expected - 1
+        else:
+            assert "assistant" not in session.meta
+        assert ("review" in session.meta) == review
+
+
 def test_writer_publishes_only_declared_notes(note_env, tmp_path):
     pipeline, _, agent, _ = note_env
     with StepWorkspace(tmp_path, "lecture", "note", "write") as workspace:
@@ -62,6 +105,7 @@ def test_writer_publishes_only_declared_notes(note_env, tmp_path):
             workspace,
             GroupChannel(),
             CancellationEvent(),
+            quota={"llm": 1},
         )
         pipeline._final(ctx, instruction)
         workspace.commit(tuple(NOTE_HEADERS))
@@ -99,6 +143,7 @@ def test_writer_failure_closes_session(note_env, tmp_path, error, passed):
             workspace,
             GroupChannel(),
             CancellationEvent(),
+            quota={"llm": 1},
         )
         with pytest.raises(RuntimeError):
             pipeline._final(ctx, None)
@@ -119,6 +164,7 @@ def test_header_only_notes_are_rejected(note_env, tmp_path):
             workspace,
             GroupChannel(),
             CancellationEvent(),
+            quota={"llm": 1},
         )
         with pytest.raises(RuntimeError):
             pipeline._final(ctx, None)
@@ -162,6 +208,7 @@ def test_revision_agent_receives_previous_published_notes(
                 workspace,
                 GroupChannel(),
                 CancellationEvent(),
+                quota={"llm": 1},
             ),
             "Revise the proof",
         )

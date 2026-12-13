@@ -69,7 +69,7 @@ def call_callback(client):
     def call():
         try:
             result.put(client.call(IPCMethod.INFO, callback=True))
-        except Exception as exc:
+        except RuntimeError as exc:
             result.put(exc)
 
     thread = threading.Thread(target=call, daemon=True)
@@ -148,6 +148,46 @@ def test_close_unblocks_pending_callback(client):
             assert not worker.is_alive()
 
 
+def test_role_default_without_settings(tmp_path):
+    runtime = RuntimeClient(tmp_path)
+    runtime.register_role("notes", "note_writer", "Writer")
+    runtime.register_role(
+        "notes", "note_assistant", "Assistant", default_selector="@note_writer"
+    )
+    bootstrap = runtime._bootstrap()
+    assert "roles" not in bootstrap
+    definitions = {role["id"]: role for role in bootstrap["registered_roles"]}
+    assert "default_selector" not in definitions["note_writer"]
+    assert definitions["note_assistant"]["default_selector"] == "@note_writer"
+
+
+@pytest.mark.parametrize("selector", [None, "@default", "lecture/other"])
+def test_role_default_with_settings(tmp_path, selector):
+    saved = {"default": "lecture/model", "note_writer": "lecture/proof:high"}
+    if selector is not None:
+        saved["note_assistant"] = selector
+    SettingsStore(tmp_path / "settings.json").update({"llm.roles": saved})
+    runtime = RuntimeClient(tmp_path)
+    runtime.register_role("notes", "note_writer", "Writer")
+    runtime.register_role(
+        "notes", "note_assistant", "Assistant", default_selector="@note_writer"
+    )
+    assert runtime._bootstrap()["roles"]["note_assistant"] == (
+        selector or "@note_writer"
+    )
+
+
+def test_role_default_restored_after_late_registration(client):
+    client._saved_role_selectors = {"default": "lecture/model"}
+    path = client.data_dir / "settings.json"
+    client.register_role(
+        "notes", "note_assistant", "Assistant", default_selector="@note_writer"
+    )
+    assert SettingsStore(path).get("llm.roles")["note_assistant"] == "@default"
+    client.register_role("notes", "note_writer", "Writer")
+    assert SettingsStore(path).get("llm.roles")["note_assistant"] == "@note_writer"
+
+
 def test_role_bootstrap_preserves_saved_selectors(tmp_path):
     store = SettingsStore(tmp_path / "settings.json")
     saved = {
@@ -182,7 +222,7 @@ def test_role_sync_without_deadlock(client):
         try:
             client.register_role("plugin", "custom", "Custom")
             result.put(True)
-        except Exception as exc:
+        except RuntimeError as exc:
             result.put(exc)
 
     worker = threading.Thread(target=register, daemon=True)

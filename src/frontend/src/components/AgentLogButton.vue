@@ -3,17 +3,22 @@ import { Logs } from "@lucide/vue";
 import AppButton from "./AppButton.vue";
 import { appStore } from "../stores/app";
 
-const props = defineProps<{ classId: string; phase: string; stepId: string }>();
+import type { AgentLogSession } from "../api/schemas";
+import { agentLogPage } from "../plugins/agent/navigation";
+
+const props = defineProps<{ session: AgentLogSession }>();
 function open(): void {
-  appStore.openPage({
-    id: `agent:${props.classId}:${props.phase}:${props.stepId}`,
-    title: "Agent 日志",
-    kind: "agent-log",
-    props: { classId: props.classId, phase: props.phase, stepId: props.stepId },
-  });
+  appStore.openPage(agentLogPage(props.session, props.session.session_id));
 }
 </script>
 
 <template>
-  <AppButton :icon="Logs" variant="text" type="button" @click="open"><slot /></AppButton>
+  <AppButton
+    :icon="Logs"
+    variant="text"
+    type="button"
+    :data-log-session-id="session.session_id"
+    @click="open"
+    ><slot /></AppButton
+  >
 </template>

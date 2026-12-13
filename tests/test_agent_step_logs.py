@@ -46,28 +46,28 @@ def test_agent_step_log_exists_only_until_close(tmp_path):
 
         def on_event(event):
             if event.type == AgentEventType.RUN_READY:
-                admission.append(agent.get_log("class", "note", "write")["can_message"])
+                admission.append(agent.get_log(session.id)["can_message"])
 
         assert agent.run(session.id, "Write notes", on_event=on_event).error is None
-        log = agent.get_log("class", "note", "write")
+        log = agent.get_log(session.id)
         assert admission == [True]
         assert log["state"] == "completed"
         assert log["can_message"] is False
         assert log["agents"][session.id]["blocks"] == [final_block]
         restarted = AgentService(agent._ctx)
         with pytest.raises(KeyError):
-            restarted.get_log("class", "note", "write")
+            restarted.get_log(session.id)
         agent.close(session.id)
         with pytest.raises(KeyError):
-            agent.get_log("class", "note", "write")
+            agent.get_log(session.id)
         with pytest.raises(KeyError):
-            agent.send_message("class", "note", "write", "Change it")
+            agent.send_message(session.id, "Change it")
         assert set(tmp_path.rglob("*")) == files_before
     finally:
         runtime.stop()
 
 
-def test_new_session_replaces_previous_step_log(tmp_path):
+def test_same_step_sessions_are_independent(tmp_path):
     def script(sdk, params):
         yield {
             "type": "event",
@@ -94,23 +94,25 @@ def test_new_session_replaces_previous_step_log(tmp_path):
         second = agent.create_session(
             "second", class_id="class", meta={"phase": "note", "step_id": "write"}
         )
-        log = agent.get_log("class", "note", "write")
-        assert log["agent_session_id"] == second.id
-        assert log["agents"] == {}
-        agent.run(first.id, instructions[0])
-        assert agent.get_log("class", "note", "write") == log
-        agent.close(first.id)
-        assert agent.get_log("class", "note", "write") == log
+        assert [item["session_id"] for item in agent.list_logs()] == [
+            second.id,
+            first.id,
+        ]
+        assert agent.get_log(second.id)["agents"] == {}
         agent.run(second.id, instructions[1])
-        log = agent.get_log("class", "note", "write")
-        assert set(log["agents"]) == {second.id}
+        log = agent.get_log(second.id)
         assert log["agents"][second.id]["blocks"][0]["text"] == instructions[1]
-        runtime.stop()
+        original = agent.get_log(first.id)["agents"][first.id]
+        assert original["blocks"][0]["text"] == instructions[0]
+        agent.close(first.id)
         with pytest.raises(KeyError):
-            agent.get_log("class", "note", "write")
+            agent.get_log(first.id)
+        assert agent.get_log(second.id) == log
+        runtime.stop()
+        assert agent.list_logs() == []
         restarted = AgentService(agent._ctx)
         with pytest.raises(KeyError):
-            restarted.get_log("class", "note", "write")
+            restarted.get_log(second.id)
         assert set(tmp_path.rglob("*")) == files_before
     finally:
         runtime.stop()

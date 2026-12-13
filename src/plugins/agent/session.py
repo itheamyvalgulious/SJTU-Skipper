@@ -23,6 +23,7 @@ class AgentSession:
     tools: tuple[str, ...] = ()
     extensions: ExtensionSnapshot | None = None
     reviewer_extensions: ExtensionSnapshot | None = None
+    assistant_extensions: ExtensionSnapshot | None = None
     model: str = ""
     step: int = 0
     created_at: float = field(default_factory=time.time)

@@ -130,7 +130,10 @@ class RuntimeClient:
 
     def _role_selectors(self) -> dict[str, str]:
         saved = self._load_role_selectors()
-        selectors = {role: saved.get(role, "@default") for role in self._roles}
+        selectors = {
+            role: saved.get(role, definition.get("default_selector", "@default"))
+            for role, definition in self._roles.items()
+        }
         self._deferred_role_selectors = {}
         for role in self._affected_roles(selectors):
             replacement = (
@@ -171,8 +174,16 @@ class RuntimeClient:
                 self._registry_persistence = False
 
     def register_role(
-        self, owner: str, role: str, title: str, *, input: tuple[str, ...] = ("text",)
+        self,
+        owner: str,
+        role: str,
+        title: str,
+        *,
+        input: tuple[str, ...] = ("text",),
+        default_selector: str | None = None,
     ) -> None:
+        if default_selector is not None and not default_selector.strip():
+            raise ValueError("Role default selector must not be blank")
         for name, value in (("owner", owner), ("role", role), ("title", title)):
             if not value.strip() or value != value.strip():
                 raise ValueError(f"Role {name} must be a nonempty trimmed string")
@@ -190,6 +201,8 @@ class RuntimeClient:
                     raise ValueError(f"Role {role!r} is already registered")
                 self._load_role_selectors()
                 self._roles[role] = {"id": role, "title": title, "input": list(input)}
+                if default_selector is not None:
+                    self._roles[role]["default_selector"] = default_selector
                 self._role_owners[role] = owner
             try:
                 self._sync_roles()

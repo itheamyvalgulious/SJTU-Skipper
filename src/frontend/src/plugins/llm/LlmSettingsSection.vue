@@ -959,8 +959,12 @@ onUnmounted(() => {
                 @update:model-value="updateRole(role.id, 'level', $event)"
               /></AppFormField
             >
+            <p v-if="role.default_selector">默认引用：<code>{{ role.default_selector }}</code></p>
             <p>生效模型：<code data-llm-resolved-model>{{ resolvedRole(role.id) }}</code></p>
-            <p v-if="draft.roles[role.id] !== catalog.selectors[role.id]" class="muted">
+            <p
+              v-if="(draft.roles[role.id] ?? role.default_selector) !== catalog.selectors[role.id]"
+              class="muted"
+            >
               角色分配尚未保存．
             </p>
             <p v-if="catalog.role_errors[role.id]" role="alert" data-llm-role-error>

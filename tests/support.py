@@ -14,32 +14,42 @@ class FakeLLM:
         self.script: list[ScriptItem] = list(script or [])
         self.calls: list[tuple[IPCMethod, dict[str, Any]]] = []
         self.closed = False
-        self._roles = {
-            role: (
+        self._roles: dict[str, tuple[str, dict[str, Any]]] = {}
+        for role in (
+            "default",
+            "compaction",
+            "ask_instant",
+            "ask_research",
+            "note_chunk",
+            "note_writer",
+            "note_assistant",
+            "note_review",
+            "board_recognition",
+        ):
+            self.register_role(
                 "fixture",
-                {
-                    "id": role,
-                    "title": role,
-                    "input": ["image"] if role == "board_recognition" else ["text"],
-                },
+                role,
+                role,
+                input=("image",) if role == "board_recognition" else ("text",),
+                default_selector="@note_writer" if role == "note_assistant" else None,
             )
-            for role in (
-                "default",
-                "compaction",
-                "ask_instant",
-                "ask_research",
-                "note_chunk",
-                "note_writer",
-                "note_review",
-                "board_recognition",
-            )
-        }
 
     def list_roles(self):
         return [dict(descriptor) for _, descriptor in self._roles.values()]
 
-    def register_role(self, owner, role, title, *, input=("text",)):
-        self._roles[role] = (owner, {"id": role, "title": title, "input": list(input)})
+    def register_role(
+        self,
+        owner: str,
+        role: str,
+        title: str,
+        *,
+        input: tuple[str, ...] = ("text",),
+        default_selector: str | None = None,
+    ) -> None:
+        descriptor = {"id": role, "title": title, "input": list(input)}
+        if default_selector is not None:
+            descriptor["default_selector"] = default_selector
+        self._roles[role] = (owner, descriptor)
 
     def unregister_roles(self, owner):
         self._roles = {

@@ -43,6 +43,7 @@ function select(value: T): void {
       :key="index"
       type="button"
       role="option"
+      :data-option-value="option.value"
       :aria-selected="Object.is(option.value, modelValue)"
       :disabled="option.disabled"
       @click="select(option.value)"

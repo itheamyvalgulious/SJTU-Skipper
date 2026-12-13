@@ -44,7 +44,6 @@ def _config_from_args(args: argparse.Namespace):
 def cmd_serve(args: argparse.Namespace) -> int:
     from app import build_default_runtime, run_server
 
-
     cfg = _config_from_args(args)
     runtime = build_default_runtime(cfg)
     for spec in args.plugin:

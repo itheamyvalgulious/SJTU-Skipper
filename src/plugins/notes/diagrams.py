@@ -152,7 +152,9 @@ def diagram_extension(lookup: Callable[[str], Diagrams | None]) -> AgentExtensio
             }
         try:
             png = state.preview(
-                state.root / f"{name}.tex", source, context["role"] == "note_writer"
+                state.root / f"{name}.tex",
+                source,
+                context["role"] in ("note_writer", "note_assistant"),
             )
         except (OSError, ValueError) as exc:
             return {
@@ -180,7 +182,7 @@ def diagram_extension(lookup: Callable[[str], Diagrams | None]) -> AgentExtensio
 
     return AgentExtension(
         id="diagrams",
-        roles=("note_writer", "note_review"),
+        roles=("note_writer", "note_assistant", "note_review"),
         tools=(
             AgentExtensionTool(
                 name="render_tikz",

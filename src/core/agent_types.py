@@ -53,7 +53,7 @@ class AgentEventType(StrEnum):
     TOOL_RESULT = "agent.tool_result"
     FILE = "agent.file"
     EXECUTION = "agent.execution"
-    REVIEWER = "agent.reviewer"
+    SUBAGENT = "agent.subagent"
     ERROR = "agent.error"
 
 

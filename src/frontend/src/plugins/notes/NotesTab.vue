@@ -23,21 +23,14 @@ import { documentGroupKey, documentTitle, groupDocuments } from "../reader/docum
 type Doc = DocEntry;
 const classId = computed(() => appStore.state.selectedClassId);
 const logSteps = computed(() =>
-  appStore.state.schedulerState.phases
-    .filter((phase) => phase.class_id === classId.value)
-    .flatMap((phase) =>
-      phase.groups.flatMap((group) =>
-        group.steps
-          .filter(
-            (step) =>
-              step.state === "running" &&
-              ((phase.phase === "note" && step.id === "write") ||
-                (phase.phase === "prepare" &&
-                  (step.id.startsWith("chunk_note_") || step.id === "live_notes"))),
-          )
-          .map((step) => ({ phase: phase.phase, stepId: step.id })),
-      ),
-    ),
+  appStore.state.agentLogSessions.filter(
+    (session) =>
+      session.class_id === classId.value &&
+      ((session.phase === "note" && session.step_id === "write") ||
+        (session.phase === "prepare" &&
+          (session.step_id.startsWith("chunk_note_") || session.step_id === "live_notes"))) &&
+      appStore.logSession(session.class_id, session.phase, session.step_id) === session,
+  ),
 );
 const docs = ref<Doc[]>([]);
 const documentGroups = computed(() =>
@@ -210,15 +203,14 @@ watch(classId, schedule, { immediate: true });
       <label class="instruction"
         >生成说明<textarea v-model="instruction" rows="3" placeholder="可选的生成要求" /></label
       >
-      <AppDropdown title="查看 Agent 日志" :icon="Logs" :disabled="!logSteps.length">
-        <AgentLogButton
-          v-for="step in logSteps"
-          :key="`${step.phase}:${step.stepId}`"
-          :class-id="classId"
-          :phase="step.phase"
-          :step-id="step.stepId"
-        >
-          {{ step.phase === "note" ? "完整笔记（write）" : `分段笔记（${step.stepId}）` }}
+      <AppDropdown
+        data-notes-log-menu
+        title="查看 Agent 日志"
+        :icon="Logs"
+        :disabled="!logSteps.length"
+      >
+        <AgentLogButton v-for="session in logSteps" :key="session.session_id" :session="session">
+          {{ session.phase === "note" ? "完整笔记（write）" : `分段笔记（${session.step_id}）` }}
         </AgentLogButton>
       </AppDropdown>
       <AppSplitButton

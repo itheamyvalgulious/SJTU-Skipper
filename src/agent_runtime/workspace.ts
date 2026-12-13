@@ -47,6 +47,17 @@ export class Workspace {
   private published = new Map<string, string>();
   constructor(readonly cwd: string) {}
 
+  private pending = Promise.resolve();
+
+  exclusive<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(action);
+    this.pending = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   resolve(logical: string): Mapping | undefined {
     if (!validName(logical) || logical.includes("*")) return;
     return this.lookupValidated(logical);

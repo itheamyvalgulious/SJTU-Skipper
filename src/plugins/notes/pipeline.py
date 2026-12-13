@@ -19,6 +19,7 @@ from core.workspace import FileWorkspace
 from .diagrams import Diagrams, diagram_extension
 from .frames import frame_extension
 from .prompts import (
+    ASSISTANT,
     CHUNK,
     CHUNK_SYSTEM,
     DIAGRAM_REVIEW,
@@ -28,6 +29,7 @@ from .prompts import (
     NOTE_HEADERS,
     REVIEW,
     REVIEW_SYSTEM,
+    STRUCTURE,
     SUPPLEMENT_LABELS,
     SYSTEM,
     WRITER,
@@ -54,12 +56,12 @@ class NotesPipeline:
         self._live_reports = {}
         for event in ("stt.updated", "vlm.updated"):
             ctx.events.on(event, self._on_live_material)
-        for role, title in (
-            ("note_chunk", "分段笔记"),
-            ("note_writer", "笔记写作"),
-            ("note_review", "笔记审阅"),
-        ):
-            ctx.llm.register_role(self.id, role, title)
+        ctx.llm.register_role(self.id, "note_chunk", "分段笔记")
+        ctx.llm.register_role(self.id, "note_writer", "笔记写作")
+        ctx.llm.register_role(
+            self.id, "note_assistant", "笔记写作助手", default_selector="@note_writer"
+        )
+        ctx.llm.register_role(self.id, "note_review", "笔记审阅")
         self.agent.register_extension(self.id, frame_extension(ctx))
         self.agent.register_extension(self.id, diagram_extension(self._diagrams.get))
         for key, default, kind, label, options, section, order in (
@@ -125,6 +127,15 @@ class NotesPipeline:
                 tuple(SUPPLEMENT_LABELS.items()),
                 "完整笔记",
                 110,
+            ),
+            (
+                "max_subagents",
+                7,
+                SettingType.INT,
+                "写作助手并发上限",
+                (),
+                "完整笔记",
+                115,
             ),
             (
                 "chunk_system_prompt",
@@ -241,6 +252,13 @@ class NotesPipeline:
                 FileSpec(phase="note", path=name) for name in NOTE_HEADERS
             )
 
+            def writer_quota(ctx: StepContext) -> dict[str, int]:
+                for pool in self.ctx.scheduler.list_pools():
+                    if pool["id"] == "llm":
+                        limit = max(0, int(self.setting("notes.max_subagents")))
+                        return {"llm": 1 + min(pool["limit"] - 1, limit)}
+                return {"llm": 1}
+
             def write(ctx):
                 self._final(ctx, instruction)
 
@@ -252,7 +270,7 @@ class NotesPipeline:
                         write,
                         reads=tuple(writer_reads),
                         writes=("tikz-graphs", *NOTE_HEADERS),
-                        quota_fn=lambda ctx: {"llm": 1},
+                        quota_fn=writer_quota,
                     ),
                 ),
                 depends_on=("source",),
@@ -471,6 +489,8 @@ class NotesPipeline:
         prompt: str,
         review=None,
         diagrams: Diagrams | None = None,
+        *,
+        assistant: dict[str, str | int] | None = None,
     ):
         with self._lock:
             if self._closed or ctx.is_cancelled():
@@ -486,6 +506,7 @@ class NotesPipeline:
                     "phase": ctx.phase,
                     "step_id": ctx.step_id,
                     **({"review": review} if review else {}),
+                    **({"assistant": assistant} if assistant else {}),
                 },
             }
             session = self.agent.create_session(**arguments)
@@ -585,6 +606,14 @@ class NotesPipeline:
         scope = note_scope(str(self.setting("notes.generation_mode")))
         supplement = supplement_scope(str(self.setting("notes.supplement_level")))
         requirements = f"{scope}\n\n{supplement}"
+        assistant: dict[str, str | int] | None = None
+        limit = ctx.quota["llm"] - 1
+        if limit > 0:
+            assistant = {
+                "role": "note_assistant",
+                "limit": limit,
+                "system": f"{ASSISTANT}\n\n{STRUCTURE}\n\n{requirements}\n\n{DIAGRAM_WRITER}",
+            }
         review = None
         if self.setting("notes.review_enabled"):
             review = {
@@ -608,6 +637,7 @@ class NotesPipeline:
             prompt,
             review,
             diagrams,
+            assistant=assistant,
         )
         self._validate(files)
         diagrams.finish()

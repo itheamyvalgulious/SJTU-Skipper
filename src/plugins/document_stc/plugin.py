@@ -115,6 +115,7 @@ class DocumentSTCPlugin(Plugin):
                     for role in (
                         "note_chunk",
                         "note_writer",
+                        "note_assistant",
                         "ask_instant",
                         "ask_research",
                         "note_review",
@@ -130,7 +131,11 @@ class DocumentSTCPlugin(Plugin):
                             prompt=COMMON,
                         ),
                     )
-                for role, prompt in (("note_chunk", CHUNK), ("note_writer", WRITER)):
+                for role, prompt in (
+                    ("note_chunk", CHUNK),
+                    ("note_writer", WRITER),
+                    ("note_assistant", WRITER),
+                ):
                     if role not in registered:
                         continue
                     self.agent.register_extension(

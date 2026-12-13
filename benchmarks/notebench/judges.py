@@ -36,7 +36,7 @@ def _extract_json(raw: str) -> dict[str, Any]:
             cleaned = cleaned[start : end + 1]
     parsed = json.loads(cleaned)
     if not isinstance(parsed, dict):
-        raise ValueError("Judge response must be a JSON object")
+        raise TypeError("Judge response must be a JSON object")
     return parsed
 
 

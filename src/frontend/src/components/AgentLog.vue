@@ -8,22 +8,36 @@ import { useViewUpdates } from "../core/viewUpdates";
 import MarkdownView from "./MarkdownView.vue";
 import AppSelect from "./AppSelect.vue";
 
-const props = defineProps<{ classId: string; phase: string; stepId: string; inline?: boolean }>();
+import { appStore } from "../stores/app";
+
+const props = defineProps<{
+  sessionId: string;
+  agentId?: string;
+  allowSessionSwitch?: boolean;
+  inline?: boolean;
+}>();
+const emit = defineEmits<{ select: [sessionId: string, agentId: string] }>();
 const messageId = useId();
-const classId = computed(() => props.classId);
-const phase = computed(() => props.phase);
-const stepId = computed(() => props.stepId);
-const log = ref<AgentLogResponse>({
-  step_id: "",
-  state: "pending",
-  agent_session_id: null,
-  can_message: false,
-  agents: {},
-});
+const log = ref<AgentLogResponse>();
 const message = ref("");
 const error = ref("");
+const sendError = ref("");
 const busy = ref(false);
-const canMessage = computed(() => log.value.can_message);
+const canMessage = computed(() => log.value?.can_message);
+const sessionOptions = computed(() => {
+  const labels = new Set<string>();
+  const duplicates = new Set<string>();
+  const options = appStore.state.agentLogSessions.map((session) => {
+    const label = `${session.class_id} / ${session.phase} / ${session.step_id}`;
+    if (labels.has(label)) duplicates.add(label);
+    labels.add(label);
+    return { value: session.session_id, label };
+  });
+  for (const option of options) {
+    if (duplicates.has(option.label)) option.label += `（${option.value}）`;
+  }
+  return options;
+});
 const numberFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 const tokenFormat = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const statusLabels: Record<string, string> = {
@@ -98,16 +112,15 @@ function preview(block: ExecutionBlock) {
   const end = text.indexOf("\n");
   return end < 0 ? text : text.slice(0, end);
 }
-const agents = computed(() => Object.values(log.value.agents));
+const agents = computed(() => Object.values(log.value?.agents ?? {}));
 const selectedAgentId = ref("");
-watch(
-  agents,
-  (values) => {
-    if (!selectedAgentId.value && values[0]) selectedAgentId.value = values[0].id;
-  },
-  { immediate: true, flush: "sync" },
+const selectedAgent = computed(() =>
+  agents.value.find((agent) => agent.id === selectedAgentId.value),
 );
-const selectedAgent = computed(() => log.value.agents[selectedAgentId.value] ?? agents.value[0]);
+function selectAgent(id: string) {
+  if (props.allowSessionSwitch) emit("select", props.sessionId, id);
+  else selectedAgentId.value = id;
+}
 const agentOptions = computed(() =>
   agents.value.map((agent) => ({
     value: agent.id,
@@ -135,67 +148,111 @@ function onMessageKeydown(event: KeyboardEvent): void {
   event.preventDefault();
   void sendMessage();
 }
+let request = 0;
+let submission = 0;
+function clearSession() {
+  request++;
+  submission++;
+  log.value = undefined;
+  message.value = "";
+  busy.value = false;
+  error.value = "";
+  sendError.value = "";
+  followOutput = true;
+}
 async function refresh() {
-  if (!classId.value || !phase.value || !stepId.value) return;
+  const id = props.sessionId;
+  const sequence = ++request;
   try {
-    log.value = await requestJson<AgentLogResponse>(
+    const result = await requestJson<AgentLogResponse>(
       "GET",
-      `/api/agent/logs/${encodeURIComponent(classId.value)}/${encodeURIComponent(phase.value)}/${encodeURIComponent(stepId.value)}`,
+      `/api/agent/logs/${encodeURIComponent(id)}`,
     );
+    if (sequence !== request || id !== props.sessionId) return;
+    log.value = result;
     error.value = "";
   } catch (cause) {
-    if (cause instanceof ApiError && cause.status === 404) {
-      log.value = {
-        step_id: stepId.value,
-        state: "completed",
-        agent_session_id: null,
-        can_message: false,
-        agents: {},
-      };
-      selectedAgentId.value = "";
-      error.value = "";
-    } else error.value = cause instanceof Error ? cause.message : String(cause);
+    if (sequence !== request || id !== props.sessionId) return;
+    if (cause instanceof ApiError && cause.status === 404) clearSession();
+    else error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
 async function sendMessage() {
   if (!canMessage.value || !message.value.trim() || busy.value) return;
+  const id = props.sessionId;
+  const sequence = ++submission;
+  const draft = message.value;
   busy.value = true;
+  sendError.value = "";
   try {
     const result = await requestJson<{ accepted: boolean; reason?: string }>(
       "POST",
-      `/api/agent/logs/${encodeURIComponent(classId.value)}/${encodeURIComponent(phase.value)}/${encodeURIComponent(stepId.value)}/message`,
-      { message: message.value.trim() },
+      `/api/agent/logs/${encodeURIComponent(id)}/message`,
+      { message: draft.trim() },
     );
+    if (sequence !== submission || id !== props.sessionId) return;
     if (!result.accepted) throw new Error(result.reason || "消息未送达．");
-    message.value = "";
-    await refresh();
+    if (message.value === draft) message.value = "";
+    schedule();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (sequence !== submission || id !== props.sessionId) return;
+    if (cause instanceof ApiError && cause.status === 404) clearSession();
+    else sendError.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (sequence === submission && id === props.sessionId) busy.value = false;
   }
 }
 const { schedule } = useViewUpdates(
   refresh,
-  (event) =>
-    (event.type === "agent.log.updated" || event.type === "scheduler.updated") &&
-    (!event.payload.class_id || event.payload.class_id === classId.value) &&
-    (!event.payload.phase || event.payload.phase === phase.value) &&
-    (!event.payload.step_id || event.payload.step_id === stepId.value),
+  (event) => event.type === "agent.log.updated" && event.payload.session_id === props.sessionId,
 );
-watch([classId, phase, stepId], schedule, { immediate: true });
+watch(
+  () => props.sessionId,
+  () => {
+    clearSession();
+    selectedAgentId.value = props.agentId ?? props.sessionId;
+    void refresh();
+  },
+  { immediate: true },
+);
+watch(
+  () => props.agentId,
+  (id) => {
+    selectedAgentId.value = id ?? props.sessionId;
+  },
+);
+watch(
+  () => appStore.state.agentLogSessions.some((item) => item.session_id === props.sessionId),
+  (present) => {
+    if (!present) clearSession();
+  },
+);
 </script>
 <template>
   <section class="agent-log" :class="{ inline: props.inline }">
     <p v-if="error" role="alert" class="error">{{ error }}</p>
-    <header v-if="selectedAgent" class="agent-toolbar">
+    <p v-if="sendError" role="alert" class="error">{{ sendError }}</p>
+    <header class="agent-toolbar">
       <AppSelect
-        :model-value="selectedAgent.id"
-        :options="agentOptions"
-        aria-label="选择 Agent"
-        @update:model-value="selectedAgentId = $event"
+        v-if="allowSessionSwitch"
+        data-log-session-select
+        :model-value="sessionId"
+        :options="sessionOptions"
+        :disabled="!sessionOptions.length"
+        aria-label="选择会话"
+        placeholder="选择会话"
+        @update:model-value="emit('select', $event, $event)"
       />
-      <dl v-if="Object.keys(selectedAgent.metrics).length" class="metrics">
+      <AppSelect
+        data-log-member-select
+        :model-value="selectedAgentId"
+        :options="agentOptions"
+        :disabled="!agentOptions.length"
+        aria-label="选择 Agent"
+        placeholder="选择 Agent"
+        @update:model-value="selectAgent"
+      />
+      <dl v-if="selectedAgent && Object.keys(selectedAgent.metrics).length" class="metrics">
         <div
           v-for="metric in metricsFor(selectedAgent.metrics)"
           :key="metric.label"
@@ -276,10 +333,10 @@ watch([classId, phase, stepId], schedule, { immediate: true });
           <p v-if="!agent.blocks.length" class="empty-state">等待 Agent 输出．</p>
         </div>
       </section>
-      <p v-if="!agents.length" class="empty-state">暂无日志．任务开始后，执行记录会显示在这里．</p>
+      <p v-if="!selectedAgent" class="empty-state">暂无所选 Agent 的日志．</p>
     </section>
     <form v-if="canMessage" class="execution-composer" @submit.prevent="sendMessage">
-      <label :for="messageId">发送消息</label>
+      <label :for="messageId">发送给根 Agent</label>
       <textarea
         :id="messageId"
         v-model="message"

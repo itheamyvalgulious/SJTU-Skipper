@@ -23,6 +23,7 @@ from core.services import ServiceNotFound
 
 from .schemas import (
     AgentLogResponse,
+    AgentLogSession,
     AgentMessageRequest,
     AskRequest,
     BootstrapResponse,
@@ -142,7 +143,11 @@ def create_app(runtime: Runtime) -> FastAPI:
         async def send() -> None:
             if not clients:
                 return
-            data = event.get("state") if event.type == "scheduler.updated" else event.payload
+            data = (
+                event.get("state")
+                if event.type == "scheduler.updated"
+                else event.payload
+            )
             payload = {"type": event.type, "payload": jsonable_encoder(data)}
             for ws in tuple(clients):
                 try:
@@ -490,31 +495,24 @@ def create_app(runtime: Runtime) -> FastAPI:
     def preferences_delete(pref_id: str) -> Any:
         return _call(_service(runtime, "preference"), "delete", pref_id)
 
+    @app.get("/api/agent/logs", response_model=list[AgentLogSession])
+    def agent_logs() -> Any:
+        return _call(_service(runtime, "agent"), "list_logs")
+
     @app.get(
-        "/api/agent/logs/{class_id}/{phase}/{step_id}",
+        "/api/agent/logs/{session_id}",
         response_model=AgentLogResponse,
         response_model_exclude_none=True,
     )
-    def agent_logs(class_id: str, phase: str, step_id: str) -> Any:
-        _safe_component(class_id)
-        _safe_component(phase)
-        _safe_component(step_id)
-        return _call(_service(runtime, "agent"), "get_log", class_id, phase, step_id)
+    def agent_log(session_id: str) -> Any:
+        _safe_component(session_id)
+        return _call(_service(runtime, "agent"), "get_log", session_id)
 
-    @app.post("/api/agent/logs/{class_id}/{phase}/{step_id}/message")
-    def agent_message(
-        class_id: str, phase: str, step_id: str, req: AgentMessageRequest
-    ) -> Any:
-        _safe_component(class_id)
-        _safe_component(phase)
-        _safe_component(step_id)
+    @app.post("/api/agent/logs/{session_id}/message")
+    def agent_message(session_id: str, req: AgentMessageRequest) -> Any:
+        _safe_component(session_id)
         return _call(
-            _service(runtime, "agent"),
-            "send_message",
-            class_id,
-            phase,
-            step_id,
-            req.message,
+            _service(runtime, "agent"), "send_message", session_id, req.message
         )
 
     @app.api_route("/api/media", methods=["GET", "HEAD"])

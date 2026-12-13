@@ -146,4 +146,6 @@ def frame_extension(ctx: PluginContext) -> AgentExtension:
         },
         handler=get_video_frame,
     )
-    return AgentExtension(id="frames", roles=("note_writer",), tools=(tool,))
+    return AgentExtension(
+        id="frames", roles=("note_writer", "note_assistant"), tools=(tool,)
+    )

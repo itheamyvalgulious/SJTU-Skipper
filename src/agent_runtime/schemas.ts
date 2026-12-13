@@ -68,7 +68,7 @@ export enum IpcResponseType {
 
 export enum RuntimeEvent {
   EXECUTION = "agent.execution",
-  REVIEWER = "agent.reviewer",
+  SUBAGENT = "agent.subagent",
   FILE = "agent.file",
   DELTA = "agent.delta",
   REASONING = "agent.reasoning",
@@ -88,6 +88,10 @@ export enum WorkspaceTool {
   EDIT = "edit",
   WRITE = "write",
   REQUEST_REVIEW = "request_review",
+  SPAWN_SUBAGENT = "spawn_subagent",
+  WAIT_SUBAGENT = "wait_subagent",
+  LIST_AGENTS = "list_agents",
+  SEND_MESSAGE = "send_message",
 }
 
 export enum ReasoningMode {
@@ -123,7 +127,7 @@ export interface RuntimeEventData {
   path?: string;
   previous?: string;
   deleted?: boolean;
-  reviewer_id?: string;
+  child_id?: string;
   round?: number;
   stale?: boolean;
   event?: RuntimeEvent;
@@ -190,7 +194,15 @@ export const generateInputSchema = type({
   "max_tokens?": type("number.integer > 0").or("null"),
   "temperature?": finiteNumber.atLeast(0).or("null"),
   "reasoning?": type
-    .enumerated(Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh, Effort.Max)
+    .enumerated(
+      Effort.Minimal,
+      Effort.Low,
+      Effort.Medium,
+      Effort.High,
+      Effort.XHigh,
+      Effort.Max,
+      Effort.Persistent,
+    )
     .or(type.enumerated(...Object.values(ReasoningMode))),
 });
 export type GenerateInput = typeof generateInputSchema.infer;
@@ -269,6 +281,7 @@ export const roleDefinitionSchema = type({
   id: agentRoleSchema,
   title: nonemptyString,
   input: type.enumerated("text", "image").array(),
+  "default_selector?": nonemptyString,
 });
 export const roleDefinitionsSchema = roleDefinitionSchema.array();
 export type RoleDefinition = typeof roleDefinitionSchema.infer;
@@ -335,6 +348,7 @@ const extensionFields = {
 } as const;
 export const extensionsSchema = type({
   ...extensionFields,
+  "assistant?": type(extensionFields),
   "reviewer?": type(extensionFields),
 });
 export type SessionExtensions = typeof extensionsSchema.infer;
@@ -349,7 +363,12 @@ export interface CreateSessionInput {
   readonly?: string[];
   tools?: string[];
   compaction?: CompactionOverrides;
-  meta?: { review?: ReviewOptions; review_targets?: string[]; changed_targets?: string[] };
+  meta?: {
+    assistant?: { role: string; limit: number; system: string };
+    review?: ReviewOptions;
+    review_targets?: string[];
+    changed_targets?: string[];
+  };
 }
 export interface IpcParams {
   [IpcMethod.PING]: object;
@@ -375,7 +394,12 @@ export interface IpcParams {
   [IpcMethod.ROLE_SET]: { role: string; selector: string };
   [IpcMethod.GENERATE]: GenerateInput;
   [IpcMethod.CREATE_SESSION]: CreateSessionInput;
-  [IpcMethod.RUN]: { session_id: string; instruction: string; follow_ups?: string[] };
+  [IpcMethod.RUN]: {
+    session_id: string;
+    instruction: string;
+    follow_ups?: string[];
+    synthetic?: boolean;
+  };
   [IpcMethod.MESSAGE]: { session_id: string; message: string };
   [IpcMethod.CANCEL]: { session_id: string };
   [IpcMethod.CLOSE_SESSION]: { session_id: string };

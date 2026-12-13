@@ -1,6 +1,12 @@
 import { computed, reactive, watch } from "vue";
 import { requestJson } from "../api/client";
-import type { BootstrapResponse, SchedulerProgress, SchedulerState, WsEvent } from "../api/schemas";
+import type {
+  AgentLogSession,
+  BootstrapResponse,
+  SchedulerProgress,
+  SchedulerState,
+  WsEvent,
+} from "../api/schemas";
 import { WsClient } from "../api/ws";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -9,7 +15,7 @@ export interface OpenPage {
   id: string;
   title: string;
   kind: string;
-  props: { classId?: string; activeKey?: string; phase?: string; stepId?: string };
+  props: { classId?: string; activeKey?: string; sessionId?: string; agentId?: string };
 }
 
 export interface ToastItem {
@@ -22,6 +28,7 @@ const emptyScheduler = (): SchedulerState => ({ pools: [], phase_order: [], phas
 
 const state = reactive({
   schedulerState: emptyScheduler(),
+  agentLogSessions: [] as AgentLogSession[],
   selectedClassId: "",
   openPages: [] as OpenPage[],
   activePageId: "",
@@ -40,8 +47,8 @@ let restoringNavigation = false;
 const navigationProps: Record<keyof OpenPage["props"], true> = {
   classId: true,
   activeKey: true,
-  phase: true,
-  stepId: true,
+  sessionId: true,
+  agentId: true,
 };
 
 function navigationUrl(): URL {
@@ -95,7 +102,40 @@ function applySchedulerProgress(scheduler: SchedulerState, update: SchedulerProg
   }
 }
 
+let agentEnabled = false;
+let indexRequest: Promise<void> | undefined;
+let indexChanged = false;
+
+async function loadLogSessions(): Promise<void> {
+  do {
+    indexChanged = false;
+    try {
+      state.agentLogSessions = await requestJson<AgentLogSession[]>("GET", "/api/agent/logs");
+    } catch (cause) {
+      toast(cause instanceof Error ? cause.message : String(cause), "error");
+    }
+  } while (indexChanged);
+  indexRequest = undefined;
+}
+
+function refreshAgentLogSessions(): Promise<void> {
+  if (!agentEnabled) return Promise.resolve();
+  if (indexRequest) indexChanged = true;
+  else indexRequest = loadLogSessions();
+  return indexRequest;
+}
+
+function logSession(classId: string, phase: string, stepId: string) {
+  return state.agentLogSessions.find(
+    (session) =>
+      session.class_id === classId && session.phase === phase && session.step_id === stepId,
+  );
+}
+
 function handleWs(event: WsEvent): void {
+  if (event.type === "agent.log.updated" && event.payload.sessions_changed) {
+    void refreshAgentLogSessions();
+  }
   if (event.type === "scheduler.updated") {
     state.schedulerState = event.payload;
   } else if (event.type === "scheduler.progress") {
@@ -107,6 +147,8 @@ function handleWs(event: WsEvent): void {
 }
 
 export const appStore = {
+  refreshAgentLogSessions,
+  logSession,
   state,
   activePage: computed(
     () => state.openPages.find((page) => page.id === state.activePageId) ?? null,
@@ -115,6 +157,7 @@ export const appStore = {
     const data = await requestJson<BootstrapResponse>("GET", "/api/bootstrap");
     defaultClassId = data.classes[0]?.class_id ?? "";
     state.schedulerState = data.scheduler;
+    agentEnabled = data.plugins.includes("agent");
     if (!state.selectedClassId) state.selectedClassId = defaultClassId;
     return data;
   },
@@ -122,6 +165,7 @@ export const appStore = {
     if (ws) return;
     ws = new WsClient((connected) => {
       state.connected = connected;
+      if (connected) void refreshAgentLogSessions();
     });
     ws.subscribe(handleWs);
     ws.connect();
@@ -140,8 +184,16 @@ export const appStore = {
       } catch {
         /* Ignore malformed navigation data. */
       }
-      const restored = value.filter((page) => kinds.includes(page.kind));
-      state.openPages = restored;
+      const restored = value.filter(
+        (page) =>
+          kinds.includes(page.kind) &&
+          (page.kind !== "agent-log" || (page.props?.sessionId && page.props.agentId)),
+      );
+      state.openPages = restored.map((page) =>
+        page.kind === "agent-log"
+          ? (state.openPages.find((old) => old.id === page.id) ?? page)
+          : page,
+      );
       const active = params.get("page");
       state.activePageId =
         restored.find((page) => page.id === active)?.id ?? restored.at(-1)?.id ?? "";

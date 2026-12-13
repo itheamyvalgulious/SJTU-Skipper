@@ -327,6 +327,7 @@ export interface LlmProvider {
 }
 
 export interface LlmRoleDefinition {
+  default_selector?: string;
   id: string;
   title: string;
   input: ("text" | "image")[];
@@ -431,10 +432,14 @@ export interface ExecutionAgent {
   blocks: ExecutionBlock[];
   metrics: ExecutionMetrics;
 }
-export interface AgentLogResponse {
+export interface AgentLogSession {
+  session_id: string;
+  class_id: string;
+  phase: string;
   step_id: string;
+}
+export interface AgentLogResponse {
   state: string;
-  agent_session_id: string | null;
   can_message: boolean;
   agents: Record<string, ExecutionAgent>;
 }
@@ -454,6 +459,8 @@ export type WsEventType =
   | "toast";
 
 interface ViewEventPayload {
+  session_id?: string;
+  sessions_changed?: boolean;
   class_id?: string;
   phase?: string;
   step_id?: string;

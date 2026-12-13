@@ -12,7 +12,13 @@ from typing import Any
 from core.agent_types import AgentToolName
 
 ExtensionHandler = Callable[[dict[str, Any]], Any]
-_RESERVED_TOOLS = frozenset(AgentToolName) | {"request_review"}
+_RESERVED_TOOLS = frozenset(AgentToolName) | {
+    "request_review",
+    "spawn_subagent",
+    "wait_subagent",
+    "list_agents",
+    "send_message",
+}
 
 
 @dataclass(frozen=True, slots=True)

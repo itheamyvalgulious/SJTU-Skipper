@@ -20,6 +20,82 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, object]:
     return TestClient(app), rt
 
 
+def test_agent_session_logs(tmp_path):
+    from core.agent_types import AgentEventType, IPCMethod
+    from tests.test_agent import ScriptedRuntime, _make_agent_runtime
+
+    class MessagingRuntime(ScriptedRuntime):
+        def call(self, method, **params):
+            result = super().call(method, **params)
+            return {"accepted": True} if method == IPCMethod.MESSAGE else result
+
+    def script(sdk, params):
+        root = params["session_id"]
+        for address, role in (
+            ("main", "note_writer"),
+            ("review", "note_review"),
+            ("assistant-1", "note_assistant"),
+        ):
+            data = {
+                "block": {
+                    "id": "1",
+                    "kind": "text",
+                    "status": "completed",
+                    "text": address,
+                }
+            }
+            name = "agent.execution"
+            if address != "main":
+                data.update(event=name, child_id=f"{root}-{address}", role=role)
+                name = "agent.subagent"
+            yield {"type": "event", "name": name, "data": data}
+        yield {"type": "event", "name": "agent.run.ready", "data": {}}
+        yield {"type": "result", "result": {}}
+
+    runtime, agent, sdk, _ = _make_agent_runtime(
+        tmp_path, script, runtime_type=MessagingRuntime
+    )
+    try:
+        client = TestClient(create_app(runtime))
+        base = "/api/agent/logs"
+        agent.create_session("untracked")
+        meta = {"phase": "note", "step_id": "write"}
+        root = agent.create_session(
+            "writer", role="note_writer", class_id="A", meta=meta
+        ).id
+        other = agent.create_session("other", class_id="B", meta=meta).id
+        url = f"{base}/{root}"
+        payload = {"message": "m"}
+
+        def observe(event):
+            if event.type == AgentEventType.RUN_READY:
+                assert client.post(url + "/message", json=payload).json()["accepted"]
+
+        assert agent.run(root, "x", on_event=observe).error is None
+        assert client.get(base).json() == [
+            {"session_id": other, "class_id": "B", **meta},
+            {"session_id": root, "class_id": "A", **meta},
+        ]
+        log = client.get(url).json()
+        assert set(log) == {"state", "can_message", "agents"}
+        assert {
+            key: value["blocks"][0]["text"] for key, value in log["agents"].items()
+        } == {
+            root: "main",
+            root + "-review": "review",
+            root + "-assistant-1": "assistant-1",
+        }
+        assert client.post(url + "/message", json=payload).status_code == 409
+        assert [args for method, args in sdk.calls if method == IPCMethod.MESSAGE] == [
+            {"session_id": root, **payload}
+        ]
+        agent.close(root)
+        assert client.get(url).status_code == 404
+        assert client.post(url + "/message", json=payload).status_code == 404
+    finally:
+        runtime.stop()
+
+
 def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -> None:
     client, rt = _make_client(tmp_path)
     try:
@@ -87,6 +163,7 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
                 "notes.chunk_system_prompt",
                 "notes.generation_mode",
                 "notes.supplement_level",
+                "notes.max_subagents",
                 "notes.system_prompt",
                 "notes.review_enabled",
                 "notes.review_max_rounds",

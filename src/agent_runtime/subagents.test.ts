@@ -1,0 +1,120 @@
+import { test, expect } from "bun:test";
+import { type ChildRun, SubagentGroup } from "./subagents";
+import { WorkspaceTool } from "./schemas";
+
+function fixture(limit = 2) {
+  const requests: ChildRun[] = [];
+  const replies = Array.from({ length: 5 }, () => Promise.withResolvers<string>());
+  const closed: string[] = [];
+  const initialized = new Set<string>();
+  const group = new SubagentGroup({
+    role: "note_writer",
+    limit,
+    messages: (id) => (initialized.has(id) ? [] : undefined),
+    async closeChild(id) {
+      closed.push(id);
+    },
+    async runChild(request, signal) {
+      const reply = replies[requests.push(request) - 1];
+      if (request.instruction === "unavailable") throw new Error();
+      initialized.add(request.id);
+      signal.addEventListener("abort", () => reply.reject(signal.reason), { once: true });
+      return { final_message: await reply.promise };
+    },
+  });
+  async function call(self: string, name: WorkspaceTool, params: Record<string, unknown>) {
+    const tool = group.tools(self).find((item) => item.name === name);
+    if (!tool) throw new Error();
+    const result = await tool.execute("call", params, undefined, undefined, {} as never);
+    const block = result.content[0];
+    if (block?.type !== "text") throw new Error();
+    return { value: JSON.parse(block.text), failed: "isError" in result && result.isError };
+  }
+  const send = (from: string, to: string, message: string) =>
+    call(from, WorkspaceTool.SEND_MESSAGE, { to, message });
+  return { group, requests, replies, closed, send, call };
+}
+
+test("batch reservations are atomic and end before delivery", async () => {
+  const { group, call, requests, replies } = fixture();
+  const spawn = (tasks: string[]) => call("main", WorkspaceTool.SPAWN_SUBAGENT, { tasks });
+  expect((await spawn(["a", " "])).failed).toBe(true);
+  const first = spawn(["a"]);
+  expect(await spawn(["b", "c"])).toEqual({
+    failed: true,
+    value: { code: "capacity", available: 1 },
+  });
+  expect((await first).value.ids).toEqual(["assistant-1"]);
+  expect(group.spawn(["b"])).toEqual(["assistant-2"]);
+  await Promise.resolve();
+  expect(requests.map((r) => r.instruction)).toEqual(["a", "b"]);
+  replies[1].reject(new Error("E1"));
+  await group.waitForPending();
+  expect(group.spawn(["c"])).toEqual(["assistant-3"]);
+  expect(await group.wait()).toMatchObject({ id: "assistant-2", status: "failed", error: "E1" });
+  replies[0].resolve("A");
+  replies[2].resolve("C");
+  expect(await group.wait()).toMatchObject({ output: "A" });
+  expect(await group.wait()).toMatchObject({ output: "C" });
+  expect((await call("main", WorkspaceTool.WAIT_SUBAGENT, {})).value).toEqual({ pending: false });
+});
+
+test("direct mail wakes a waiter but peer broadcasts stay quiet", async () => {
+  const { group, send, closed } = fixture();
+  const other = fixture();
+  const [a, b] = group.spawn(["a", "b"]);
+  other.group.spawn(["a", "b"]);
+  let awake = false;
+  const waiting = group.wait().then((value) => {
+    awake = true;
+    return value;
+  });
+  await send(a, "all", "1");
+  expect(awake).toBe(false);
+  expect(group.drain(a)).toEqual([]);
+  expect(group.drain(b)).toEqual([{ from: a, to: "all", message: "1" }]);
+  expect(other.group.drain(b)).toEqual([]);
+  await send(b, "main", "2");
+  expect(await waiting).toEqual({ from: a, to: "all", message: "1" });
+  expect(group.drain("main")).toEqual([{ from: b, to: "main", message: "2" }]);
+  expect(group.hasMail("main")).toBe(false);
+  await Promise.all([group.close(), group.cancel(), other.group.close()]);
+  expect(closed.sort()).toEqual([a, b]);
+  expect(group.take()).toBeUndefined();
+});
+
+test("a resumed assistant keeps unread runs and receives later mail once", async () => {
+  const { group, requests, send, replies } = fixture(1);
+  const [id] = group.spawn(["draft"]);
+  const large = "x".repeat(100000);
+  replies[0].resolve(large);
+  await group.waitForPending();
+  await Promise.all([send("main", id, "one"), send("main", id, "two")]);
+  expect(requests).toHaveLength(2);
+  expect(JSON.parse(requests[1].instruction)).toEqual({ from: "main", to: id, message: "one" });
+  expect(group.drain(id)).toEqual([{ from: "main", to: id, message: "two" }]);
+  expect(group.drain(id)).toEqual([]);
+  expect(() => group.spawn(["other"])).toThrow();
+  replies[1].resolve("updated");
+  expect(group.take()).toMatchObject({ id, run: 1, url: `agent://${id}?run=1` });
+  expect(await group.wait()).toMatchObject({ id, run: 2, output: "updated" });
+  expect(group.read(`agent://${id}?run=1`)).toBe(large);
+  await group.close();
+  expect(() => group.read(`agent://${id}`)).toThrow();
+});
+
+test("invalid recipients cannot start a session", async () => {
+  const { group, requests, send } = fixture();
+  const [id] = group.spawn(["unavailable"]);
+  expect(await group.wait()).toMatchObject({ id, status: "failed" });
+  for (const [to, message, code] of [
+    [id, "x", "inactive"],
+    [id, " ", "empty_message"],
+    ["main", "x", "self"],
+    ["all", "x", "no_recipients"],
+    [`owner-${id}`, "x", "unknown_agent"],
+  ]) {
+    expect(await send("main", to, message)).toEqual({ failed: true, value: { code } });
+  }
+  expect(requests).toHaveLength(1);
+});

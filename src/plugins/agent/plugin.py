@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -43,43 +44,44 @@ class AgentService:
         self._lock = threading.RLock()
         self._extensions = AgentExtensionRegistry(self._runtime.list_roles)
         self._callbacks_ready = False
-        self._logs: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._logs: dict[str, dict[str, Any]] = {}
 
-    def _require_log(self, class_id: str, phase: str, step_id: str) -> dict[str, Any]:
-        log = self._logs.get((class_id, phase, step_id))
+    def list_logs(self) -> list[dict[str, str]]:
+        with self._lock:
+            return [
+                {
+                    "session_id": session.id,
+                    "class_id": session.class_id,
+                    "phase": session.meta["phase"],
+                    "step_id": session.meta["step_id"],
+                }
+                for session in reversed(self._sessions.values())
+                if session.id in self._logs and session.class_id is not None
+            ]
+
+    def _require_log(self, session_id: str) -> dict[str, Any]:
+        log = self._logs.get(session_id)
         if log is None:
             raise KeyError("Agent log not found")
         return log
 
-    def get_log(self, class_id: str, phase: str, step_id: str) -> dict[str, Any]:
+    def get_log(self, session_id: str) -> dict[str, Any]:
         with self._lock:
-            return copy.deepcopy(self._require_log(class_id, phase, step_id))
+            return copy.deepcopy(self._require_log(session_id))
 
-    def send_message(
-        self, class_id: str, phase: str, step_id: str, message: str
-    ) -> dict[str, Any]:
+    def send_message(self, session_id: str, message: str) -> dict[str, Any]:
         with self._lock:
-            log = self._require_log(class_id, phase, step_id)
-            if not log["can_message"]:
+            if not self._require_log(session_id)["can_message"]:
                 raise RuntimeError("The agent does not accept messages")
-            session_id = log["agent_session_id"]
         result = self.message(session_id, message)
         if not result["accepted"]:
             raise RuntimeError(result.get("reason", "The agent rejected the message"))
         return result
 
     def _step_log(self, session, event_type, data):
-        phase, step_id = session.meta.get("phase"), session.meta.get("step_id")
-        if session.class_id is None or not phase or not step_id:
-            return
-        key = (session.class_id, phase, step_id)
         with self._lock:
-            log = self._logs.get(key)
-            if (
-                self._sessions.get(session.id) is not session
-                or log is None
-                or log["agent_session_id"] != session.id
-            ):
+            log = self._logs.get(session.id)
+            if log is None:
                 return
             if event_type == AgentEventType.RUN_STARTED:
                 log.update(state="running", can_message=False)
@@ -87,14 +89,16 @@ class AgentService:
                 log["can_message"] = True
             elif event_type == AgentEventType.RUN_FINISHED:
                 log.update(state="completed", can_message=False)
-            reviewer = event_type == AgentEventType.REVIEWER
-            agent_id = session.id + ("-review" if reviewer else "")
+            child = event_type == AgentEventType.SUBAGENT
+            agent_id = data["child_id"] if child else session.id
             agent = log["agents"].get(agent_id)
             if agent is None:
                 agent = log["agents"][agent_id] = {
                     "id": agent_id,
-                    "name": session.name,
-                    "role": "reviewer" if reviewer else session.role,
+                    "name": agent_id.removeprefix(session.id + "-")
+                    if child
+                    else session.name,
+                    "role": data["role"] if child else session.role,
                     "blocks": [],
                     "metrics": {},
                 }
@@ -114,12 +118,7 @@ class AgentService:
                     agent["blocks"].append(dict(block))
                 else:
                     agent["blocks"][existing] = dict(block)
-        self._ctx.events.emit(
-            "agent.log.updated",
-            class_id=session.class_id,
-            phase=phase,
-            step_id=step_id,
-        )
+        self._ctx.events.emit("agent.log.updated", session_id=session.id)
 
     def list_roles(self) -> list[dict[str, Any]]:
         return self._runtime.list_roles()
@@ -138,9 +137,19 @@ class AgentService:
     def _prepare_extensions(self, session: AgentSession) -> None:
         review = session.meta.get("review")
         reviewer_role = review["role"] if review else AgentRole.DEFAULT
-        session.extensions, session.reviewer_extensions = self._extensions.snapshots(
-            session.role, reviewer_role
+        assistant = session.meta.get("assistant")
+        roles = [session.role, reviewer_role]
+        if assistant and session.role == "note_writer" and assistant["limit"] > 0:
+            if assistant["role"] != "note_assistant":
+                raise ValueError("Invalid writer assistant role")
+            roles.append(assistant["role"])
+        else:
+            session.meta.pop("assistant", None)
+        session.extensions, session.reviewer_extensions, *children = (
+            self._extensions.snapshots(*roles)
         )
+        if children:
+            session.assistant_extensions = children[0]
         names = set(session.tools)
         unknown = names.difference(AgentToolName, session.extensions.tools)
         if unknown:
@@ -150,7 +159,10 @@ class AgentService:
         callbacks = session.extensions.needs_callbacks or (
             bool(review) and session.reviewer_extensions.needs_callbacks
         )
-        if callbacks:
+        if callbacks or (
+            session.assistant_extensions
+            and session.assistant_extensions.needs_callbacks
+        ):
             with self._lock:
                 if not self._callbacks_ready:
                     install = getattr(self._runtime, "set_callback_handler", None)
@@ -165,6 +177,8 @@ class AgentService:
     def _extension_payload(session: AgentSession) -> dict[str, Any]:
         payload = session.extensions.payload()
         payload["reviewer"] = session.reviewer_extensions.payload()
+        if session.assistant_extensions:
+            payload["assistant"] = session.assistant_extensions.payload()
         return payload
 
     def _extension_callback(self, request: dict[str, Any]) -> Any:
@@ -172,15 +186,24 @@ class AgentService:
         role = request["role"]
         with self._lock:
             session = self._sessions.get(session_id)
-            reviewer = False
-            if session is None and session_id.endswith("-review"):
-                session = self._sessions.get(session_id[:-7])
-                reviewer = True
+            address = None
+            if session is None:
+                child = re.fullmatch(r"(.+)-(review|assistant-[1-9][0-9]*)", session_id)
+                if child:
+                    session = self._sessions.get(child[1])
+                    address = child[2]
             if session is None:
                 raise KeyError(f"Extension callback session is not live: {session_id}")
-            snapshot = session.reviewer_extensions if reviewer else session.extensions
-            if reviewer and not session.meta.get("review"):
-                raise PermissionError("Session does not have a reviewer")
+            if address == "review":
+                if not session.meta.get("review"):
+                    raise PermissionError("Session does not have a reviewer")
+                snapshot = session.reviewer_extensions
+            elif address:
+                snapshot = session.assistant_extensions
+                if snapshot is None:
+                    raise PermissionError("Session does not have an assistant")
+            else:
+                snapshot = session.extensions
             if role != snapshot.role:
                 raise PermissionError(f"Extension callback role does not match: {role}")
         arguments = request["arguments"]
@@ -219,7 +242,7 @@ class AgentService:
                 )
             context["text"] = arguments["text"]
             context["tool_calls"] = arguments["tool_calls"]
-            if reviewer:
+            if address == "review":
                 context["review_targets"] = tuple(session.meta["review"]["targets"])
             result = hook.handler(context)
             if result is not None and (
@@ -301,20 +324,28 @@ class AgentService:
         self._prepare_extensions(session)
         with self._lock:
             self._sessions[session.id] = session
-            phase, step_id = session.meta.get("phase"), session.meta.get("step_id")
-            if session.class_id is not None and phase and step_id:
-                self._logs[(session.class_id, phase, step_id)] = {
-                    "step_id": step_id,
-                    "state": "running",
-                    "agent_session_id": session.id,
-                    "can_message": False,
-                    "agents": {},
-                }
         try:
             self._create_runtime_session(session)
         except BaseException:
             self._remove_session(session)
             raise
+        if (
+            session.class_id
+            and session.meta.get("phase")
+            and session.meta.get("step_id")
+        ):
+            with self._lock:
+                if self._sessions.get(session.id) is session:
+                    self._logs[session.id] = {
+                        "state": "running",
+                        "can_message": False,
+                        "agents": {},
+                    }
+                    self._ctx.events.emit(
+                        "agent.log.updated",
+                        session_id=session.id,
+                        sessions_changed=True,
+                    )
         return session.to_info()
 
     def compact(self, session_id: str) -> dict[str, Any]:
@@ -389,19 +420,12 @@ class AgentService:
             return self._sessions.get(session_id)
 
     def _remove_session(self, session: AgentSession) -> None:
-        key = (session.class_id, session.meta.get("phase"), session.meta.get("step_id"))
         with self._lock:
             self._sessions.pop(session.id, None)
-            log = self._logs.get(key)
-            if log is not None and log["agent_session_id"] == session.id:
-                del self._logs[key]
-            else:
+            if self._logs.pop(session.id, None) is None:
                 return
         self._ctx.events.emit(
-            "agent.log.updated",
-            class_id=key[0],
-            phase=key[1],
-            step_id=key[2],
+            "agent.log.updated", session_id=session.id, sessions_changed=True
         )
 
     def _require_session(self, session_id: str) -> AgentSession:
@@ -491,17 +515,17 @@ class AgentService:
                 data = dict(frame.get("data") or {})
                 if name == AgentEventType.EXECUTION:
                     self._decode_execution(data)
-                elif name == AgentEventType.REVIEWER:
+                elif name == AgentEventType.SUBAGENT:
                     if "finished" in data:
                         if not isinstance(data["finished"], bool):
-                            raise ValueError("Reviewer finished flag must be a boolean")
+                            raise ValueError("Subagent finished flag must be a boolean")
                     else:
                         data["event"] = AgentEventType(data["event"])
                         if data["event"] == AgentEventType.EXECUTION:
                             self._decode_execution(data)
                 event_step = data.pop("step", None)
                 step = 0 if event_step is None else int(event_step)
-                if name != AgentEventType.REVIEWER and event_step is not None:
+                if name != AgentEventType.SUBAGENT and event_step is not None:
                     session.step = step
                 data.pop("session_id", None)
                 if name == AgentEventType.EXECUTION:
@@ -633,6 +657,7 @@ class AgentPlugin(Plugin):
             (AgentEventType.TOOL_CALL, "Tool call issued"),
             (AgentEventType.TOOL_RESULT, "Tool result received"),
             (AgentEventType.FILE, "Authorized file changed"),
+            (AgentEventType.SUBAGENT, "Subagent activity"),
             (AgentEventType.RUN_FINISHED, "Agent run finished"),
             (AgentEventType.ERROR, "Agent error"),
         ]:

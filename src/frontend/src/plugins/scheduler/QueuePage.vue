@@ -139,25 +139,18 @@ useViewUpdates(
             <span>{{ group.id }}（{{ stateLabels[group.state] }}）</span>
             <ul>
               <li v-for="step in group.steps" :key="step.id">
-                <AgentLogButton
-                  :class-id="phase.class_id"
-                  :phase="phase.phase"
-                  :step-id="step.id"
-                  v-if="
-                    step.state === 'running' &&
-                    (step.meta.agent === true ||
-                      step.meta.type === 'agent' ||
-                      (phase.phase === 'note' && step.id === 'write') ||
-                      step.id === 'live_notes' ||
-                      step.id.startsWith('note_') ||
-                      step.id.startsWith('chunk_note_') ||
-                      step.id.startsWith('ask_'))
-                  "
+                <template
+                  v-for="session in [appStore.logSession(phase.class_id, phase.phase, step.id)]"
+                  :key="session?.session_id"
                 >
-                  {{ step.meta.title || step.id }}（{{ stateLabels[step.state] }}）
-                </AgentLogButton><span v-else
-                  >{{ step.meta.title || step.id }}（{{ stateLabels[step.state] }}）</span
-                ><span v-if="step.error" class="error">{{ step.error }}</span>
+                  <AgentLogButton v-if="session" :session="session">
+                    {{ step.meta.title || step.id }}（{{ stateLabels[step.state] }}）
+                  </AgentLogButton>
+                  <span v-else
+                    >{{ step.meta.title || step.id }}（{{ stateLabels[step.state] }}）</span
+                  >
+                </template>
+                <span v-if="step.error" class="error">{{ step.error }}</span>
               </li>
             </ul>
           </li>
