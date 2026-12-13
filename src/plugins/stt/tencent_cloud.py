@@ -13,7 +13,6 @@ Implements Tencent Cloud API v3 **TC3-HMAC-SHA256** request signing against
 from __future__ import annotations
 
 import base64
-from datetime import UTC, datetime
 import hashlib
 import hmac
 import io
@@ -23,6 +22,7 @@ import threading
 import time
 import wave
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any, Self
 from urllib.parse import urlsplit
 
@@ -119,9 +119,7 @@ def build_tc3_headers(
 
     signed_headers = "content-type;host;x-tc-action"
     canonical_headers = (
-        f"content-type:{CONTENT_TYPE}\n"
-        f"host:{host}\n"
-        f"x-tc-action:{action.lower()}\n"
+        f"content-type:{CONTENT_TYPE}\nhost:{host}\nx-tc-action:{action.lower()}\n"
     )
     hashed_request_payload = hashlib.sha256(payload_bytes).hexdigest().lower()
     canonical_request = (
@@ -138,10 +136,7 @@ def build_tc3_headers(
         hashlib.sha256(canonical_request.encode("utf-8")).hexdigest().lower()
     )
     string_to_sign = (
-        f"{SIGN_ALGORITHM}\n"
-        f"{ts}\n"
-        f"{credential_scope}\n"
-        f"{hashed_canonical_request}"
+        f"{SIGN_ALGORITHM}\n{ts}\n{credential_scope}\n{hashed_canonical_request}"
     )
 
     secret_date = _hmac_sha256(("TC3" + secret_key).encode("utf-8"), date)
@@ -282,9 +277,7 @@ class TencentASRProvider:
 
     @classmethod
     def describe(cls, get: Settings) -> dict[str, Any]:
-        endpoint = (
-            str(get("stt.tencent.endpoint") or "").strip() or DEFAULT_ENDPOINT
-        )
+        endpoint = str(get("stt.tencent.endpoint") or "").strip() or DEFAULT_ENDPOINT
         model = (
             str(get("stt.tencent.engine_model_type") or "").strip()
             or DEFAULT_ENGINE_MODEL_TYPE
@@ -399,9 +392,7 @@ class TencentASRProvider:
                 raise STTError(error_msg)
 
             if status == 2:
-                raw_segments = _extract_tencent_segments(
-                    data, duration_ms=duration_ms
-                )
+                raw_segments = _extract_tencent_segments(data, duration_ms=duration_ms)
                 return {
                     "duration_ms": duration_ms,
                     "model": engine_model_type,
@@ -510,9 +501,7 @@ class TencentASRProvider:
         if isinstance(error, dict) and (error.get("Code") or error.get("Message")):
             code = str(error.get("Code") or "").strip()
             msg = str(error.get("Message") or code or "未知错误").strip()
-            detail = (
-                f"腾讯云 ASR {action} 错误（{code}）：{msg}" if code else msg
-            )
+            detail = f"腾讯云 ASR {action} 错误（{code}）：{msg}" if code else msg
             raise STTError(detail)
 
         return resp

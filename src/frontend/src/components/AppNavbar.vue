@@ -108,12 +108,7 @@ async function handleLogout(): Promise<void> {
     </nav>
     <span class="spacer"></span>
 
-    <div
-      v-if="user"
-      class="quota-pills"
-      aria-label="账户额度余额"
-      data-testid="navbar-quota-bar"
-    >
+    <div v-if="user" class="quota-pills" data-testid="navbar-quota-bar">
       <span
         class="quota-pill"
         :class="{ exhausted: credits.stt <= 0 }"
@@ -142,8 +137,14 @@ async function handleLogout(): Promise<void> {
     >
       <div class="user-summary" data-testid="user-menu-summary">
         <strong>{{ user.display_name || user.login_id }}</strong>
-        <small>Canvas ID: {{ user.canvas_user_id }}<template v-if="user.is_admin"> · 管理员</template></small>
-        <small class="menu-quota"><Coins :size="12" aria-hidden="true" /> STT {{ credits.stt }}s / LLM {{ llmCreditsLabel }}</small>
+        <small
+          >Canvas ID: {{ user.canvas_user_id
+          }}<template v-if="user.is_admin"> · 管理员</template></small
+        >
+        <small class="menu-quota"
+          ><Coins :size="12" aria-hidden="true" /> STT {{ credits.stt }}s / LLM
+          {{ llmCreditsLabel }}</small
+        >
       </div>
       <button type="button" data-testid="logout-button" @click="handleLogout">
         <LogOut :size="16" aria-hidden="true" />

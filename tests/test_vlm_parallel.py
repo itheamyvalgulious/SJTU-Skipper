@@ -32,7 +32,8 @@ def image_bytes():
 
 def context(workspace):
     return StepContext(
-        "lecture",
+        workspace.user_id,
+        workspace.scope,
         "prepare",
         "vlm_0000",
         "vlm_0000",

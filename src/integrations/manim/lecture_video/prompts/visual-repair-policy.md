@@ -1,4 +1,5 @@
 每个 Scene 最多一次视觉修复。使用固定字段 VisualIssue: NONE / OVERLAP / INVISIBLE / MISSING_FORMULA / CLIPPED / RAW_LATEX，选择最严重的一项。仅画面中可确认且影响理解的缺陷使用 Repair: VISUAL 和 Verdict: REVISE。
+
 - OVERLAP：关键文字或公式被遮挡，难以阅读。
 - INVISIBLE：本应可见的主体在应出现的阶段仍不可见。
 - MISSING_FORMULA：分镜明确要求的核心公式在应显示的阶段缺失。

@@ -128,15 +128,21 @@ class TelemetryConfig:
         headers = parse_headers(raw_headers)
         traces = _parse_bool(
             env.get("SKIPPER_TELEMETRY_TRACES"),
-            _parse_bool(toml_section.get("traces", toml_section.get("traces_enabled")), True),
+            _parse_bool(
+                toml_section.get("traces", toml_section.get("traces_enabled")), True
+            ),
         )
         metrics = _parse_bool(
             env.get("SKIPPER_TELEMETRY_METRICS"),
-            _parse_bool(toml_section.get("metrics", toml_section.get("metrics_enabled")), True),
+            _parse_bool(
+                toml_section.get("metrics", toml_section.get("metrics_enabled")), True
+            ),
         )
         logs = _parse_bool(
             env.get("SKIPPER_TELEMETRY_LOGS"),
-            _parse_bool(toml_section.get("logs", toml_section.get("logs_enabled")), False),
+            _parse_bool(
+                toml_section.get("logs", toml_section.get("logs_enabled")), False
+            ),
         )
         raw_interval = env.get("SKIPPER_TELEMETRY_EXPORT_INTERVAL_SECONDS")
         if raw_interval is not None and str(raw_interval).strip():

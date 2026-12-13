@@ -10,7 +10,6 @@ from core.scheduler import (
     EOF,
     FileSpec,
     GroupChannel,
-    PhaseKey,
     PhaseWorkspace,
     SchedulerEngine,
     StepContext,
@@ -234,7 +233,7 @@ def test_reorder_phases_cancel_and_recovery(tmp_path: Path) -> None:
         ctx.workspace.path("done.txt").write_text("ok", encoding="utf-8")
 
     try:
-        engine.create_phase(
+        first = engine.create_phase(
             "cls1",
             "prepare",
             [
@@ -253,7 +252,7 @@ def test_reorder_phases_cancel_and_recovery(tmp_path: Path) -> None:
         _wait_until(started.is_set)
 
         # Create cls2 and cls3 while cls1 is running, then reorder cls3 before cls2.
-        engine.create_phase(
+        second = engine.create_phase(
             "cls2",
             "prepare",
             [
@@ -269,7 +268,7 @@ def test_reorder_phases_cancel_and_recovery(tmp_path: Path) -> None:
                 )
             ],
         )
-        engine.create_phase(
+        third = engine.create_phase(
             "cls3",
             "prepare",
             [
@@ -285,13 +284,7 @@ def test_reorder_phases_cancel_and_recovery(tmp_path: Path) -> None:
                 )
             ],
         )
-        snap = engine.reorder_phases(
-            [
-                PhaseKey(class_id="cls1", phase="prepare"),
-                PhaseKey(class_id="cls3", phase="prepare"),
-                PhaseKey(class_id="cls2", phase="prepare"),
-            ]
-        )
+        snap = engine.reorder_phases([first.key, third.key, second.key])
         assert [k.class_id for k in snap.phase_order] == ["cls1", "cls3", "cls2"]
 
         # Cancel cls1: closes channel, marks completed, schedules cls3 and cls2.

@@ -74,7 +74,9 @@ export function parseMarkdown(source: string, headingPrefix?: string) {
         renderer(token) {
           const kind = token.kind === "extra" ? "extra" : "fill";
           const baseLabel = kind === "fill" ? "课堂内容补充" : "课外补充";
-          const customTitle = String(token.title ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+          const customTitle = String(token.title ?? "")
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;");
           const label = customTitle ? `${baseLabel} · ${customTitle}` : baseLabel;
           return `<aside class="md-note-marker md-${kind}"><p class="md-note-marker-label">${label}</p>${this.parser.parse(token.tokens ?? [])}</aside>`;
         },

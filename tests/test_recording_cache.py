@@ -8,10 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.context import DEFAULT_USER_ID
 from core.scheduler import (
     PhaseWorkspace,
     PreparationContext,
     SchedulerEngine,
+    Scope,
     StepContext,
 )
 from core.scheduler.models import CancellationEvent
@@ -185,7 +187,9 @@ def test_recording_probe_reuses_cache_with_renewed_signed_url(tmp_path, monkeypa
         commands.append(command)
         return SimpleNamespace(stdout=b'{"format":{"duration":"10","bit_rate":"8000"}}')
 
-    ctx = PreparationContext("class", "prepare", CancellationEvent())
+    ctx = PreparationContext(
+        DEFAULT_USER_ID, Scope(id="class"), "prepare", CancellationEvent()
+    )
     monkeypatch.setattr(ctx, "run_process", probe)
     plugin._recording_metadata(meta, ctx)
     assert commands[0][-1] == str(path)
@@ -254,7 +258,8 @@ def test_lossless_chunks_keep_audio_and_video_boundaries(tmp_path, lanes):
     assert all(not step.error for group in phase.groups for step in group.steps)
     with StepWorkspace(tmp_path, "class", "prepare", "verify") as workspace:
         ctx = StepContext(
-            "class",
+            workspace.user_id,
+            workspace.scope,
             "prepare",
             "verify",
             "verify",
@@ -362,7 +367,10 @@ def test_audio_decoding_continues_while_stt_is_busy(tmp_path, monkeypatch):
             for step in group.steps
             if step.error
         ]
-        assert sorted(observed, key=len, reverse=True) == [b"\x01\x00" * 80000, b"\x01\x00" * 48000]
+        assert sorted(observed, key=len, reverse=True) == [
+            b"\x01\x00" * 80000,
+            b"\x01\x00" * 48000,
+        ]
         assert sorted(requests) == [(1, 4), (5, 1), (6, 3)]
     finally:
         engine.stop()

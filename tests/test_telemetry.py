@@ -198,9 +198,11 @@ def test_llm_plugin_forwards_telemetry_config_and_span_only_user_id(
     try:
         scope = service.scope("sjtu_skipper.test", owner="test")
         counter = scope.counter("test.tokens", unit="{token}")
-        with user_context("u-trace-user"):
-            with scope.span("llm.call", attributes={"sjtu_skipper.role": "note_writer"}):
-                counter.add(42, {"sjtu_skipper.role": "note_writer"})
+        with (
+            user_context("u-trace-user"),
+            scope.span("llm.call", attributes={"sjtu_skipper.role": "note_writer"}),
+        ):
+            counter.add(42, {"sjtu_skipper.role": "note_writer"})
 
         finished = span_exporter.get_finished_spans()
         assert len(finished) == 1

@@ -14,7 +14,9 @@ from core.scheduler import SchedulerEngine, StepGroupSpec, StepSpec, TaskState
 def test_phase_resources_close_on_every_terminal_path(tmp_path, terminal):
     entered, release, closed, complete = (threading.Event() for _ in range(4))
     exits, errors = [], []
-    engine = SchedulerEngine(tmp_path, on_error=errors.append)
+    engine = SchedulerEngine(
+        tmp_path, on_error=lambda message, uid: errors.append(message)
+    )
     engine._on_state_change = lambda state: (
         complete.set()
         if state.phases and state.phases[0].state == TaskState.COMPLETED
@@ -158,7 +160,7 @@ def test_failed_phase_does_not_initialize_resources_for_pending_groups(tmp_path)
     ran_pending, finished = threading.Event(), threading.Event()
     errors, starts = [], []
     engine = SchedulerEngine(
-        tmp_path, on_error=lambda message: (errors.append(message), finished.set())
+        tmp_path, on_error=lambda message, uid: (errors.append(message), finished.set())
     )
     engine.register_pool("test", "worker", "Worker", default_limit=1)
 

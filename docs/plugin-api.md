@@ -132,7 +132,7 @@ class ExamplePlugin(Plugin):
 - `register_pool(owner, pool_id, title, *, default_limit)` 的 `default_limit` 为必填关键字参数．注册后自动出现整数设置 `pool.<pool_id>`；有效资源池限制至少为 1．
 - `StepSpec(id, runner, reads=(), writes=(), quota_fn=None, title="", meta={})` 定义一个步骤．`runner(step_context)` 同步运行；`quota_fn(step_context)` 返回 `{pool_id: amount}`．
 - `StepGroupSpec(id, steps, depends_on=())` 定义步骤组．`depends_on` 引用同阶段内的步骤组 ID；组 ID 必须唯一，依赖必须存在且不能成环．
-- `create_phase(class_id, phase, groups=None, *, depends_on=(), meta=None, replace_completed=False)` 创建阶段．`groups=None` 在后台调用已登记的准备函数和阶段工厂，完整步骤图建立后才开始执行．阶段依赖引用同课次下的阶段名称．显式 `replace_completed=True` 才能替换已完成或已有失败信息的非活动阶段．
+- `create_phase(scope_or_class_id, phase, groups=None, *, user_id=None, depends_on=(), meta=None, replace_completed=False)` 创建阶段．`groups=None` 在后台调用已登记的准备函数和阶段工厂，完整步骤图建立后才开始执行．阶段依赖用 `PhaseDep(key=record.key)` 表示，不能跨用户．默认模式 `hard` 要求前置阶段成功，取消前置阶段会同时取消等待中的后续阶段．模式 `await` 只等待前置阶段结束，前置阶段不存在时不等待．显式 `replace_completed=True` 才能替换已完成或已有失败信息的非活动阶段．
 - 组内步骤的配额合计一次取得，步骤同时启动；组依赖完成后才能启动．一个步骤失败会通知组内其他步骤取消．
 - 状态只有 `pending`、`running`、`completed`，对应「未开始」「进行中」「已完成」．失败单独保存在步骤 `error`，不会产生 `failed` 调度状态．无运行中步骤组且全部未完成阶段均无法推进时，调度器取消这些阶段并发送一次错误 toast，不自动重试．
 - `register_phase_factory(phase, factory, *, prepare=None, on_initialized=None)` 登记步骤工厂、可取消的准备函数及初始化完成回调．准备函数接收阶段记录和 `PreparationContext`；完整步骤图安装后执行回调，再调度步骤组．
@@ -157,7 +157,7 @@ class ExamplePlugin(Plugin):
 
 ### 取消与清理
 
-`StepContext` 提供 `class_id`、`phase`、`step_id`、`group_id`、`workspace`、`channel`、`cancel_event` 和 `runtime`．运行器应通过 `is_cancelled()` 检查取消，或用 `on_cancel(callback)` 注册终止操作；返回值是撤销回调的函数，使用后应在 `finally` 中调用．
+`StepContext` 提供 `user_id`、`scope`、`class_id`、`phase`、`step_id`、`group_id`、`workspace`、`channel`、`cancel_event` 和 `runtime`．运行器应通过 `is_cancelled()` 检查取消，或用 `on_cancel(callback)` 注册终止操作；返回值是撤销回调的函数，使用后应在 `finally` 中调用．
 
 `run_process(command: list[str])` 启动子进程，捕获标准输出和标准错误；成功返回 `subprocess.CompletedProcess`，非零退出抛出 `CalledProcessError`．取消会杀死该进程；方法不通过 shell 执行命令．
 
@@ -219,16 +219,16 @@ interface FrontendPluginContext {
 
 ### 系统与调度
 
-| 方法与路径                                                       | 请求及响应                                                                                                           |
-| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/health`                                                | 返回 `{"ok": true, "started": bool}`．                                                                               |
-| `GET /api/bootstrap`                                             | 返回 `plugins`、`classes`、`scheduler`．`classes` 含已知课次的 `class_id` 与 `title`；资源池位于 `scheduler.pools`． |
-| `GET /api/scheduler/state`                                       | 返回 `SchedulerState`：`pools`、`phase_order`、`phases`．                                                            |
-| `POST /api/scheduler/phases/reorder`                             | `{"order": [{"class_id": "...", "phase": "prepare"}, ...]}`，必须为所有未完成阶段的严格排列；返回新状态．            |
-| `POST /api/scheduler/phases/{class_id}/{phase}/cancel`           | 无请求体，返回取消后的 `PhaseRecord`．不存在时 `404`．                                                               |
-| `DELETE /api/scheduler/classes/{class_id}/phases/{phase}/output` | 无请求体，清空本阶段及依赖阶段，返回 `{"ok": true}`；活动阶段返回 `409`．                                            |
+| 方法与路径                                                       | 请求及响应                                                                                                                              |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`                                                | 返回 `{"ok": true, "started": bool}`．                                                                                                  |
+| `GET /api/bootstrap`                                             | 返回 `plugins`、`classes`、`scheduler`．`classes` 含已知课次的 `class_id` 与 `title`；资源池位于 `scheduler.pools`．                    |
+| `GET /api/scheduler/state`                                       | 返回 `SchedulerState`：`pools`、`phase_order`、`phases`．                                                                               |
+| `POST /api/scheduler/phases/reorder`                             | `{"order": [{"scope": {"kind": "class", "id": "..."}, "phase": "prepare"}, ...]}`，必须为当前用户所有未完成阶段的严格排列；返回新状态． |
+| `POST /api/scheduler/phases/{class_id}/{phase}/cancel`           | 无请求体，返回取消后的 `PhaseRecord`．不存在时 `404`．                                                                                  |
+| `DELETE /api/scheduler/classes/{class_id}/phases/{phase}/output` | 无请求体，清空本阶段及依赖阶段，返回 `{"ok": true}`；活动阶段返回 `409`．                                                               |
 
-资源池项含 `id`、`title`、`default_limit`、`limit`、`used`．阶段项含 `class_id`、`phase`、`state`、`depends_on`、`groups`、`meta`；步骤组含 `id`、`state`、`depends_on`、`steps`；步骤含 `id`、`state`、`error`、`quota`、`reads`、`writes`、`meta`，并可带 `agent_session_id`．
+资源池项含 `id`、`title`、`default_limit`、`limit`、`used`．阶段项含 `user_id`、`scope`、`class_id`、`course_id`、`phase`、`state`、`depends_on`、`groups`、`meta`；步骤组含 `id`、`state`、`depends_on`、`steps`；步骤含 `id`、`state`、`error`、`quota`、`reads`、`writes`、`meta`，并可带 `agent_session_id`．
 
 ### 输入与媒体信息
 

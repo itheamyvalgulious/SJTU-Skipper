@@ -6,15 +6,25 @@ from pathlib import Path
 
 import pytest
 
+from core.context import DEFAULT_USER_ID
 from core.scheduler import (
     FileSpec,
+    PhaseDep,
+    PhaseKey,
     PhaseWorkspace,
     SchedulerEngine,
+    Scope,
     StepGroupSpec,
     StepSpec,
     StepWorkspace,
     TaskState,
 )
+
+
+def _dependency(phase: str) -> PhaseDep:
+    return PhaseDep(
+        key=PhaseKey(user_id=DEFAULT_USER_ID, scope=Scope(id="class"), phase=phase)
+    )
 
 
 def test_pool_registration_preserves_saved_work_and_factory_recovers_it(tmp_path: Path):
@@ -133,7 +143,7 @@ def test_terminal_phase_can_clear_while_other_class_runs(tmp_path, terminal):
     other_started, release, reported = (threading.Event() for _ in range(3))
     errors = []
     engine = SchedulerEngine(
-        tmp_path, on_error=lambda error: (errors.append(error), reported.set())
+        tmp_path, on_error=lambda error, uid: (errors.append(error), reported.set())
     )
 
     def hold(ctx):
@@ -157,7 +167,7 @@ def test_terminal_phase_can_clear_while_other_class_runs(tmp_path, terminal):
                 "wait", (StepSpec("wait", lambda ctx: pytest.fail("cancelled")),)
             ),
         ),
-        depends_on=("source",),
+        depends_on=(_dependency("source"),),
     )
     output = PhaseWorkspace(tmp_path, "class", "source").resolve("saved.txt")
     output.parent.mkdir(parents=True)
@@ -232,8 +242,8 @@ def test_clear_traverses_only_declared_dependencies(tmp_path: Path):
     engine = SchedulerEngine(tmp_path)
     dependencies = {
         "origin": (),
-        "derived": ("origin",),
-        "view": ("derived",),
+        "derived": (_dependency("origin"),),
+        "view": (_dependency("derived"),),
         "ask": (),
     }
     for phase, depends_on in dependencies.items():
@@ -259,10 +269,10 @@ def test_replace_rejects_active_transitive_dependents(tmp_path: Path):
     engine = SchedulerEngine(tmp_path)
     engine.create_phase("class", "origin", ())
     engine.cancel_phase("class", "origin")
-    engine.create_phase("class", "derived", (), depends_on=("origin",))
+    engine.create_phase("class", "derived", (), depends_on=(_dependency("origin"),))
     engine.cancel_phase("class", "derived")
     group = StepGroupSpec("work", (StepSpec("work", lambda ctx: None),))
-    engine.create_phase("class", "view", (group,), depends_on=("derived",))
+    engine.create_phase("class", "view", (group,), depends_on=(_dependency("derived"),))
     with pytest.raises(RuntimeError):
         engine.create_phase("class", "origin", (), replace_completed=True)
     engine.create_phase("class", "unrelated", ())
@@ -279,7 +289,9 @@ def test_clear_rejects_active_downstream_without_deleting_output(tmp_path: Path)
     engine.create_phase("class", "origin", ())
     engine.cancel_phase("class", "origin")
     group = StepGroupSpec("work", (StepSpec("work", lambda ctx: None),))
-    engine.create_phase("class", "derived", (group,), depends_on=("origin",))
+    engine.create_phase(
+        "class", "derived", (group,), depends_on=(_dependency("origin"),)
+    )
     with pytest.raises(RuntimeError):
         engine.clear_phase_output("class", "origin")
     assert target.read_text() == "preserved"
@@ -343,7 +355,7 @@ def test_cancel_prepare_completes_pending_downstream_without_running_it(tmp_path
             "class",
             "note",
             (StepGroupSpec("write", (StepSpec("write", lambda ctx: ran_note.set()),)),),
-            depends_on=("prepare",),
+            depends_on=(_dependency("prepare"),),
         )
         assert started.wait(2)
         engine.cancel_phase("class", "prepare")
@@ -572,7 +584,7 @@ def test_initialization_failure_notifies_once_and_can_retry(tmp_path, failure):
     errors, ran = [], []
     failed, completed = threading.Event(), threading.Event()
     engine = SchedulerEngine(
-        tmp_path, on_error=lambda message: (errors.append(message), failed.set())
+        tmp_path, on_error=lambda message, uid: (errors.append(message), failed.set())
     )
     attempt = [0]
 
@@ -711,7 +723,9 @@ def test_process_failure_preserves_stderr(tmp_path):
         ProcessError,
     )
 
-    ctx = PreparationContext("class", "prepare", CancellationEvent())
+    ctx = PreparationContext(
+        DEFAULT_USER_ID, Scope(id="class"), "prepare", CancellationEvent()
+    )
     with pytest.raises(ProcessError) as failure:
         ctx.run_process(
             [

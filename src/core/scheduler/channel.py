@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from typing import Any, TypeVar
-
-T = TypeVar("T")
+from typing import Any
 
 
 class _EOFType:

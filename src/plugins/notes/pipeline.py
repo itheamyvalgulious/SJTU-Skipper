@@ -8,6 +8,7 @@ from core.class_material import collect_material, read_log, render
 from core.context import get_current_user_id, require_user_id, user_context
 from core.scheduler import (
     FileSpec,
+    PhaseDep,
     PhaseWorkspace,
     StepContext,
     StepGroupSpec,
@@ -16,6 +17,7 @@ from core.scheduler import (
 )
 from core.settings_spec import SettingsSpec, SettingType
 from core.workspace import FileWorkspace
+from plugins.prepare.streams import material_text, visual_only_state
 
 from .diagrams import Diagrams, diagram_extension
 from .frames import frame_extension
@@ -231,23 +233,27 @@ class NotesPipeline:
                     if name == "chunks"
                     or (name.startswith("chunks/") and name.endswith(".md"))
                 }
+            material_reads = (
+                FileSpec(phase="prepare", path="transcript.jsonl"),
+                FileSpec(phase="prepare", path="visual.jsonl"),
+            )
             source = StepGroupSpec(
                 "source",
                 (
                     StepSpec(
                         "source",
                         self._source,
-                        reads=(
-                            FileSpec(phase="prepare", path="transcript.jsonl"),
-                            FileSpec(phase="prepare", path="visual.jsonl"),
-                        ),
-                        writes=("lecture_source.md", "source_meta.json"),
+                        reads=material_reads,
+                        writes=("lecture_source.md",),
                     ),
                 ),
             )
-            writer_reads = [FileSpec(phase="note", path="lecture_source.md")]
-            writer_reads.append(FileSpec(phase="note", path="source_meta.json"))
-            writer_reads.append(FileSpec(phase="note", path="tikz-graphs"))
+            writer_reads = [
+                FileSpec(phase="note", path="lecture_source.md"),
+                FileSpec(phase="note", path="tikz-graphs"),
+                *material_reads,
+                FileSpec(phase="prepare", path="stream_status.json"),
+            ]
             writer_reads.extend(
                 FileSpec(phase="prepare", path=name) for name in sorted(chunk_paths)
             )
@@ -278,7 +284,8 @@ class NotesPipeline:
                 ),
                 depends_on=("source",),
             )
-            return [source, writer], ("prepare",)
+            dependencies = (PhaseDep(key=prepare.key),) if prepare is not None else ()
+            return [source, writer], dependencies
 
     def chunk_group(self, index, start, end, context_start, reads, dependencies):
         step_id = f"chunk_note_{index:04d}"
@@ -337,7 +344,9 @@ class NotesPipeline:
             if service is not None
         )
         with self._live_condition:
-            self._live_progress[(uid, class_id)] = {name: [0.0, False] for name in streams}
+            self._live_progress[(uid, class_id)] = {
+                name: [0.0, False] for name in streams
+            }
 
         def run(ctx):
             self._live(ctx, meta)
@@ -364,10 +373,8 @@ class NotesPipeline:
         index = 0
         with self._live_condition:
             self._live_reports[(ctx.user_id, ctx.class_id)] = (ctx, 0.0)
-            received = max(
-                (value[0] for value in self._live_progress[(ctx.user_id, ctx.class_id)].values()),
-                default=0.0,
-            )
+            progress = self._live_progress[(ctx.user_id, ctx.class_id)]
+            received = max((value[0] for value in progress.values()), default=0.0)
             ctx.report_progress(0, received, "seconds")
 
         def wake():
@@ -439,16 +446,11 @@ class NotesPipeline:
                 else "transcript"
             )
             for row in read_log(ctx.workspace.read_path(spec)):
-                if row.get("error") and not row.get("text"):
-                    error = row["error"]
-                    row = {
-                        **row,
-                        "text": error.get("message", str(error))
-                        if isinstance(error, dict)
-                        else str(error),
-                    }
-                if str(row.get("text", "")).strip():
-                    records.append({**row, "stream": stream, "origin": ctx.class_id})
+                text = material_text(row)
+                if text.strip():
+                    records.append(
+                        {**row, "text": text, "stream": stream, "origin": ctx.class_id}
+                    )
         records.sort(key=lambda row: (float(row.get("start") or 0), row["stream"]))
         return records
 
@@ -469,24 +471,6 @@ class NotesPipeline:
         records = self._material(ctx, ctx.workspace.reads)
         if not records:
             raise RuntimeError("No lecture material is available")
-        has_transcript = any(row.get("stream") == "transcript" for row in records)
-        has_visual = any(row.get("stream") == "visual" for row in records)
-        visual_only = not has_transcript and has_visual
-        reason = ""
-        if visual_only and ctx.class_id:
-            status_path = PhaseWorkspace(
-                self.ctx.data_dir, ctx.class_id, "prepare", user_id=ctx.user_id
-            ).resolve("stream_status.json")
-            if status_path.is_file():
-                try:
-                    reason = str(
-                        json.loads(status_path.read_text("utf-8")).get("reason")
-                        or ""
-                    )
-                except (OSError, ValueError):
-                    reason = ""
-            if not reason:
-                reason = "no_transcript"
         parts = ()
         media = self.ctx.service("input")
         if media is not None:
@@ -502,19 +486,6 @@ class NotesPipeline:
                 pass
         ctx.workspace.path("lecture_source.md").write_text(
             render(records, parts=parts), encoding="utf-8"
-        )
-        ctx.workspace.path("source_meta.json").write_text(
-            json.dumps(
-                {
-                    "has_transcript": has_transcript,
-                    "has_visual": has_visual,
-                    "visual_only": visual_only,
-                    "reason": reason,
-                    "record_count": len(records),
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
         )
 
     def _run_agent(
@@ -650,10 +621,8 @@ class NotesPipeline:
             ctx, lambda: self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
         )
         files["tikz-graphs/*.tex"] = diagrams.root
-        meta_path = ctx.workspace.path("source_meta.json")
-        visual_only = meta_path.is_file() and bool(
-            json.loads(meta_path.read_text("utf-8"))["visual_only"]
-        )
+        prepare = ctx.workspace.path("stream_status.json", phase="prepare").parent
+        visual_only, _ = visual_only_state(prepare)
         scope = note_scope(str(self.setting("notes.generation_mode")))
         supplement = supplement_scope(str(self.setting("notes.supplement_level")))
         requirements = f"{scope}\n\n{supplement}"
@@ -663,14 +632,20 @@ class NotesPipeline:
             assistant = {
                 "role": "note_assistant",
                 "limit": limit,
-                "system": adapt_prompt_for_visual_only(f"{ASSISTANT}\n\n{STRUCTURE}\n\n{requirements}\n\n{DIAGRAM_WRITER}", visual_only),
+                "system": adapt_prompt_for_visual_only(
+                    f"{ASSISTANT}\n\n{STRUCTURE}\n\n{requirements}\n\n{DIAGRAM_WRITER}",
+                    visual_only,
+                ),
             }
         review = None
         if self.setting("notes.review_enabled"):
             review = {
                 "prompt": REVIEW,
                 "role": "note_review",
-                "system": adapt_prompt_for_visual_only(f"{self.setting('notes.reviewer_prompt')}\n\n{requirements}\n\n{DIAGRAM_REVIEW}", visual_only),
+                "system": adapt_prompt_for_visual_only(
+                    f"{self.setting('notes.reviewer_prompt')}\n\n{requirements}\n\n{DIAGRAM_REVIEW}",
+                    visual_only,
+                ),
                 "maxRounds": int(self.setting("notes.review_max_rounds")),
                 "targets": list(NOTE_HEADERS),
                 "sources": ["lecture_source.md"],
@@ -684,7 +659,10 @@ class NotesPipeline:
             ctx,
             FileWorkspace(files, readonly=readonly),
             "note_writer",
-            adapt_prompt_for_visual_only(f"{self.setting('notes.system_prompt')}\n\n{requirements}\n\n{DIAGRAM_WRITER}", visual_only),
+            adapt_prompt_for_visual_only(
+                f"{self.setting('notes.system_prompt')}\n\n{requirements}\n\n{DIAGRAM_WRITER}",
+                visual_only,
+            ),
             prompt,
             review,
             diagrams,

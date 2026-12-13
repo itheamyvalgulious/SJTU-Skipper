@@ -255,22 +255,20 @@ class AuthService:
             "credits": self.db.get_balances(user_id),
         }
 
-    def assert_scope_access(
-        self, user_id: str, scope_kind: str, scope_id: str
-    ) -> None:
+    def assert_scope_access(self, user_id: str, scope_kind: str, scope_id: str) -> None:
         if self.db.scope_owned_by_others(user_id, scope_kind, scope_id):
             raise ScopeForbiddenError("无权访问其他用户的课程或课次资源。")
 
 
 __all__ = [
+    "DEFAULT_CANVAS_BASE_URL",
+    "SESSION_COOKIE_NAME",
     "AuthError",
     "AuthService",
     "CanvasIdentity",
     "CanvasVerifier",
-    "DEFAULT_CANVAS_BASE_URL",
     "LoginRateLimiter",
     "RateLimitError",
-    "SESSION_COOKIE_NAME",
     "ScopeForbiddenError",
     "hash_session_token",
     "verify_canvas_token_http",

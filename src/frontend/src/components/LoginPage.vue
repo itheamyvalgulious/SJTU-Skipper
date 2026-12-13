@@ -34,7 +34,7 @@ async function submit(): Promise<void> {
   <main class="login-shell">
     <section class="login-card" aria-labelledby="login-title">
       <header class="login-header">
-        <img src="/static/favicon.svg" width="36" height="36" alt="" />
+        <img src="/static/favicon.svg" width="36" height="36" alt="">
         <div>
           <h1 id="login-title">登录 SJTU-Skipper</h1>
           <p class="subtitle">使用交大 Canvas 访问令牌验证身份并开启独立工作区</p>
@@ -53,32 +53,23 @@ async function submit(): Promise<void> {
             placeholder="在 Canvas → 账户 → 设置 → 已批准的集成 中生成令牌"
             required
             :disabled="busy"
-          />
+          >
         </AppFormField>
 
         <div class="advanced-toggle">
-          <AppButton
-            type="button"
-            variant="text"
-            size="sm"
-            @click="showAdvanced = !showAdvanced"
-          >
+          <AppButton type="button" variant="text" size="sm" @click="showAdvanced = !showAdvanced">
             {{ showAdvanced ? "收起高级选项" : "自定义 Canvas 地址" }}
           </AppButton>
         </div>
 
-        <AppFormField
-          v-if="showAdvanced"
-          id="login-canvas-url"
-          label="Canvas 服务地址"
-        >
+        <AppFormField v-if="showAdvanced" id="login-canvas-url" label="Canvas 服务地址">
           <input
             id="login-canvas-url"
             v-model="canvasBaseUrl"
             type="url"
             placeholder="https://oc.sjtu.edu.cn"
             :disabled="busy"
-          />
+          >
         </AppFormField>
 
         <div class="security-hint">

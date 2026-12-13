@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -95,14 +94,22 @@ def test_multi_user_storage_settings_learning_preferences_and_403_isolation(
         assert (
             alice.post(
                 "/api/learning",
-                json={"topic": "Measure Theory", "level": "proficient", "evidence": "A+"},
+                json={
+                    "topic": "Measure Theory",
+                    "level": "proficient",
+                    "evidence": "A+",
+                },
             ).status_code
             == 200
         )
         assert (
             bob.post(
                 "/api/learning",
-                json={"topic": "Quantum Mechanics", "level": "proficient", "evidence": "Q1"},
+                json={
+                    "topic": "Quantum Mechanics",
+                    "level": "proficient",
+                    "evidence": "Q1",
+                },
             ).status_code
             == 200
         )
@@ -165,8 +172,30 @@ def test_multi_user_storage_settings_learning_preferences_and_403_isolation(
         priv.parent.mkdir(parents=True, exist_ok=True)
         priv.write_text("# 讲义知识点笔记\nPrivate\n", encoding="utf-8")
 
-        assert alice.get("/api/reader/content", params={"class_id": "cls-alice-private", "source_kind": "published", "phase": "note", "path": "note_knowledge.md"}).status_code == 200
-        assert bob.get("/api/reader/content", params={"class_id": "cls-alice-private", "source_kind": "published", "phase": "note", "path": "note_knowledge.md"}).status_code == 403
+        assert (
+            alice.get(
+                "/api/reader/content",
+                params={
+                    "class_id": "cls-alice-private",
+                    "source_kind": "published",
+                    "phase": "note",
+                    "path": "note_knowledge.md",
+                },
+            ).status_code
+            == 200
+        )
+        assert (
+            bob.get(
+                "/api/reader/content",
+                params={
+                    "class_id": "cls-alice-private",
+                    "source_kind": "published",
+                    "phase": "note",
+                    "path": "note_knowledge.md",
+                },
+            ).status_code
+            == 403
+        )
         assert (
             bob.get("/api/files/cls-alice-private/note/note_knowledge.md").status_code
             == 403
@@ -181,7 +210,9 @@ def test_multi_user_storage_settings_learning_preferences_and_403_isolation(
         assert (
             tmp_path / "users" / uid_a / "preference" / "preferences.sqlite3"
         ).is_file()
-        assert (tmp_path / "users" / uid_a / "learning" / "assessments.sqlite3").is_file()
+        assert (
+            tmp_path / "users" / uid_a / "learning" / "assessments.sqlite3"
+        ).is_file()
         assert not (tmp_path / "settings.json").exists()
     finally:
         rt.stop()
@@ -237,7 +268,9 @@ def test_websocket_events_isolated_per_user(tmp_path: Path) -> None:
                 sched_a = ws_a.receive_json()
                 sched_b = ws_b.receive_json()
                 assert sched_a["type"] == "scheduler.updated"
-                assert [p["class_id"] for p in sched_a["payload"]["phases"]] == ["cls-a"]
+                assert [p["class_id"] for p in sched_a["payload"]["phases"]] == [
+                    "cls-a"
+                ]
                 assert sched_b["type"] == "scheduler.updated"
                 assert sched_b["payload"]["phases"] == []
     finally:

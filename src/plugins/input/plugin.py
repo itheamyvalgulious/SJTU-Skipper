@@ -101,7 +101,9 @@ class InputPlugin(Plugin):
         try:
             return auth.get_decrypted_canvas_token(uid)
         except SecretDecryptionError:
-            self._ctx.logger.debug("Cannot read the Canvas token for %s", uid, exc_info=True)
+            self._ctx.logger.debug(
+                "Cannot read the Canvas token for %s", uid, exc_info=True
+            )
             return ""
 
     def _register_scope(self, uid, kind, scope_id, meta):
@@ -199,9 +201,7 @@ class InputPlugin(Plugin):
                 st.tree = [{**node, "loaded": False} for node in st.tree]
             st.catalog.reset()
             try:
-                courses = (
-                    st.catalog.list_courses() if st.catalog.has_token() else []
-                )
+                courses = st.catalog.list_courses() if st.catalog.has_token() else []
             except InputError as exc:
                 with st.lock:
                     st.tree_loaded = True
@@ -275,9 +275,7 @@ class InputPlugin(Plugin):
                 st.course_locks[course_id] = course_lock
         with course_lock:
             with st.lock:
-                node = next(
-                    (n for n in st.tree if n["course_id"] == course_id), None
-                )
+                node = next((n for n in st.tree if n["course_id"] == course_id), None)
                 if node is None:
                     raise KeyError("Course not found")
                 courses = list(st.courses.values())
@@ -381,9 +379,7 @@ class InputPlugin(Plugin):
                         return meta
                     ctx.report_progress(index, len(meta["videos"]), "sources")
                 resolved.append(
-                    catalog.get_recording_streams(
-                        str(meta["course_id"]), str(video)
-                    )
+                    catalog.get_recording_streams(str(meta["course_id"]), str(video))
                 )
             if ctx is not None:
                 ctx.report_progress(len(resolved), len(resolved), "sources")

@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 import uvicorn
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import create_app
@@ -21,8 +22,7 @@ from plugins.llm_core import plugin as llm_plugin
 from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin
-from tests.support import FakeLLM, TEST_MASTER_KEY, seed_authenticated_client
-from fastapi.testclient import TestClient
+from tests.support import TEST_MASTER_KEY, FakeLLM, seed_authenticated_client
 from tests.test_integration import AgentFixture
 from tests.test_llm_catalog import ConfigurationRuntime
 from tests.test_note_worker import WritingAgent
@@ -129,12 +129,12 @@ def reader_page(monkeypatch):
 
 
 @pytest.fixture
-def draft(tmp_path,reader_page):
+def draft(tmp_path, reader_page):
     agent = AgentFixture()
     writer = GraphWriter()
     agent.agent = writer
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path,master_key=TEST_MASTER_KEY,cookie_secure=False),
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
         llm=FakeLLM(),
         plugins=[SettingsPlugin(), agent, ReaderPlugin(), NotesPlugin()],
     )
@@ -173,8 +173,13 @@ def _serve(runtime, page):
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
         runtime.start()
         client = TestClient(server.config.app)
-        seed_authenticated_client(runtime, client, user_id="default",is_admin=True)
-        page.context.add_cookies([{"name":k,"value":v,"url":"http://127.0.0.1"} for k,v in client.cookies.items()])
+        seed_authenticated_client(runtime, client, user_id="default", is_admin=True)
+        page.context.add_cookies(
+            [
+                {"name": k, "value": v, "url": "http://127.0.0.1"}
+                for k, v in client.cookies.items()
+            ]
+        )
         thread.start()
         try:
             yield f"http://127.0.0.1:{sock.getsockname()[1]}/"
@@ -306,7 +311,7 @@ class LogAgent(WritingAgent):
 
 
 @pytest.fixture
-def logs(tmp_path,reader_page):
+def logs(tmp_path, reader_page):
     plugin = AgentFixture()
     agent = plugin.agent = LogAgent()
     agent.add(
@@ -330,7 +335,7 @@ def logs(tmp_path,reader_page):
         {"main": "ask_research", "review": "note_review"},
     )
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path,master_key=TEST_MASTER_KEY,cookie_secure=False),
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
         llm=FakeLLM(),
         plugins=[SettingsPlugin(), plugin, ReaderPlugin(), NotesPlugin()],
     )
@@ -338,7 +343,10 @@ def logs(tmp_path,reader_page):
     def remove(session_id):
         del agent.logs[session_id]
         runtime.bus.emit(
-            "agent.log.updated", session_id=session_id, sessions_changed=True,user_id="default"
+            "agent.log.updated",
+            session_id=session_id,
+            sessions_changed=True,
+            user_id="default",
         )
 
     with _serve(runtime, reader_page) as url:
@@ -566,7 +574,8 @@ def test_assistant_role(reader_page, tmp_path, monkeypatch):
     page = reader_page
     monkeypatch.setattr(llm_plugin, "RuntimeClient", ConfigurationRuntime)
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path,master_key=TEST_MASTER_KEY,cookie_secure=False), plugins=[SettingsPlugin(), llm_plugin.LLMPlugin()]
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        plugins=[SettingsPlugin(), llm_plugin.LLMPlugin()],
     )
     with _serve(runtime, reader_page) as url:
         page.goto(_page_url(url, "settings"))

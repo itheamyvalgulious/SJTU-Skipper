@@ -41,7 +41,8 @@ def test_chunk_publishes_separate_files_with_bounded_sources(
         tmp_path, "lecture", "prepare", step.id, reads=step.reads
     ) as workspace:
         ctx = StepContext(
-            "lecture",
+            workspace.user_id,
+            workspace.scope,
             "prepare",
             step.id,
             group.id,
@@ -85,7 +86,8 @@ def test_empty_chunk_does_not_call_agent(note_env, tmp_path):
     progress = []
     with StepWorkspace(tmp_path, "lecture", "prepare", step.id) as workspace:
         ctx = StepContext(
-            "lecture",
+            workspace.user_id,
+            workspace.scope,
             "prepare",
             step.id,
             group.id,
@@ -132,7 +134,8 @@ def test_crossing_transcript_is_context_not_duplicate_core(
     ) as workspace:
         step.runner(
             StepContext(
-                "lecture",
+                workspace.user_id,
+                workspace.scope,
                 "prepare",
                 step.id,
                 group.id,
@@ -171,7 +174,8 @@ def test_recognition_gap_is_visible_in_note_source(note_env, tmp_path, monkeypat
     ) as workspace:
         step.runner(
             StepContext(
-                "lecture",
+                workspace.user_id,
+                workspace.scope,
                 "prepare",
                 step.id,
                 group.id,

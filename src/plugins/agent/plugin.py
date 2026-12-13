@@ -26,7 +26,12 @@ from core.agent_types import (
     IPCMethod,
     RuntimeFrameType,
 )
-from core.context import get_current_user_id, require_user_id, user_context, validate_user_id
+from core.context import (
+    get_current_user_id,
+    require_user_id,
+    user_context,
+    validate_user_id,
+)
 from core.file_access import publication_lock
 from core.plugin import Plugin, PluginContext
 from core.workspace import FileWorkspace
@@ -388,7 +393,7 @@ class AgentService:
         try:
             result = self._runtime.call(IPCMethod.COMPACT, session_id=session_id)
             return result if isinstance(result, dict) else {"ok": True}
-        except Exception as exc:  # noqa: BLE001
+        except (RuntimeError, OSError, ValueError) as exc:
             return {"ok": False, "reason": str(exc)}
 
     def message(self, session_id: str, message: str) -> dict[str, Any]:
@@ -433,7 +438,11 @@ class AgentService:
                 extensions=self._extension_payload(session),
                 meta=session.meta,
                 user_id=session.user_id,
-                **({"class_id": session.class_id} if session.class_id is not None else {}),
+                **(
+                    {"class_id": session.class_id}
+                    if session.class_id is not None
+                    else {}
+                ),
             )
         session.model = str(result.get("model", ""))
         session.runtime_ready = True
@@ -509,7 +518,9 @@ class AgentService:
     ) -> AgentRunResult:
         session = self._require_session(session_id)
         quota = self._ctx.service("quota")
-        manual_quota = quota is not None and not getattr(self._runtime, "_handles_quota", False)
+        manual_quota = quota is not None and not getattr(
+            self._runtime, "_handles_quota", False
+        )
         if manual_quota:
             quota.precheck_llm(user_id=session.user_id)
         if not session.lock.acquire(blocking=False):
@@ -565,7 +576,9 @@ class AgentService:
                     elif name == AgentEventType.SUBAGENT:
                         if "finished" in data:
                             if not isinstance(data["finished"], bool):
-                                raise ValueError("Subagent finished flag must be a boolean")
+                                raise ValueError(
+                                    "Subagent finished flag must be a boolean"
+                                )
                         else:
                             data["event"] = AgentEventType(data["event"])
                             if data["event"] == AgentEventType.EXECUTION:
@@ -601,14 +614,11 @@ class AgentService:
                             if "previous" in data:
                                 conflict = (
                                     not path.is_file()
-                                    or path.read_text(encoding="utf-8") != data["previous"]
+                                    or path.read_text(encoding="utf-8")
+                                    != data["previous"]
                                 )
-                            elif mutable:
-                                # Only creation can omit the previous contents.
-                                conflict = deleted or path.exists()
                             else:
-                                # Fixed documents also accept legacy updates without previous.
-                                conflict = not path.is_file()
+                                conflict = not mutable or deleted or path.exists()
                             if conflict:
                                 raise RuntimeError(
                                     f"Document changed outside this session: {logical}"

@@ -126,7 +126,7 @@ def test_cross_scope_await_non_cascading_and_readonly_filespec(
         ctx.workspace.path("summary.md").write_text("Class 3 Proof", encoding="utf-8")
 
     # c1 will be cancelled, c2 will fail, c3 will succeed
-    engine.create_phase(
+    prepare = engine.create_phase(
         Scope(kind="class", id="c1"),
         "prepare",
         [
@@ -150,7 +150,7 @@ def test_cross_scope_await_non_cascading_and_readonly_filespec(
         Scope(kind="class", id="c1"),
         "note",
         [StepGroupSpec("g", (StepSpec("s", lambda _c: note_ran.append(True)),))],
-        depends_on=["prepare"],
+        depends_on=[PhaseDep(key=prepare.key)],
         user_id=uid,
     )
     engine.create_phase(
@@ -254,9 +254,7 @@ def test_cross_scope_await_non_cascading_and_readonly_filespec(
         assert phases[("class", "c1", "note")].meta.get("cancelled") is True
         assert note_ran == []
         assert any(
-            s.error
-            for g in phases[("class", "c2", "prepare")].groups
-            for s in g.steps
+            s.error for g in phases[("class", "c2", "prepare")].groups for s in g.steps
         )
         assert not phases[("course", "math-101", "semester")].meta.get("cancelled")
         assert semester_result == {

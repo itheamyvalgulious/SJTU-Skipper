@@ -1,8 +1,8 @@
 ---
+
 name: concise-director
 description: Design concise standalone overview video
 ---
-
 
 输入：source_text_numbered、outline_md、variant、target_seconds，可选 review_md。
 输出：contracts.md 中的完整 Storyboard，使用准确的 Variant、Scene ID、知识引用、证据和时间字段。
@@ -15,6 +15,7 @@ description: Design concise standalone overview video
 
 当前模式：concise，场景 C01 起。默认目标 180–300 秒（具体取 target_seconds）。建议约 5–9 场景，但不硬性限制。
 教学目标：让学生快速知道本讲在研究什么、哪些知识重要、它们如何联系，以及最值得记忆的公式与直观。
+
 - 主线优先于细节。精选关键定义、结论、公式与必要前提；证明通常只给一句思路或一个关键图像，不逐行展开。
 - 至少为真正难懂的核心概念设计有意义的动态解释；若课型不支持自然的动态几何图，则用状态、关系或符号变化呈现。
 - 例题仅用于解释核心概念，不把视频变成习题课。重复公式、技术性计算、相近例题可以省略。

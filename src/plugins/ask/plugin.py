@@ -13,7 +13,10 @@ from core.file_access import path_lock
 from core.note_document import AskIntensity, QAStatus
 from core.plugin import Plugin, PluginContext
 from core.scheduler import (
+    PhaseDep,
+    PhaseKey,
     PhaseWorkspace,
+    Scope,
     StepContext,
     StepGroupSpec,
     StepSpec,
@@ -189,11 +192,7 @@ class AskPlugin(Plugin):
         with self._lock:
             snap = self.ctx.scheduler.user_snapshot(uid)
             phase = next(
-                (
-                    p
-                    for p in snap.phases
-                    if p.class_id == class_id and p.phase == "ask"
-                ),
+                (p for p in snap.phases if p.class_id == class_id and p.phase == "ask"),
                 None,
             )
             if phase is not None and phase.state != TaskState.COMPLETED:
@@ -222,13 +221,17 @@ class AskPlugin(Plugin):
                 notes = self.ctx.service("notes")
                 if notes is not None and notes.source_path(class_id) is not None:
                     dependencies.add("note")
+            scope = Scope(id=class_id)
             self.ctx.scheduler.create_phase(
-                class_id,
+                scope,
                 "ask",
                 self._groups(class_id),
                 user_id=uid,
                 replace_completed=True,
-                depends_on=tuple(sorted(dependencies)),
+                depends_on=[
+                    PhaseDep(key=PhaseKey(user_id=uid, scope=scope, phase=name))
+                    for name in sorted(dependencies)
+                ],
             )
 
     def _groups(self, class_id, record=None):
@@ -359,9 +362,7 @@ class AskPlugin(Plugin):
                         shutil.copyfile(original, destination)
                         files[logical] = destination
                     notes = self.ctx.service("notes")
-                    source_path = (
-                        notes.source_path(cid) if notes is not None else None
-                    )
+                    source_path = notes.source_path(cid) if notes is not None else None
                     if source_path is not None:
                         destination = ctx.workspace.path("lecture_source.md")
                         shutil.copyfile(source_path, destination)

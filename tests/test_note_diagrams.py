@@ -46,7 +46,8 @@ def _source(tmp_path, pipeline):
     with StepWorkspace(tmp_path, "lecture", "note", "source", reads) as workspace:
         pipeline._source(
             StepContext(
-                "lecture",
+                workspace.user_id,
+                workspace.scope,
                 "note",
                 "source",
                 "source",

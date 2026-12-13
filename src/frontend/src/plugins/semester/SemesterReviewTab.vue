@@ -20,13 +20,11 @@ const fileInput = ref<HTMLInputElement | null>(null);
 
 const semesterPhase = computed(() =>
   appStore.state.schedulerState.phases.find(
-    (p) =>
-      phaseKind(p) === "course" && phaseId(p) === courseId.value &&
-      p.phase === "semester",
+    (p) => phaseKind(p) === "course" && phaseId(p) === courseId.value && p.phase === "semester",
   ),
 );
-const isRunning = computed(
-  () => Boolean(semesterPhase.value && semesterPhase.value.state !== "completed"),
+const isRunning = computed(() =>
+  Boolean(semesterPhase.value && semesterPhase.value.state !== "completed"),
 );
 
 async function refresh(): Promise<void> {
@@ -93,11 +91,9 @@ async function startReview(): Promise<void> {
     const res = await requestJson<{
       ok: boolean;
       auto_prepared_classes?: string[];
-    }>(
-      "POST",
-      `/api/courses/${encodeURIComponent(courseId.value)}/semester-review`,
-      { instruction: instruction.value.trim() || null },
-    );
+    }>("POST", `/api/courses/${encodeURIComponent(courseId.value)}/semester-review`, {
+      instruction: instruction.value.trim() || null,
+    });
     if (res.auto_prepared_classes?.length) {
       autoPreparedInfo.value = `系统正在预处理 ${res.auto_prepared_classes.length} 个课次，不会自动生成笔记．预处理完成后，系统会生成学期复习．`;
     }
@@ -143,14 +139,18 @@ const { schedule } = useViewUpdates(
   refresh,
   (ev) => ev.type === "scheduler.updated" || ev.type === "reader.updated",
 );
-watch(courseId, () => {
-  materials.value = [];
-  hasPublished.value = false;
-  instruction.value = "";
-  autoPreparedInfo.value = "";
-  error.value = "";
-  schedule();
-}, { immediate: true });
+watch(
+  courseId,
+  () => {
+    materials.value = [];
+    hasPublished.value = false;
+    instruction.value = "";
+    autoPreparedInfo.value = "";
+    error.value = "";
+    schedule();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -180,7 +180,7 @@ watch(courseId, () => {
             class="sr-file"
             data-testid="semester-material-input"
             @change="onUploadChange"
-          />
+          >
           <AppButton
             type="button"
             variant="secondary"

@@ -6,6 +6,7 @@ from .models import (
     PhaseDep,
     PhaseKey,
     PhaseRecord,
+    PhaseRef,
     PhaseResources,
     PoolDefinition,
     PreparationContext,
@@ -19,25 +20,26 @@ from .models import (
     StepSpec,
     TaskState,
     UserSchedulerSnapshot,
+    normalize_rel_path,
 )
 from .workspace import (
     FICLONE,
     PhaseWorkspace,
     StepWorkspace,
     coerce_scope,
-    normalize_rel_path,
 )
 
 __all__ = [
-    "CancellationEvent",
     "EOF",
     "FICLONE",
     "BoundedChannel",
+    "CancellationEvent",
     "FileSpec",
     "GroupChannel",
     "PhaseDep",
     "PhaseKey",
     "PhaseRecord",
+    "PhaseRef",
     "PhaseResources",
     "PhaseWorkspace",
     "PoolDefinition",

@@ -73,7 +73,7 @@ def assert_selector_allowed(uid: str, selector: str) -> None:
         if not branch:
             raise ValueError(f"非法的角色选择器: {selector!r}")
         base, _level = split_selector_thinking(branch)
-        if base == "*" or base.startswith("@") or base.startswith("pi/"):
+        if base == "*" or base.startswith(("@", "pi/")):
             continue
         if "/" in base:
             prov, _model = base.split("/", 1)
@@ -124,7 +124,7 @@ def rewrite_selector_to_namespaced(
         branch = part.strip()
         base, level = split_selector_thinking(branch)
         suffix = f":{level}" if level else ""
-        if base == "*" or base.startswith("@") or base.startswith("pi/"):
+        if base == "*" or base.startswith(("@", "pi/")):
             parts_out.append(f"{base}{suffix}")
             continue
         if "/" in base:
@@ -219,11 +219,11 @@ def namespace_models_dict(uid: str, models_cfg: Mapping[str, Any]) -> dict[str, 
     out = deepcopy(dict(models_cfg))
     raw_providers = out.get("providers")
     if not isinstance(raw_providers, Mapping):
-        raise ValueError("models.providers must be a mapping")
+        raise TypeError("models.providers must be a mapping")
     ns_providers: dict[str, Any] = {}
     for pid, pdef in raw_providers.items():
         if not isinstance(pdef, Mapping):
-            raise ValueError(f"Invalid provider definition for {pid!r}")
+            raise TypeError(f"Invalid provider definition for {pid!r}")
         clean_id = validate_byok_provider_definition(
             uid, str(pid), pdef, require_models=True
         )

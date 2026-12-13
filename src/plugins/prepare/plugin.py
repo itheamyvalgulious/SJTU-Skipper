@@ -111,7 +111,9 @@ class PrepareService:
         meta["auto_note"] = auto_note
         return self._schedule(meta)
 
-    def create_manual(self, title, source, kind="recording", auto_note=True, course_id: str = ""):
+    def create_manual(
+        self, title, source, kind="recording", auto_note=True, course_id: str = ""
+    ):
         meta = self._input.create_manual(title, source, kind, course_id=course_id)
         meta["auto_note"] = auto_note
         return self._schedule(meta)

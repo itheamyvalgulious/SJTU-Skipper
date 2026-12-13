@@ -41,7 +41,9 @@ async function reorder(index: number, offset: number) {
   const target = index + offset;
   if (target < 0 || target >= next.length || busy.value) return;
   [next[index], next[target]] = [next[target] as PhaseKey, next[index] as PhaseKey];
-  await mutate("POST", "/api/scheduler/phases/reorder", { order: next });
+  await mutate("POST", "/api/scheduler/phases/reorder", {
+    order: next.map(({ scope, phase }) => ({ scope, phase })),
+  });
 }
 
 async function cancel(phase: PhaseDetail) {
@@ -155,7 +157,9 @@ useViewUpdates(
             <ul>
               <li v-for="step in group.steps" :key="step.id">
                 <template
-                  v-for="session in [appStore.logSession(phaseId(phase), phase.phase, step.id, phaseKind(phase))]"
+                  v-for="session in [
+                    appStore.logSession(phaseId(phase), phase.phase, step.id, phaseKind(phase)),
+                  ]"
                   :key="session?.session_id"
                 >
                   <AgentLogButton v-if="session" :session="session">

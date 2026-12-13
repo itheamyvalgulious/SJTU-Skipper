@@ -28,7 +28,8 @@ def progress_clock(monkeypatch):
 
 def context(workspace):
     return StepContext(
-        "lecture",
+        workspace.user_id,
+        workspace.scope,
         "prepare",
         "stt_0000",
         "stt_0000",
@@ -331,7 +332,7 @@ def test_live_cancellation_interrupts_receiver_and_channel_wait(tmp_path, monkey
             def run():
                 try:
                     plugin.run_stt_live(ctx)
-                except Exception as exc:  # noqa: BLE001 - report worker failures in the test thread
+                except (RuntimeError, OSError, ValueError) as exc:
                     failures.append(exc)
 
             worker = threading.Thread(target=run)

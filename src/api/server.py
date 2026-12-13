@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 import httpx2
 from fastapi import (
     FastAPI,
-    File,
     HTTPException,
     Request,
     Response,
@@ -40,6 +39,7 @@ from core.context import (
 from core.events import Event
 from core.quota import QuotaExceededError
 from core.runtime import Runtime
+from core.scheduler import PhaseKey, Scope
 from core.services import ServiceNotFound
 
 from .schemas import (
@@ -224,7 +224,9 @@ def create_app(runtime: Runtime) -> FastAPI:
             for ws, uid in recipients:
                 if event.type == "scheduler.updated":
                     if uid not in snapshots:
-                        snapshots[uid] = runtime.scheduler.user_snapshot(uid).model_dump(mode="json")
+                        snapshots[uid] = runtime.scheduler.user_snapshot(
+                            uid
+                        ).model_dump(mode="json")
                     payload = snapshots[uid]
                 elif target is not None and target != uid:
                     continue
@@ -301,9 +303,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     # ----------------------------------------------------------- Auth & Quota
 
     @app.post("/api/auth/login", response_model=AuthSessionResponse)
-    def auth_login(
-        req: AuthLoginRequest, request: Request, response: Response
-    ) -> Any:
+    def auth_login(req: AuthLoginRequest, request: Request, response: Response) -> Any:
         try:
             raw_session, data = auth.login(
                 req.canvas_token,
@@ -321,7 +321,9 @@ def create_app(runtime: Runtime) -> FastAPI:
                     try:
                         settings.set("input.canvas_base_url", data["canvas_base_url"])
                     except Exception:
-                        logger.debug("Skipping canvas_base_url setting seed", exc_info=True)
+                        logger.debug(
+                            "Skipping canvas_base_url setting seed", exc_info=True
+                        )
 
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
@@ -435,11 +437,18 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.get("/api/scheduler/state", response_model=SchedulerState)
     def scheduler_state() -> Any:
-        return runtime.scheduler.user_snapshot(require_user_id(allow_default=False)).model_dump(mode="json")
+        return runtime.scheduler.user_snapshot(
+            require_user_id(allow_default=False)
+        ).model_dump(mode="json")
 
     @app.post("/api/scheduler/phases/reorder", response_model=SchedulerState)
     def reorder(req: ReorderPhasesRequest) -> Any:
-        return _call(runtime.scheduler, "reorder_phases", req.order).model_dump(mode="json")
+        uid = require_user_id(allow_default=False)
+        order = [
+            PhaseKey(user_id=uid, scope=item.scope, phase=item.phase)
+            for item in req.order
+        ]
+        return _call(runtime.scheduler, "reorder_phases", order).model_dump(mode="json")
 
     @app.post("/api/scheduler/phases/{class_id}/{phase}/cancel")
     def cancel_phase(class_id: str, phase: str) -> Any:
@@ -456,12 +465,11 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(phase)
         _assert_scope(runtime, scope_kind, scope_id)
         return _call(
-                runtime.scheduler,
-                "cancel_phase",
-                scope_id,
-                phase,
-                scope_kind=scope_kind,
-            )
+            runtime.scheduler,
+            "cancel_phase",
+            Scope(kind=scope_kind, id=scope_id),
+            phase,
+        )
 
     @app.delete("/api/scheduler/classes/{class_id}/phases/{phase}/output")
     def clear_output(class_id: str, phase: str) -> dict[str, bool]:
@@ -485,7 +493,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         _assert_scope(runtime, scope_kind, scope_id)
         try:
             runtime.scheduler.clear_phase_output(
-                scope_id, phase, scope_kind=scope_kind
+                Scope(kind=scope_kind, id=scope_id), phase
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -547,7 +555,9 @@ def create_app(runtime: Runtime) -> FastAPI:
     def prepare_start(class_id: str, req: StartClassRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _call(_service(runtime, "prepare"), "start_class", class_id, req.auto_note)
+        return _call(
+            _service(runtime, "prepare"), "start_class", class_id, req.auto_note
+        )
 
     @app.post("/api/prepare/manual")
     def prepare_manual(req: ManualSourceRequest) -> Any:
@@ -566,7 +576,10 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(class_id)
         _assert_scope(runtime, scope_kind, class_id)
         return _call(
-            _service(runtime, "reader"), "list_documents", class_id, scope_kind=scope_kind
+            _service(runtime, "reader"),
+            "list_documents",
+            class_id,
+            scope_kind=scope_kind,
         )
 
     @app.get("/api/reader/content", response_model=DocumentContentResponse)
@@ -611,7 +624,9 @@ def create_app(runtime: Runtime) -> FastAPI:
     def generate_notes(class_id: str, req: NoteGenerateRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _call(_service(runtime, "notes"), "generate", class_id, **req.model_dump())
+        return _call(
+            _service(runtime, "notes"), "generate", class_id, **req.model_dump()
+        )
 
     @app.post("/api/ask/{class_id}")
     def ask(class_id: str, req: AskRequest) -> Any:
@@ -624,12 +639,12 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
         return _call(
-                _service(runtime, "ask"),
-                "toggle_collapse",
-                class_id,
-                qa_id,
-                req.collapsed,
-            )
+            _service(runtime, "ask"),
+            "toggle_collapse",
+            class_id,
+            qa_id,
+            req.collapsed,
+        )
 
     @app.delete("/api/ask/{class_id}/{qa_id}")
     def delete_qa(class_id: str, qa_id: str) -> Any:
@@ -659,11 +674,11 @@ def create_app(runtime: Runtime) -> FastAPI:
         _assert_scope(runtime, "course", course_id)
         instruction = req.instruction if req is not None else None
         return _call(
-                _service(runtime, "semester"),
-                "generate",
-                course_id,
-                instruction=instruction,
-            )
+            _service(runtime, "semester"),
+            "generate",
+            course_id,
+            instruction=instruction,
+        )
 
     @app.get("/api/courses/{course_id}/semester-review")
     def get_semester_review_status(course_id: str) -> Any:
@@ -678,20 +693,18 @@ def create_app(runtime: Runtime) -> FastAPI:
         return _call(_service(runtime, "semester"), "list_materials", course_id)
 
     @app.post("/api/courses/{course_id}/materials")
-    async def upload_course_material(
-        course_id: str, file: UploadFile = File(...)
-    ) -> Any:
+    async def upload_course_material(course_id: str, file: UploadFile) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
         raw_bytes = await file.read()
         filename = file.filename or "material.txt"
         return _call(
-                _service(runtime, "semester"),
-                "upload_material",
-                course_id,
-                filename,
-                raw_bytes,
-            )
+            _service(runtime, "semester"),
+            "upload_material",
+            course_id,
+            filename,
+            raw_bytes,
+        )
 
     @app.delete("/api/courses/{course_id}/materials/{filename}")
     def delete_course_material(course_id: str, filename: str) -> Any:
@@ -699,11 +712,11 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(filename)
         _assert_scope(runtime, "course", course_id)
         return _call(
-                _service(runtime, "semester"),
-                "delete_material",
-                course_id,
-                filename,
-            )
+            _service(runtime, "semester"),
+            "delete_material",
+            course_id,
+            filename,
+        )
 
     # ------------------------------------------------------------ Settings/LLM
 
@@ -801,11 +814,11 @@ def create_app(runtime: Runtime) -> FastAPI:
     def llm_login(req: LLMLoginRequest, request: Request) -> Any:
         _require_admin(request)
         return _call(
-                _service(runtime, "llm"),
-                "opencode_login",
-                req.provider,
-                force=req.force,
-            )
+            _service(runtime, "llm"),
+            "opencode_login",
+            req.provider,
+            force=req.force,
+        )
 
     @app.delete("/api/llm/opencode/login", response_model=LLMLoginResponse)
     def llm_login_cancel(request: Request) -> Any:
@@ -948,7 +961,11 @@ def create_app(runtime: Runtime) -> FastAPI:
             }
         if step_id:
             data = runtime.scheduler.read_draft(
-                class_id, phase, step_id, subpath, user_id=uid, scope_kind=scope_kind
+                Scope(kind=scope_kind, id=class_id),
+                phase,
+                step_id,
+                subpath,
+                user_id=uid,
             )
             if data is None:
                 raise HTTPException(status_code=404, detail="draft not found")
@@ -957,7 +974,11 @@ def create_app(runtime: Runtime) -> FastAPI:
                 media_type="image/svg+xml" if graph else "application/octet-stream",
                 headers=headers,
             )
-        root = (user_scope_dir(runtime.data_dir, scope_kind, class_id, uid) / "phases" / phase).resolve()
+        root = (
+            user_scope_dir(runtime.data_dir, scope_kind, class_id, uid)
+            / "phases"
+            / phase
+        ).resolve()
         path = (root / subpath).resolve()
         if not str(path).startswith(str(root) + "/") or not path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
@@ -985,7 +1006,9 @@ def create_app(runtime: Runtime) -> FastAPI:
             await ws.send_json(
                 {
                     "type": "scheduler.updated",
-                    "payload": runtime.scheduler.user_snapshot(uid).model_dump(mode="json"),
+                    "payload": runtime.scheduler.user_snapshot(uid).model_dump(
+                        mode="json"
+                    ),
                 }
             )
             await ws.send_json(

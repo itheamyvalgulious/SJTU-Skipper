@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import threading
 import time
 import wave
@@ -18,7 +19,11 @@ from core.settings_spec import SettingsSpec, SettingType
 from . import providers
 from .aliyun_bailian import (
     DEFAULT_BASE_URL as ALIYUN_DEFAULT_BASE_URL,
+)
+from .aliyun_bailian import (
     DEFAULT_MODEL as ALIYUN_DEFAULT_MODEL,
+)
+from .aliyun_bailian import (
     MODEL_OPTIONS as ALIYUN_MODEL_OPTIONS,
 )
 from .client import DEFAULT_MAX_ATTEMPTS, DEFAULT_SERVER_URL, STTEventType
@@ -26,8 +31,14 @@ from .errors import STTError
 from .google_cloud import DEFAULT_LOCATION, DEFAULT_MODEL, MODEL_OPTIONS
 from .tencent_cloud import (
     DEFAULT_ENDPOINT as TENCENT_DEFAULT_ENDPOINT,
+)
+from .tencent_cloud import (
     DEFAULT_ENGINE_MODEL_TYPE as TENCENT_DEFAULT_MODEL,
+)
+from .tencent_cloud import (
     DEFAULT_POLL_INTERVAL as TENCENT_DEFAULT_POLL_INTERVAL,
+)
+from .tencent_cloud import (
     ENGINE_MODEL_OPTIONS as TENCENT_MODEL_OPTIONS,
 )
 
@@ -321,7 +332,11 @@ class STTPlugin(Plugin):
         api_key = str(self._setting("stt.api_key") or "").strip()
         if api_key:
             return True
-        server_url = str(self._setting("stt.server_url") or DEFAULT_SERVER_URL).strip().rstrip("/")
+        server_url = (
+            str(self._setting("stt.server_url") or DEFAULT_SERVER_URL)
+            .strip()
+            .rstrip("/")
+        )
         return bool(server_url) and server_url != DEFAULT_SERVER_URL.rstrip("/")
 
     def _quota(self) -> Any:
@@ -468,7 +483,8 @@ class STTPlugin(Plugin):
                         condition.notify_all()
                     if kind == STTEventType.DONE:
                         return
-            except Exception as exc:  # noqa: BLE001 - propagate receiver failures to the step
+            except Exception as exc:
+                logging.getLogger(__name__).exception("STT receiver failed")
                 with condition:
                     errors.append(exc)
                     condition.notify_all()

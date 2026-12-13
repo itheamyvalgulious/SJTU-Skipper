@@ -124,9 +124,7 @@ class Runtime:
     def started(self) -> bool:
         return self._started
 
-    def require_auth(
-        self, *, verifier: CanvasVerifier | None = None
-    ) -> AuthService:
+    def require_auth(self, *, verifier: CanvasVerifier | None = None) -> AuthService:
         """Enforce master key presence at server startup and return :class:`AuthService`."""
         with self._lock:
             if self.auth is None:
@@ -278,12 +276,8 @@ def build_runtime(
     def on_state_change(snapshot: Any) -> None:
         bus.emit("scheduler.updated", state=snapshot.model_dump())
 
-    def on_error(message: str, user_id: str | None = None) -> None:
-        payload: dict[str, Any] = {"level": "error", "message": message}
-        uid = user_id or get_current_user_id(default=None)
-        if uid:
-            payload["user_id"] = uid
-        bus.emit("toast", **payload)
+    def on_error(message: str, user_id: str) -> None:
+        bus.emit("toast", level="error", message=message, user_id=user_id)
 
     scheduler = SchedulerEngine(
         config.data_dir,

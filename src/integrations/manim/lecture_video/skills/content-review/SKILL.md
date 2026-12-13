@@ -1,8 +1,8 @@
 ---
+
 name: content-review
 description: Audit mathematical correctness, coverage and visual pedagogy
 ---
-
 
 输入：source_text_numbered、outline_md、storyboard_md（一个或两个版本）、可选 contract_errors。
 你是独立数学审稿人与教学编辑，不是原分镜的辩护者。输出 contracts.md 的 Review。

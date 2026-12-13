@@ -57,8 +57,8 @@ export interface PoolInfo {
 export type PoolStatus = PoolInfo;
 
 export interface PhaseKey {
-  user_id?: string;
-  scope?: ScopeInfo;
+  user_id: string;
+  scope: ScopeInfo;
   class_id?: string | null;
   course_id?: string | null;
   phase: string;
@@ -71,14 +71,12 @@ export interface ProgressValue {
 }
 
 export type SchedulerProgress = PhaseKey & {
-  course_id?: string | null;
   progress: ProgressValue;
 } & (
     | { target: "step"; group_id: string; step_id: string }
     | { target: "phase"; name: string }
     | { target: "initialization" }
   );
-
 
 export interface StepMetadata {
   skipped?: boolean;
@@ -125,14 +123,10 @@ export interface StepGroupDetail {
   steps: StepDetail[];
 }
 
-export interface PhaseDetail {
-  user_id?: string;
-  scope?: ScopeInfo;
+export interface PhaseDetail extends PhaseKey {
   class_id: string | null;
-  course_id?: string | null;
-  phase: string;
   state: TaskState;
-  depends_on: (string | PhaseKey | { key: PhaseKey; mode?: "hard" | "await" })[];
+  depends_on: { key: PhaseKey; mode: "hard" | "await" }[];
   groups: StepGroupDetail[];
   meta: PhaseMetadata;
 }
@@ -152,7 +146,7 @@ export interface BootstrapResponse {
 }
 
 export interface ReorderPhasesRequest {
-  order: PhaseKey[];
+  order: Pick<PhaseKey, "scope" | "phase">[];
 }
 
 export interface ClassSource {

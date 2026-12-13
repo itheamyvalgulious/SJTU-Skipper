@@ -19,7 +19,12 @@ const plugin: FrontendPlugin = {
       description: "从已发布讲义生成精简视频。",
       icon: Film,
       run: () =>
-        appStore.openPage({ id: "manim-video", title: "Manim 视频", kind: "manim-video", props: {} }),
+        appStore.openPage({
+          id: "manim-video",
+          title: "Manim 视频",
+          kind: "manim-video",
+          props: {},
+        }),
     });
   },
 };

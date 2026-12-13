@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 
 from api.server import create_app
 from config import AppConfig
-from core.runtime import build_runtime
 from core.context import user_context
+from core.runtime import build_runtime
 from plugins.builtin import builtin_plugins
 from tests.support import TEST_MASTER_KEY, seed_authenticated_client
 
@@ -86,7 +86,9 @@ def test_agent_session_logs(tmp_path, monkeypatch):
         base = "/api/agent/logs"
         assert client.get(base).status_code == 401
         uid = seed_authenticated_client(runtime, client, user_id="u-api")
-        seed_authenticated_client(runtime, visitor, user_id="u-visitor", canvas_user_id="10002")
+        seed_authenticated_client(
+            runtime, visitor, user_id="u-visitor", canvas_user_id="10002"
+        )
         meta = {"phase": "note", "step_id": "write"}
         with user_context(uid):
             agent.create_session("untracked")
@@ -381,7 +383,10 @@ def test_reader_graph_publication_and_draft_invalidation(tmp_path: Path) -> None
         assert source.text == "source"
         assert "content-security-policy" not in source.headers
         runtime.scheduler.create_phase(
-            "demo", "note", [StepGroupSpec("write", (StepSpec("write", write),))], user_id="u-api"
+            "demo",
+            "note",
+            [StepGroupSpec("write", (StepSpec("write", write),))],
+            user_id="u-api",
         )
         try:
             assert ready.wait(2)
@@ -473,7 +478,9 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
             assert isinstance(initial["payload"]["pools"], list)
             assert websocket.receive_json()["type"] == "quota.updated"
             thread = threading.Thread(
-                target=lambda: runtime.bus.emit("reader.updated", user_id="u-api", class_id="class")
+                target=lambda: runtime.bus.emit(
+                    "reader.updated", user_id="u-api", class_id="class"
+                )
             )
             thread.start()
             thread.join()
@@ -481,9 +488,14 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
                 "type": "reader.updated",
                 "payload": {"class_id": "class"},
             }
-            runtime.bus.emit("agent.log.updated", user_id="u-other", session_id="private")
             runtime.bus.emit(
-                "agent.log.updated", user_id="u-api", session_id="own", sessions_changed=True
+                "agent.log.updated", user_id="u-other", session_id="private"
+            )
+            runtime.bus.emit(
+                "agent.log.updated",
+                user_id="u-api",
+                session_id="own",
+                sessions_changed=True,
             )
             assert websocket.receive_json() == {
                 "type": "agent.log.updated",
@@ -498,12 +510,18 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
 
 
 def test_invalid_scheduler_order_returns_client_error(tmp_path: Path) -> None:
-    runtime = build_runtime(AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False))
+    runtime = build_runtime(
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False)
+    )
     with TestClient(create_app(runtime)) as client:
         seed_authenticated_client(runtime, client, user_id="u-api")
         response = client.post(
             "/api/scheduler/phases/reorder",
-            json={"order": [{"class_id": "missing", "phase": "note"}]},
+            json={
+                "order": [
+                    {"scope": {"kind": "class", "id": "missing"}, "phase": "note"}
+                ]
+            },
         )
         assert response.status_code == 400
 
@@ -527,7 +545,9 @@ def test_canvas_auth_failure_does_not_block_bootstrap_or_settings(
         plugins=[SettingsPlugin(), InputPlugin()],
     )
     with TestClient(create_app(runtime)) as client:
-        seed_authenticated_client(runtime, client, user_id="u-api", canvas_token="invalid-token")
+        seed_authenticated_client(
+            runtime, client, user_id="u-api", canvas_token="invalid-token"
+        )
         assert client.get("/api/bootstrap").status_code == 200
         assert client.get("/api/settings").status_code == 200
         tree = client.get("/api/input/tree")
@@ -670,7 +690,9 @@ def test_llm_configuration_roundtrip_restart_and_rejection(tmp_path: Path) -> No
             response = client.put("/api/llm/configuration", json=candidate)
             assert response.status_code in (400, 409)
             assert client.get("/api/llm/catalog").json()["definitions"] == definition
-            assert (tmp_path / "users" / "u-api" / "settings.json").read_bytes() == persisted
+            assert (
+                tmp_path / "users" / "u-api" / "settings.json"
+            ).read_bytes() == persisted
         assert (
             client.put(
                 "/api/llm/configuration", json={"models": [], "roles": {}}
@@ -748,9 +770,14 @@ def test_scheduler_progress_websocket_and_reconnect_snapshot(tmp_path):
         entered.set()
         assert release.wait(2)
 
-    runtime = build_runtime(AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False))
+    runtime = build_runtime(
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False)
+    )
     runtime.scheduler.create_phase(
-        "class", "prepare", [StepGroupSpec("group", (StepSpec("step", run),))], user_id="u-api"
+        "class",
+        "prepare",
+        [StepGroupSpec("group", (StepSpec("step", run),))],
+        user_id="u-api",
     )
     try:
         with TestClient(create_app(runtime)) as client:

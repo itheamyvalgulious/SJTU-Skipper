@@ -61,7 +61,8 @@ def test_writer_quota(note_env, tmp_path, pool, maximum, expected):
     with StepWorkspace(tmp_path, "lecture", "note", "write") as workspace:
         workspace.path("lecture_source.md").write_text("Source")
         step = StepContext(
-            "lecture",
+            workspace.user_id,
+            workspace.scope,
             "note",
             "write",
             "write",
@@ -98,7 +99,8 @@ def test_writer_publishes_only_declared_notes(note_env, tmp_path):
             "Lecture material", encoding="utf-8"
         )
         ctx = StepContext(
-            "lecture",
+            workspace.user_id,
+            workspace.scope,
             "note",
             "write",
             "write",
@@ -121,7 +123,9 @@ def test_writer_publishes_only_declared_notes(note_env, tmp_path):
         assert (
             tmp_path / "users/default/classes/lecture/phases/note" / name
         ).read_bytes() == generated[name]
-    assert not (tmp_path / "users/default/classes/lecture/phases/note/lecture_source.md").exists()
+    assert not (
+        tmp_path / "users/default/classes/lecture/phases/note/lecture_source.md"
+    ).exists()
     assert agent.closed == [session.id]
 
 
@@ -136,7 +140,8 @@ def test_writer_failure_closes_session(note_env, tmp_path, error, passed):
     with StepWorkspace(tmp_path, "lecture", "note", "write") as workspace:
         workspace.path("lecture_source.md").write_text("Source", encoding="utf-8")
         ctx = StepContext(
-            "lecture",
+            workspace.user_id,
+            workspace.scope,
             "note",
             "write",
             "write",
@@ -157,7 +162,8 @@ def test_header_only_notes_are_rejected(note_env, tmp_path):
     with StepWorkspace(tmp_path, "lecture", "note", "write") as workspace:
         workspace.path("lecture_source.md").write_text("Source", encoding="utf-8")
         ctx = StepContext(
-            "lecture",
+            workspace.user_id,
+            workspace.scope,
             "note",
             "write",
             "write",
@@ -201,7 +207,8 @@ def test_revision_agent_receives_previous_published_notes(
     with StepWorkspace(tmp_path, "lecture", "note", "write", reads=reads) as workspace:
         pipeline._final(
             StepContext(
-                "lecture",
+                workspace.user_id,
+                workspace.scope,
                 "note",
                 "write",
                 "write",

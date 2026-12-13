@@ -47,7 +47,8 @@ def test_live_chunks_publish_before_eof_and_flush_tail(
     progress = []
     with StepWorkspace(tmp_path, "lecture", "prepare", step.id) as workspace:
         context = StepContext(
-            "lecture",
+            workspace.user_id,
+            workspace.scope,
             "prepare",
             step.id,
             "live_stream",
@@ -103,7 +104,8 @@ def test_live_notes_reuse_published_chunks_after_restart(note_env, tmp_path):
     with StepWorkspace(tmp_path, "lecture", "prepare", step.id) as workspace:
         step.runner(
             StepContext(
-                "lecture",
+                workspace.user_id,
+                workspace.scope,
                 "prepare",
                 step.id,
                 "live_stream",
@@ -132,7 +134,8 @@ def test_live_cancellation_wakes_without_flushing_incomplete_chunk(note_env, tmp
         future = pool.submit(
             step.runner,
             StepContext(
-                "lecture",
+                workspace.user_id,
+                workspace.scope,
                 "prepare",
                 step.id,
                 "live_stream",
@@ -158,7 +161,8 @@ def test_silent_live_intervals_complete_without_agent_calls(note_env, tmp_path):
     with StepWorkspace(tmp_path, "lecture", "prepare", step.id) as workspace:
         step.runner(
             StepContext(
-                "lecture",
+                workspace.user_id,
+                workspace.scope,
                 "prepare",
                 step.id,
                 "live_stream",

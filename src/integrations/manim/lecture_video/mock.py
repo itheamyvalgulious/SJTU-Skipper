@@ -28,7 +28,7 @@ MOCK，仅验证字段；不表示来源支持教学内容。
         count, target = (6, 240) if variant == "concise" else (12, 600)
         duration = target // count
         text = f"# Storyboard\nVariant: {variant}\nTitle: MOCK 契约夹具\nTargetSeconds: {target}\n"
-        for i in range(1, count+1):
+        for i in range(1, count + 1):
             text += f"""## {prefix}{i:02d}
 Title: MOCK {i}
 Knowledge: K01

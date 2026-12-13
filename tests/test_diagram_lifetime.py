@@ -120,7 +120,8 @@ def test_preview_lifetime(note_env, tmp_path, monkeypatch):
     ) as workspace:
         pipeline._final(
             StepContext(
-                "demo",
+                workspace.user_id,
+                workspace.scope,
                 "note",
                 "write",
                 "write",
@@ -146,7 +147,8 @@ def test_preview_lifetime(note_env, tmp_path, monkeypatch):
     ) as workspace:
         state = diagrams.Diagrams(
             StepContext(
-                "demo",
+                workspace.user_id,
+                workspace.scope,
                 "note",
                 "write",
                 "write",

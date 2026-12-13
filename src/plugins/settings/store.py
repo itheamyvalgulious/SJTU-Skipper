@@ -108,7 +108,7 @@ class SettingsStore:
             data = json.loads(text) if text.strip() else {}
             if not isinstance(data, dict):
                 raise TypeError("settings.json must contain a JSON object")
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, ValueError, TypeError) as exc:
             backup = self._backup_corrupt()
             self.logger.warning(
                 "settings file %s is unreadable (%s); using defaults (backup: %s)",

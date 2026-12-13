@@ -31,7 +31,9 @@ def _decode(command: list[str], ctx: StepContext, *, video=False):
 
 def _stream_decoder(command, ctx, *, video, errors):
     process = subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=errors if errors is not None else subprocess.DEVNULL
+        command,
+        stdout=subprocess.PIPE,
+        stderr=errors if errors is not None else subprocess.DEVNULL,
     )
 
     def stop():

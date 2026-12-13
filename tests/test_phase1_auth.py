@@ -76,12 +76,16 @@ def test_unauthenticated_api_and_ws_return_401(tmp_path: Path) -> None:
             ("GET", "/api/admin/users"),
         ):
             resp = client.request(method, path)
-            assert resp.status_code == 401, f"{method} {path} returned {resp.status_code}"
+            assert resp.status_code == 401, (
+                f"{method} {path} returned {resp.status_code}"
+            )
 
         # Unauthenticated WebSocket handshake returns 401 denial
-        with pytest.raises(WebSocketDenialResponse) as exc_info:
-            with client.websocket_connect("wss://testserver/ws"):
-                pass
+        with (
+            pytest.raises(WebSocketDenialResponse) as exc_info,
+            client.websocket_connect("wss://testserver/ws"),
+        ):
+            pass
         assert exc_info.value.status_code == 401
 
 
@@ -150,7 +154,9 @@ def test_canvas_login_cookie_encrypted_storage_initial_credits_and_logout(
             ]
 
         # Decryption through AuthService yields exact original Canvas token
-        assert runtime.require_auth().get_decrypted_canvas_token(uid) == raw_canvas_token
+        assert (
+            runtime.require_auth().get_decrypted_canvas_token(uid) == raw_canvas_token
+        )
 
         # Authenticated endpoints and WebSocket succeed
         me = client.get("/api/auth/me")
@@ -198,7 +204,9 @@ def test_login_ip_rate_limiting_and_scope_403(tmp_path: Path) -> None:
         )
         assert bob_resp.status_code == 200
         # Bob accessing Alice's owned class returns 403 Forbidden
-        forbidden = bob_client.get("/api/files/private-cls-alice/note/note_knowledge.md")
+        forbidden = bob_client.get(
+            "/api/files/private-cls-alice/note/note_knowledge.md"
+        )
         assert forbidden.status_code == 403
 
     # Exceeding login rate limit from one IP returns 429
@@ -226,7 +234,9 @@ def test_verify_canvas_token_http_calls_users_self() -> None:
         seen["path"] = req.url.path
         seen["auth"] = req.headers.get("authorization", "")
         if seen["auth"] != "Bearer valid-sjtu-token":
-            return httpx2.Response(401, json={"errors": [{"message": "Invalid access token"}]})
+            return httpx2.Response(
+                401, json={"errors": [{"message": "Invalid access token"}]}
+            )
         return httpx2.Response(
             200,
             json={

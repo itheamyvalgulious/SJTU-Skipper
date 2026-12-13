@@ -16,14 +16,8 @@ from .models import FileSpec, PhaseKey, Scope, normalize_rel_path
 FICLONE = 0x40049409
 
 
-def coerce_scope(
-    target: Scope | str, *, scope_kind: str = "class"
-) -> Scope:
-    if isinstance(target, Scope):
-        return target
-    if scope_kind not in {"class", "course"}:
-        raise ValueError(f"Unsupported scope_kind: {scope_kind!r}")
-    return Scope(kind=scope_kind, id=str(target))  # type: ignore[arg-type]
+def coerce_scope(target: Scope | str) -> Scope:
+    return target if isinstance(target, Scope) else Scope(id=target)
 
 
 class PhaseWorkspace:
@@ -34,10 +28,9 @@ class PhaseWorkspace:
         phase: str,
         *,
         user_id: str | None = None,
-        scope_kind: str = "class",
     ) -> None:
         uid = validate_user_id(user_id) if user_id is not None else require_user_id()
-        scope = coerce_scope(scope_or_class_id, scope_kind=scope_kind)
+        scope = coerce_scope(scope_or_class_id)
         PhaseKey(user_id=uid, scope=scope, phase=phase)
         self.user_id = uid
         self.scope = scope
@@ -79,10 +72,9 @@ class StepWorkspace:
         reads: tuple[FileSpec, ...] = (),
         *,
         user_id: str | None = None,
-        scope_kind: str = "class",
     ) -> None:
         uid = validate_user_id(user_id) if user_id is not None else require_user_id()
-        scope = coerce_scope(scope_or_class_id, scope_kind=scope_kind)
+        scope = coerce_scope(scope_or_class_id)
         PhaseKey(user_id=uid, scope=scope, phase=phase)
         self.data_dir = Path(data_dir)
         self.user_id = uid
@@ -100,9 +92,7 @@ class StepWorkspace:
             / f"{step_id}-{uuid.uuid4().hex[:8]}"
         )
         self.phase_dir = (
-            user_scope_dir(self.data_dir, scope.kind, scope.id, uid)
-            / "phases"
-            / phase
+            user_scope_dir(self.data_dir, scope.kind, scope.id, uid) / "phases" / phase
         )
         self._replace_dirs: set[str] = set()
         self._prepared = False
@@ -140,9 +130,7 @@ class StepWorkspace:
         self._prepared = True
         return self
 
-    def _source_path(
-        self, phase: str, rel: str, *, scope: Scope | None = None
-    ) -> Path:
+    def _source_path(self, phase: str, rel: str, *, scope: Scope | None = None) -> Path:
         eff_scope = scope or self.scope
         return (
             user_scope_dir(self.data_dir, eff_scope.kind, eff_scope.id, self.user_id)
@@ -151,18 +139,11 @@ class StepWorkspace:
             / rel
         )
 
-    def _staged_path(
-        self, phase: str, rel: str, *, scope: Scope | None = None
-    ) -> Path:
+    def _staged_path(self, phase: str, rel: str, *, scope: Scope | None = None) -> Path:
         eff_scope = scope or self.scope
         if eff_scope != self.scope:
             return (
-                self.tmp_dir
-                / "_scopes"
-                / eff_scope.kind
-                / eff_scope.id
-                / phase
-                / rel
+                self.tmp_dir / "_scopes" / eff_scope.kind / eff_scope.id / phase / rel
             )
         if phase == self.phase:
             return self.tmp_dir / rel

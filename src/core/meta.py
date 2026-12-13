@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -49,7 +50,10 @@ class MetaRegistry:
         for name, (_owner, provider) in providers:
             try:
                 out[name] = provider()
-            except Exception as exc:  # noqa: BLE001 - one bad provider must not break info
+            except Exception as exc:
+                logging.getLogger(__name__).exception(
+                    "Metadata provider failed: %s", name
+                )
                 out[name] = f"<error: {exc}>"
         return out
 

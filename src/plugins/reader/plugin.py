@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from core.context import require_user_id, user_scope_dir
 from core.file_access import path_lock, publication_lock
 from core.plugin import Plugin, PluginContext
-from core.scheduler import PhaseRecord, Scope, coerce_scope
+from core.scheduler import PhaseRecord, Scope
+from plugins.prepare.streams import visual_only_state
 
 
 class ReaderService:
@@ -22,7 +23,7 @@ class ReaderService:
         self._plugin = plugin
 
     def list_documents(
-        self, class_id: str, *, scope_kind: str = "class"
+        self, class_id: str, *, scope_kind: Literal["class", "course"] = "class"
     ) -> dict[str, Any]:
         return self._plugin.list_documents(class_id, scope_kind=scope_kind)
 
@@ -34,7 +35,7 @@ class ReaderService:
         path: str,
         *,
         step_id: str | None = None,
-        scope_kind: str = "class",
+        scope_kind: Literal["class", "course"] = "class",
     ) -> dict[str, Any]:
         return self._plugin.get_content(
             class_id,
@@ -55,38 +56,17 @@ class ReaderPlugin(Plugin):
         self.ctx = ctx
         ctx.register_service("reader", ReaderService(self))
 
-    @staticmethod
-    def _detect_visual_only(scope_root: Path) -> tuple[bool, str]:
-        for candidate in (
-            scope_root / "phases" / "note" / "source_meta.json",
-            scope_root / "phases" / "prepare" / "stream_status.json",
-        ):
-            if candidate.is_file():
-                try:
-                    data = json.loads(candidate.read_text("utf-8"))
-                    if isinstance(data, dict) and data.get("visual_only"):
-                        return True, str(data.get("reason") or "stt_unavailable")
-                except (OSError, ValueError):
-                    continue
-        prep = scope_root / "phases" / "prepare"
-        visual_file = prep / "visual.jsonl"
-        transcript_file = prep / "transcript.jsonl"
-        if visual_file.is_file() and visual_file.stat().st_size > 0:
-            if not transcript_file.is_file() or transcript_file.stat().st_size == 0:
-                return True, "no_transcript"
-        return False, ""
-
     def list_documents(
-        self, class_id: str, *, scope_kind: str = "class"
+        self, class_id: str, *, scope_kind: Literal["class", "course"] = "class"
     ) -> dict[str, Any]:
-        scope = coerce_scope(class_id, scope_kind=scope_kind)
+        scope = Scope(kind=scope_kind, id=class_id)
         return self._list_documents(require_user_id(), scope)
 
     def _list_documents(self, uid: str, scope: Scope) -> dict[str, Any]:
-        scope_root = user_scope_dir(self.ctx.data_dir, scope.kind, scope.id, uid)
+        root = user_scope_dir(self.ctx.data_dir, scope.kind, scope.id, uid) / "phases"
         visual_only, visual_reason = False, ""
         if scope.kind == "class":
-            visual_only, visual_reason = self._detect_visual_only(scope_root)
+            visual_only, visual_reason = visual_only_state(root / "prepare")
 
         result: dict[str, Any] = {
             "published": [],
@@ -100,7 +80,6 @@ class ReaderPlugin(Plugin):
             for phase in self.ctx.scheduler.user_snapshot(uid).phases
             if phase.scope == scope
         }
-        root = scope_root / "phases"
         for phase_root in sorted(root.iterdir()) if root.is_dir() else []:
             if not phase_root.is_dir():
                 continue
@@ -217,9 +196,9 @@ class ReaderPlugin(Plugin):
         path: str,
         *,
         step_id: str | None = None,
-        scope_kind: str = "class",
+        scope_kind: Literal["class", "course"] = "class",
     ) -> dict[str, Any]:
-        scope = coerce_scope(class_id, scope_kind=scope_kind)
+        scope = Scope(kind=scope_kind, id=class_id)
         uid = require_user_id()
         documents = self._list_documents(uid, scope)
         if not any(

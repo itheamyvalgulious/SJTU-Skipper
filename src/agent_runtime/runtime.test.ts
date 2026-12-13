@@ -623,30 +623,42 @@ test("Manim inherits an existing role, then uses its saved model and credentials
   const runtime = new Runtime(root);
   const emit = () => {};
   try {
-    await runtime.dispatch(IpcMethod.CONFIGURE, {
-      models: JSON.stringify({
-        providers: {
-          deepseek: {
-            api: "openai-completions",
-            auth: "apiKey",
-            baseUrl: "http://127.0.0.1:" + server.port + "/v1",
-            models: [{ id: "deepseek-flash", reasoning: true, input: ["text", "image"] }],
+    await runtime.dispatch(
+      IpcMethod.CONFIGURE,
+      {
+        models: JSON.stringify({
+          providers: {
+            deepseek: {
+              api: "openai-completions",
+              auth: "apiKey",
+              baseUrl: `http://127.0.0.1:${server.port}/v1`,
+              models: [{ id: "deepseek-flash", reasoning: true, input: ["text", "image"] }],
+            },
           },
-        },
-      }),
-      roles: "default: deepseek/deepseek-flash:off",
-    }, emit);
+        }),
+        roles: "default: deepseek/deepseek-flash:off",
+      },
+      emit,
+    );
     const inherited = await runtime.dispatch(
       IpcMethod.ROLES_SYNC,
       { roles: [{ id: "manim_video", title: "Manim 视频", input: ["text"] }] },
       emit,
     );
     expect(inherited).toHaveProperty("selectors.manim_video", "@default");
-    await runtime.dispatch(IpcMethod.CREDENTIALS, { provider: "deepseek", key: "test-project-key" }, emit);
-    const configured = await runtime.dispatch(IpcMethod.ROLE_SET, {
-      role: "manim_video",
-      selector: "deepseek/deepseek-flash:high",
-    }, emit);
+    await runtime.dispatch(
+      IpcMethod.CREDENTIALS,
+      { provider: "deepseek", key: "test-project-key" },
+      emit,
+    );
+    const configured = await runtime.dispatch(
+      IpcMethod.ROLE_SET,
+      {
+        role: "manim_video",
+        selector: "deepseek/deepseek-flash:high",
+      },
+      emit,
+    );
     expect(configured).toHaveProperty("selectors.manim_video", "deepseek/deepseek-flash:high");
     const request = {
       role: "manim_video",
@@ -655,15 +667,26 @@ test("Manim inherits an existing role, then uses its saved model and credentials
       expected_reasoning: "high",
       timeout_ms: 3000,
     };
-    await expect(runtime.dispatch(IpcMethod.GENERATE, request, emit))
-      .resolves.toHaveProperty("content", "Manim screenplay");
+    await expect(runtime.dispatch(IpcMethod.GENERATE, request, emit)).resolves.toHaveProperty(
+      "content",
+      "Manim screenplay",
+    );
     expect(authorization).toEqual(["Bearer test-project-key"]);
-    await expect(runtime.dispatch(IpcMethod.GENERATE, { ...request, expected_reasoning: "off" }, emit))
-      .rejects.toThrow(Error);
+    await expect(
+      runtime.dispatch(IpcMethod.GENERATE, { ...request, expected_reasoning: "off" }, emit),
+    ).rejects.toThrow(Error);
     expect(calls).toBe(1);
-    await expect(runtime.dispatch(IpcMethod.GENERATE, {
-      ...request, messages: [{ role: "user", content: "Slow Manim request" }], timeout_ms: 100,
-    }, emit)).resolves.toHaveProperty("error.code", "generation_timeout");
+    await expect(
+      runtime.dispatch(
+        IpcMethod.GENERATE,
+        {
+          ...request,
+          messages: [{ role: "user", content: "Slow Manim request" }],
+          timeout_ms: 100,
+        },
+        emit,
+      ),
+    ).resolves.toHaveProperty("error.code", "generation_timeout");
   } finally {
     await runtime.close();
     server.stop(true);

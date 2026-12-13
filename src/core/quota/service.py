@@ -92,7 +92,7 @@ class QuotaService:
         uid = user_id or get_current_user_id()
         if not uid or not self._has_account(uid):
             return 0
-        seconds = max(1, int(math.ceil(float(duration_seconds) - 1e-6)))
+        seconds = max(1, math.ceil(float(duration_seconds) - 1e-6))
         self.db.adjust_credits(
             uid,
             "stt",

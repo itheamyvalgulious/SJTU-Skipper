@@ -4,7 +4,14 @@ import json
 
 import pytest
 
-from core.scheduler import PhaseWorkspace, StepWorkspace
+from core.scheduler import (
+    CancellationEvent,
+    GroupChannel,
+    PhaseWorkspace,
+    StepContext,
+    StepWorkspace,
+)
+from plugins.notes.prompts import NOTE_HEADERS
 
 
 def publish(tmp_path, name, text, phase="note"):
@@ -38,6 +45,69 @@ def test_reader_lists_published_chunks_and_temporary_drafts(tmp_path, reader):
         reader.get_content(
             "lecture", "draft", "note", item["path"], step_id=item["step_id"]
         )
+
+
+@pytest.mark.parametrize(
+    "transcript,status,reason",
+    [
+        (None, None, "no_transcript"),
+        ('{"text":"  "}\n{"text":', "{", "no_transcript"),
+        ("", '{"visual_only":true,"reason":"stt_disabled"}', "stt_disabled"),
+        ('{"text":"x"}', '{"visual_only":true,"reason":"no_speech"}', ""),
+    ],
+)
+def test_visual_mode_follows_prepare_material(
+    tmp_path, reader, note_env, monkeypatch, transcript, status, reason
+):
+    pipeline, _, agent, settings = note_env
+    settings.set("notes.review_enabled", True)
+    publish(tmp_path, "visual.jsonl", '{"error":{"message":"gap"}}\n', "prepare")
+    if transcript is not None:
+        publish(tmp_path, "transcript.jsonl", transcript, "prepare")
+    if status is not None:
+        publish(tmp_path, "stream_status.json", status, "prepare")
+
+    modes = []
+
+    def capture(prompt, visual_only):
+        modes.append(visual_only)
+        return prompt
+
+    monkeypatch.setattr("plugins.notes.pipeline.adapt_prompt_for_visual_only", capture)
+    groups, _ = pipeline._plan("lecture")
+    for group in groups:
+        (step,) = group.steps
+        with StepWorkspace(
+            tmp_path, "lecture", "note", step.id, reads=step.reads
+        ) as workspace:
+            step.runner(
+                StepContext(
+                    workspace.user_id,
+                    workspace.scope,
+                    "note",
+                    step.id,
+                    group.id,
+                    workspace,
+                    GroupChannel(),
+                    CancellationEvent(),
+                    quota={"llm": 2},
+                )
+            )
+            workspace.commit(step.writes)
+    assert modes == [bool(reason)] * 3
+    assert set(agent.inputs[0]) == {"lecture_source.md", "index.md"}
+    published = PhaseWorkspace(tmp_path, "lecture", "note").list_files()
+    assert set(published) == {"lecture_source.md", *NOTE_HEADERS}
+    docs = reader.list_documents("lecture")
+    assert docs["visual_only"] is bool(reason)
+    assert docs["visual_only_reason"] == reason
+
+
+def test_reader_ignores_incomplete_visual_records(tmp_path, reader):
+    publish(tmp_path, "visual.jsonl", '{}\n{"text":" "}\n{"text":', "prepare")
+    docs = reader.list_documents("lecture")
+    assert docs["visual_only"] is False
+    assert docs["visual_only_reason"] == ""
 
 
 def test_reader_preserves_markdown_and_footnotes(tmp_path, reader):

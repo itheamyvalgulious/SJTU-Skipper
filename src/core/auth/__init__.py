@@ -20,16 +20,16 @@ from .service import (
 )
 
 __all__ = [
+    "DEFAULT_CANVAS_BASE_URL",
+    "MIN_MASTER_KEY_LEN",
+    "SESSION_COOKIE_NAME",
     "AuthError",
     "AuthService",
     "CanvasIdentity",
     "CanvasVerifier",
-    "DEFAULT_CANVAS_BASE_URL",
     "LoginRateLimiter",
-    "MIN_MASTER_KEY_LEN",
     "MasterKeyError",
     "RateLimitError",
-    "SESSION_COOKIE_NAME",
     "ScopeForbiddenError",
     "SecretBox",
     "SecretDecryptionError",

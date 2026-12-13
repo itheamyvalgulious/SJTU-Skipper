@@ -17,7 +17,11 @@ def configured_model(llm):
         raise RuntimeError(error or "请在「设置 → LLM」配置 Manim 视频角色。")
 
     provider = next(
-        (entry for entry in catalog["providers"] if entry["id"] == selection["provider"]),
+        (
+            entry
+            for entry in catalog["providers"]
+            if entry["id"] == selection["provider"]
+        ),
         {},
     )
     if not provider.get("configured"):
@@ -50,13 +54,17 @@ def configured_model(llm):
             raise GenerationTimeout(timeout)
         return {
             "usage": reply.get("usage", {}),
-            "choices": [{
-                "finish_reason": reply["finish_reason"],
-                "message": {"content": reply.get("content")},
-            }],
+            "choices": [
+                {
+                    "finish_reason": reply["finish_reason"],
+                    "message": {"content": reply.get("content")},
+                }
+            ],
         }
 
     return Settings(
-        base_url=provider["baseUrl"], model=qualified,
-        reasoning_effort=effort, timeout=MANIM_REQUEST_TIMEOUT,
+        base_url=provider["baseUrl"],
+        model=qualified,
+        reasoning_effort=effort,
+        timeout=MANIM_REQUEST_TIMEOUT,
     ), request

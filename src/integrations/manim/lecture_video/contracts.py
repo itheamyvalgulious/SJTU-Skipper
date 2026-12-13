@@ -1,4 +1,5 @@
 """Only structural validation. Evidence bounds are NOT mathematical verification."""
+
 import re
 
 
@@ -12,25 +13,40 @@ def require(ok, message):
 
 
 def field(text, key):
-    values = re.findall(r"^" + re.escape(key) + r":[ \t]*(.*)$", text, re.M)
+    values = re.findall(r"^" + re.escape(key) + r":[ \t]*(.*)$", text, re.MULTILINE)
     require(len(values) == 1 and values[0].strip(), f"Expected unique nonempty {key}")
     if key in ("Screen", "Narration", "Action"):
-        match = re.search(r"^" + key + r":[ \t]*(.*?)(?=^(?:Seconds|Screen|Narration|Action):|^#{1,6} |\Z)", text, re.M | re.S)
+        match = re.search(
+            r"^"
+            + key
+            + r":[ \t]*(.*?)(?=^(?:Seconds|Screen|Narration|Action):|^#{1,6} |\Z)",
+            text,
+            re.MULTILINE | re.DOTALL,
+        )
         return match[1].strip()
     return values[0].strip()
 
 
 def section(text, title, level=3):
     pattern = r"^" + "#" * level + " " + re.escape(title) + r"\s*$"
-    require(len(re.findall(pattern, text, re.M)) == 1, f"Expected section {title}")
+    require(
+        len(re.findall(pattern, text, re.MULTILINE)) == 1, f"Expected section {title}"
+    )
     require(bool(dict(blocks(text, level))[title].strip()), f"Empty section {title}")
 
 
 def blocks(text, level):
     pattern = r"^" + "#" * level + r" ([^\n]+)\n"
-    matches = list(re.finditer(pattern, text, re.M))
-    return [(m[1].strip(), text[m.end():matches[i+1].start() if i+1 < len(matches) else len(text)])
-            for i, m in enumerate(matches)]
+    matches = list(re.finditer(pattern, text, re.MULTILINE))
+    return [
+        (
+            m[1].strip(),
+            text[
+                m.end() : matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            ],
+        )
+        for i, m in enumerate(matches)
+    ]
 
 
 def evidence(value, lines):
@@ -40,14 +56,20 @@ def evidence(value, lines):
         m = re.fullmatch(r"L(\d+)(?:-L(\d+))?", part.strip())
         require(m is not None, f"Invalid evidence {part!r}; expected L12 or L12-L34")
         start, end = int(m[1]), int(m[2] or m[1])
-        require(1 <= start <= end <= lines, f"Evidence out of bounds {part}; source has {lines} lines")
+        require(
+            1 <= start <= end <= lines,
+            f"Evidence out of bounds {part}; source has {lines} lines",
+        )
         ranges.append((start, end))
     return ranges
 
 
 def sequential(ids, prefix):
     require(bool(ids), f"Missing {prefix} nodes")
-    require(ids == [f"{prefix}{i:02d}" for i in range(1, len(ids)+1)], f"Invalid {prefix} sequence")
+    require(
+        ids == [f"{prefix}{i:02d}" for i in range(1, len(ids) + 1)],
+        f"Invalid {prefix} sequence",
+    )
 
 
 def header(text, title):
@@ -57,17 +79,22 @@ def header(text, title):
         require(len(headings) == len(set(headings)), "Duplicate section heading")
 
 
-
 def dependency_items(value):
     """Split declared references, preserving punctuation in external premise prose."""
     # A delimiter is structural only before another explicit dependency token.
     # In particular, commas in external mathematical expressions are not fields.
-    parts = re.split(r"[,;，；]\s*(?=(?:K\d+|none)(?:\s*[,;，；]|\s*$)|external:\s*)", value)
+    parts = re.split(
+        r"[,;，；]\s*(?=(?:K\d+|none)(?:\s*[,;，；]|\s*$)|external:\s*)", value
+    )
     result = [part.strip() for part in parts]
     for item in result:
-        require(bool(re.fullmatch(r"K\d+|none", item)) or
-                (item.startswith("external: ") and bool(item[len("external:"):].strip())),
-                f"Invalid dependency {item!r}; expected Kxx, none or external: premise")
+        require(
+            bool(re.fullmatch(r"K\d+|none", item))
+            or (
+                item.startswith("external: ") and bool(item[len("external:") :].strip())
+            ),
+            f"Invalid dependency {item!r}; expected Kxx, none or external: premise",
+        )
     return result
 
 
@@ -89,19 +116,24 @@ def outline(text, lines):
         evidence(field(body, "Evidence"), lines)
         dependencies[key] = []
         for dep in dependency_items(field(body, "Dependencies")):
-            require(dep == "none" or dep.startswith("external: ") or dep in nodes, f"Unknown dependency {dep}")
+            require(
+                dep == "none" or dep.startswith("external: ") or dep in nodes,
+                f"Unknown dependency {dep}",
+            )
             if dep in nodes:
                 dependencies[key].append(dep)
         for name in ("Statement", "Visual opportunity", "Caveats"):
             section(body, name)
+
     def visit(key, stack):
         require(key not in stack, "Cyclic dependencies")
         for dep in dependencies[key]:
             visit(dep, stack | {key})
+
     for key in nodes:
         visit(key, set())
     require(bool(core), "Missing core nodes")
-    return dict(nodes=list(nodes), core=core)
+    return {"nodes": list(nodes), "core": core}
 
 
 def positive(value):
@@ -129,21 +161,52 @@ def storyboard(text, lines, course, variant):
         covered |= refs
         evidence(field(front, "Evidence"), lines)
         duration = positive(field(front, "Duration"))
-        for name in ("Objective", "Math", "Visual", "Beats", "Preconditions and caveats"):
+        for name in (
+            "Objective",
+            "Math",
+            "Visual",
+            "Beats",
+            "Preconditions and caveats",
+        ):
             section(body, name)
         beat_body = dict(blocks(body, 3))["Beats"]
         beats = blocks(beat_body, 4)
         sequential([k for k, _ in beats], "B")
-        cues = [dict(id=k, seconds=positive(field(b, "Seconds")), screen=field(b, "Screen"),
-                     narration=field(b, "Narration"), action=field(b, "Action")) for k, b in beats]
+        cues = [
+            {
+                "id": k,
+                "seconds": positive(field(b, "Seconds")),
+                "screen": field(b, "Screen"),
+                "narration": field(b, "Narration"),
+                "action": field(b, "Action"),
+            }
+            for k, b in beats
+        ]
         require(sum(b["seconds"] for b in cues) == duration, f"Beat sum mismatch {key}")
-        result.append(dict(id=key, duration=duration, beats=cues, markdown=f"## {key}\n{body}"))
+        result.append(
+            {
+                "id": key,
+                "duration": duration,
+                "beats": cues,
+                "markdown": f"## {key}\n{body}",
+            }
+        )
     missing = sorted(set(course["core"]) - covered)
-    require(not missing or "\n## Coverage exceptions\n" in text, "Core coverage missing: " + str(missing))
+    require(
+        not missing or "\n## Coverage exceptions\n" in text,
+        "Core coverage missing: " + str(missing),
+    )
     total = sum(s["duration"] for s in result)
-    require(.8 * target <= total <= 1.2 * target or "\n## Timing rationale\n" in text, "Timing outside tolerance; add Timing rationale")
-    return dict(scenes=result, estimated_seconds=total, missing_core=missing,
-                core_coverage=(len(course["core"])-len(missing))/len(course["core"]))
+    require(
+        0.8 * target <= total <= 1.2 * target or "\n## Timing rationale\n" in text,
+        "Timing outside tolerance; add Timing rationale",
+    )
+    return {
+        "scenes": result,
+        "estimated_seconds": total,
+        "missing_core": missing,
+        "core_coverage": (len(course["core"]) - len(missing)) / len(course["core"]),
+    }
 
 
 def review(text):
@@ -152,5 +215,8 @@ def review(text):
     require(verdict in ("PASS", "REVISE", "BLOCKED"), "Invalid verdict")
     for name in ("Findings", "Coverage", "Notes"):
         section(text, name, 2)
-    require(verdict != "PASS" or not re.search(r"\[P[01]\]", text), "PASS contradicts P0/P1 findings")
+    require(
+        verdict != "PASS" or not re.search(r"\[P[01]\]", text),
+        "PASS contradicts P0/P1 findings",
+    )
     return verdict

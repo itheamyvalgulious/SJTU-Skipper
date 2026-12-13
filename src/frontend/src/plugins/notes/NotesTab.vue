@@ -175,7 +175,13 @@ watch(
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="!classId">请先选择课次．</p>
     <template v-else>
-      <p v-if="visualOnly || notePhase?.meta?.visual_only" class="visual-only-badge" data-testid="visual-only-badge">仅画面（STT 额度不足/未启用）</p>
+      <p
+        v-if="visualOnly || notePhase?.meta?.visual_only"
+        class="visual-only-badge"
+        data-testid="visual-only-badge"
+      >
+        仅画面（STT 额度不足/未启用）
+      </p>
       <div v-if="scopeSettings.length" class="scope-settings">
         <label v-for="item in scopeSettings" :key="item.key" :for="`notes-scope-${item.key}`">
           {{ item.label }}
@@ -220,7 +226,11 @@ watch(
         :disabled="!logSteps.length"
       >
         <AgentLogButton v-for="session in logSteps" :key="session.session_id" :session="session">
-          {{ session.phase === "note" ? `完整笔记（${session.step_id}）` : `分段笔记（${session.step_id}）` }}
+          {{
+            session.phase === "note"
+              ? `完整笔记（${session.step_id}）`
+              : `分段笔记（${session.step_id}）`
+          }}
         </AgentLogButton>
       </AppDropdown>
       <AppSplitButton

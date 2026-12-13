@@ -9,6 +9,8 @@ from core.class_material import read_log
 from core.scheduler import FileSpec, StepGroupSpec, StepSpec
 from plugins.input.download import MediaDownloader
 
+from .streams import has_material
+
 
 def overlaps(left, right):
     return left[0] < right[1] and right[0] < left[1]
@@ -17,9 +19,13 @@ def overlaps(left, right):
 def build_recording(context, media, meta, stt, vlm, download_lanes):
     groups = []
     downloads = _downloads(context, media, meta, download_lanes, groups)
-    recognition = _recognition(meta, stt, vlm, downloads, groups, context.service("quota"))
+    recognition = _recognition(
+        meta, stt, vlm, downloads, groups, context.service("quota")
+    )
     _chunks(context.service("notes"), meta, recognition, groups)
-    groups.append(_merge(context, recognition, downloads, vlm, "stt" in meta["services"]))
+    groups.append(
+        _merge(context, recognition, downloads, vlm, "stt" in meta["services"])
+    )
     # Release early recognition work before later downloads consume its slots.
     return sorted(
         groups,
@@ -357,7 +363,9 @@ def _chunks(notes, meta, recognition, groups):
                     interval["start"],
                     interval["end"],
                     interval["context_start"],
-                    tuple(FileSpec(phase="prepare", path=item[2][0]) for item in inputs),
+                    tuple(
+                        FileSpec(phase="prepare", path=item[2][0]) for item in inputs
+                    ),
                     tuple(item[0] for item in inputs),
                 )
             )
@@ -365,7 +373,7 @@ def _chunks(notes, meta, recognition, groups):
 
 def _merge(context, recognition, downloads, vlm, stt_enabled):
     def merge(ctx):
-        counts = {}
+        available = {}
         for kind, filename in (
             ("stt", "transcript.jsonl"),
             ("vlm", "visual.jsonl"),
@@ -379,12 +387,12 @@ def _merge(context, recognition, downloads, vlm, stt_enabled):
             records.sort(key=lambda item: float(item.get("start") or 0))
             if kind == "vlm" and vlm is not None:
                 records = vlm.merge_records(records)
-            counts[kind] = len(records)
+            available[kind] = has_material(records)
             with ctx.workspace.path(filename).open("w", encoding="utf-8") as handle:
                 for item in records:
                     handle.write(json.dumps(item, ensure_ascii=False) + "\n")
-        has_transcript = counts["stt"] > 0
-        has_visual = counts["vlm"] > 0
+        has_transcript = available["stt"]
+        has_visual = available["vlm"]
         visual_only = has_visual and not has_transcript
         reason = "" if stt_enabled else "stt_disabled"
         for _, _, outputs in recognition:
@@ -397,13 +405,15 @@ def _merge(context, recognition, downloads, vlm, stt_enabled):
                     reason = status["reason"]
                     break
         ctx.workspace.path("stream_status.json").write_text(
-            json.dumps({
-                "has_transcript": has_transcript,
-                "has_visual": has_visual,
-                "visual_only": visual_only,
-                "stt_degraded": bool(reason),
-                "reason": reason or ("no_speech" if visual_only else ""),
-            }),
+            json.dumps(
+                {
+                    "has_transcript": has_transcript,
+                    "has_visual": has_visual,
+                    "visual_only": visual_only,
+                    "stt_degraded": bool(reason),
+                    "reason": reason or ("no_speech" if visual_only else ""),
+                }
+            ),
             encoding="utf-8",
         )
         context.events.emit("reader.updated", class_id=ctx.class_id)
@@ -415,7 +425,9 @@ def _merge(context, recognition, downloads, vlm, stt_enabled):
                 "merge",
                 merge,
                 reads=tuple(
-                    FileSpec(phase="prepare", path=name) for _, _, outputs in recognition for name in outputs
+                    FileSpec(phase="prepare", path=name)
+                    for _, _, outputs in recognition
+                    for name in outputs
                 ),
                 writes=("transcript.jsonl", "visual.jsonl", "stream_status.json"),
             ),

@@ -1,8 +1,8 @@
 ---
+
 name: detailed-director
 description: Design deeper standalone express lesson
 ---
-
 
 输入：source_text_numbered、outline_md、variant、target_seconds，可选 review_md。
 输出：contracts.md 中的完整 Storyboard，使用准确的 Variant、Scene ID、知识引用、证据和时间字段。
@@ -15,6 +15,7 @@ description: Design deeper standalone express lesson
 
 当前模式：detailed，场景 D01 起。默认目标 480–900 秒（具体取 target_seconds）。建议约 9–18 场景，按课程复杂度调整。
 教学目标：不重讲完整原课，而是帮助学生理解关键数学机制与证明思路，并能跟随代表性例题。
+
 - 精简版覆盖的核心节点都应在本版本独立讲清；不假设学生看过另一版本。
 - 增加真正有学习收益的 support 节点、定理条件的含义、关键推导、反例或示意例（来源允许时）。
 - 对推导明确写出前提→关键步骤→结论。引用性质时给出准确内容或说明已在何处定义；不能写“由性质(iv)”却不交代性质本身。对原文没展开的证明标记为证明思路，不伪装完整证明。

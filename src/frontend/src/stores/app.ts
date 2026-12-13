@@ -110,17 +110,17 @@ function toast(message: string, level: ToastItem["level"] = "info"): void {
 }
 
 export function phaseKind(key: PhaseKey): ScopeInfo["kind"] {
-  return key.scope?.kind ?? (key.class_id || !key.course_id ? "class" : "course");
+  return key.scope.kind;
 }
 
 export function phaseId(key: PhaseKey): string {
-  return key.scope?.id ?? (key.class_id || key.course_id || "");
+  return key.scope.id;
 }
 
 export function matchesPhase(phase: PhaseKey, key: PhaseKey): boolean {
   return (
     phase.phase === key.phase &&
-    (!key.user_id || !phase.user_id || phase.user_id === key.user_id) &&
+    phase.user_id === key.user_id &&
     phaseKind(phase) === phaseKind(key) &&
     phaseId(phase) === phaseId(key)
   );
@@ -171,11 +171,18 @@ function refreshAgentLogSessions(): Promise<void> {
   return indexRequest;
 }
 
-function logSession(scopeId: string, phase: string, stepId: string, kind: ScopeInfo["kind"] = "class") {
+function logSession(
+  scopeId: string,
+  phase: string,
+  stepId: string,
+  kind: ScopeInfo["kind"] = "class",
+) {
   return state.agentLogSessions.find(
     (session) =>
       (session.scope_kind ?? "class") === kind &&
-      session.class_id === scopeId && session.phase === phase && session.step_id === stepId,
+      session.class_id === scopeId &&
+      session.phase === phase &&
+      session.step_id === stepId,
   );
 }
 
@@ -329,9 +336,10 @@ export const appStore = {
     restoreNavigation = () => {
       restoringNavigation = true;
       const owner = history.state?.userId;
-      const params = owner && owner !== state.user?.id
-        ? new URLSearchParams()
-        : new URL(location.href).searchParams;
+      const params =
+        owner && owner !== state.user?.id
+          ? new URLSearchParams()
+          : new URL(location.href).searchParams;
       let value: OpenPage[] = [];
       try {
         value = JSON.parse(params.get("pages") ?? "[]");
@@ -353,7 +361,11 @@ export const appStore = {
         restored.find((page) => page.id === active)?.id ?? restored.at(-1)?.id ?? "";
       restoreSelection(params);
       if (owner !== state.user?.id) {
-        history.replaceState({ userId: state.user?.id }, "", owner ? navigationUrl() : location.href);
+        history.replaceState(
+          { userId: state.user?.id },
+          "",
+          owner ? navigationUrl() : location.href,
+        );
       }
       queueMicrotask(() => {
         restoringNavigation = false;

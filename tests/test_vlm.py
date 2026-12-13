@@ -154,7 +154,8 @@ def test_recognition_publishes_only_complete_nonblank_output(
     try:
         with StepWorkspace(tmp_path, "lecture", "prepare", "vlm-0000") as workspace:
             ctx = StepContext(
-                "lecture",
+                workspace.user_id,
+                workspace.scope,
                 "prepare",
                 "vlm-0000",
                 "vlm-0000",

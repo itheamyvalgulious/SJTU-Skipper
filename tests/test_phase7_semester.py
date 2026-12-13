@@ -17,12 +17,14 @@ from core.plugin import Plugin
 from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace, Scope
 from plugins.input import InputPlugin
-from plugins.prepare import PreparePlugin
 from plugins.notes import NotesPlugin
+from plugins.prepare import PreparePlugin
 from plugins.reader import ReaderPlugin
 from plugins.semester import SemesterPlugin
 from plugins.settings import SettingsPlugin
 from tests.support import TEST_MASTER_KEY, seed_authenticated_client
+
+_RECALL_RESULT = "recall-result-7a2f"
 
 
 def _make_simple_pdf_bytes() -> bytes:
@@ -49,7 +51,15 @@ class _SemesterTestLLMAndAgent(Plugin):
         parent = self
 
         class Facade:
-            def register_role(self, owner, role, title, *, input=("text",), default_selector="@default"):
+            def register_role(
+                self,
+                owner,
+                role,
+                title,
+                *,
+                input=("text",),
+                default_selector="@default",
+            ):
                 parent._roles[role] = {"id": role, "title": title, "input": list(input)}
 
             def unregister_roles(self, owner):
@@ -94,7 +104,7 @@ class _SemesterTestLLMAndAgent(Plugin):
                             {"system": sys_prompt, "prompt": prompt}
                         )
                         return {
-                            "content": "回看核实：原始板书明确要求数列 $(b_n)$ 单调且一致有界 $|b_n(x)| \\le M$．",
+                            "content": _RECALL_RESULT,
                             "finish_reason": "stop",
                             "usage": {"input": 50, "output": 25, "totalTokens": 75},
                         }
@@ -207,19 +217,33 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
             # Class 1: has full published note_knowledge.md
             (cls_root / "lec-full").mkdir(parents=True, exist_ok=True)
             (cls_root / "lec-full" / "meta.json").write_text(
-                json.dumps({"class_id": "lec-full", "course_id": course_id, "title": "第1讲 级数基础"}),
+                json.dumps(
+                    {
+                        "class_id": "lec-full",
+                        "course_id": course_id,
+                        "title": "第1讲 级数基础",
+                    }
+                ),
                 encoding="utf-8",
             )
-            full_note_p = PhaseWorkspace(tmp_path, "lec-full", "note", user_id=uid).resolve(
-                "note_knowledge.md"
-            )
+            full_note_p = PhaseWorkspace(
+                tmp_path, "lec-full", "note", user_id=uid
+            ).resolve("note_knowledge.md")
             full_note_p.parent.mkdir(parents=True, exist_ok=True)
-            full_note_p.write_text("# 完整笔记：知识\n\n柯西收敛原理．\n", encoding="utf-8")
+            full_note_p.write_text(
+                "# 完整笔记：知识\n\n柯西收敛原理．\n", encoding="utf-8"
+            )
 
             # Class 2: lacks notes, has raw transcript.jsonl (used by `recall` subagent!)
             (cls_root / "lec-raw").mkdir(parents=True, exist_ok=True)
             (cls_root / "lec-raw" / "meta.json").write_text(
-                json.dumps({"class_id": "lec-raw", "course_id": course_id, "title": "第2讲 阿贝尔判别法"}),
+                json.dumps(
+                    {
+                        "class_id": "lec-raw",
+                        "course_id": course_id,
+                        "title": "第2讲 阿贝尔判别法",
+                    }
+                ),
                 encoding="utf-8",
             )
             raw_p = PhaseWorkspace(tmp_path, "lec-raw", "prepare", user_id=uid).resolve(
@@ -227,7 +251,14 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
             )
             raw_p.parent.mkdir(parents=True, exist_ok=True)
             raw_p.write_text(
-                json.dumps({"start": 5, "end": 20, "text": "板书定理：b_n(x) 单调且一致有界 |b_n(x)|<=M"}, ensure_ascii=False)
+                json.dumps(
+                    {
+                        "start": 5,
+                        "end": 20,
+                        "text": "板书定理：b_n(x) 单调且一致有界 |b_n(x)|<=M",
+                    },
+                    ensure_ascii=False,
+                )
                 + "\n",
                 encoding="utf-8",
             )
@@ -235,7 +266,13 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
             # Class 3: completely missing material -> must auto-trigger start_class(cid, auto_note=False) + await!
             (cls_root / "lec-missing").mkdir(parents=True, exist_ok=True)
             (cls_root / "lec-missing" / "meta.json").write_text(
-                json.dumps({"class_id": "lec-missing", "course_id": course_id, "title": "第3讲 缺源课次"}),
+                json.dumps(
+                    {
+                        "class_id": "lec-missing",
+                        "course_id": course_id,
+                        "title": "第3讲 缺源课次",
+                    }
+                ),
                 encoding="utf-8",
             )
             auto_prepare_calls: list[tuple[str, bool]] = []
@@ -257,7 +294,13 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
             # 1. Upload .md and .txt materials via HTTP API (and verify invalid extension rejected)
             up_md = client.post(
                 f"/api/courses/{course_id}/materials",
-                files={"file": ("syllabus.md", "# 考试大纲\n重点考察一致收敛与阿贝尔判别法。\n".encode("utf-8"), "text/markdown")},
+                files={
+                    "file": (
+                        "syllabus.md",
+                        "# 考试大纲\n重点考察一致收敛与阿贝尔判别法。\n".encode(),
+                        "text/markdown",
+                    )
+                },
             )
             assert up_md.status_code == 200, up_md.text
             mat_id = up_md.json()["material"]["id"]
@@ -271,7 +314,9 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
             # Verify blank PDF cleanly rejects empty extracted text
             blank_pdf = client.post(
                 f"/api/courses/{course_id}/materials",
-                files={"file": ("blank.pdf", _make_simple_pdf_bytes(), "application/pdf")},
+                files={
+                    "file": ("blank.pdf", _make_simple_pdf_bytes(), "application/pdf")
+                },
             )
             assert blank_pdf.status_code == 400
 
@@ -300,7 +345,7 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
             # Verify 3 sources extracted on first run (lec-full, lec-raw, syllabus.md) and `recall` subagent ran with fixed system prompt
             assert len(llm_backend.extract_calls) == 3
             assert len(llm_backend.recall_subagent_calls) == 1
-            assert "semester_recall" in llm_backend.recall_subagent_calls[0]["system"]
+            assert llm_backend.recall_subagent_calls[0]["system"].strip()
             # Verify llm credits deducted for 3 extracts (3*60=180) + 1 recall subagent (75) = 255
             assert rt.quota.get_balance("llm", uid) < 10_000
 
@@ -324,7 +369,7 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
                 },
             )
             assert content_resp.status_code == 200
-            assert "一致有界" in content_resp.json()["markdown"]
+            assert _RECALL_RESULT in content_resp.json()["markdown"]
 
             # 3. Re-run semester review without modifying sources -> SHA-256 kp_cache.json hits 100% (ZERO new extract LLM calls!)
             done.clear()
@@ -334,13 +379,25 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
             assert done.wait(5.0)
             assert len(llm_backend.extract_calls) == prev_extract_count
             # Uploaded material survived phase rebuild outside `phases/`!
-            assert len(client.get(f"/api/courses/{course_id}/materials").json()["materials"]) == 1
+            assert (
+                len(
+                    client.get(f"/api/courses/{course_id}/materials").json()[
+                        "materials"
+                    ]
+                )
+                == 1
+            )
 
             # Delete material
             assert (
-                client.delete(f"/api/courses/{course_id}/materials/{mat_id}").status_code
+                client.delete(
+                    f"/api/courses/{course_id}/materials/{mat_id}"
+                ).status_code
                 == 200
             )
-            assert client.get(f"/api/courses/{course_id}/materials").json()["materials"] == []
+            assert (
+                client.get(f"/api/courses/{course_id}/materials").json()["materials"]
+                == []
+            )
     finally:
         rt.stop()

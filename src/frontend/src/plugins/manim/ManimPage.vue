@@ -25,8 +25,12 @@ const selectedId = ref("");
 const error = ref("");
 const loading = ref(false);
 const submitting = ref(false);
-const selected = computed(() => state.value.lectures.find((lecture) => lecture.id === selectedId.value));
-const active = computed(() => state.value.lectures.find((lecture) => lecture.id === state.value.active));
+const selected = computed(() =>
+  state.value.lectures.find((lecture) => lecture.id === selectedId.value),
+);
+const active = computed(() =>
+  state.value.lectures.find((lecture) => lecture.id === state.value.active),
+);
 const options = computed(() => state.value.lectures.map(({ id, label }) => ({ value: id, label })));
 let timer: ReturnType<typeof setTimeout> | undefined;
 let closed = false;
@@ -39,7 +43,7 @@ async function refresh() {
     state.value = await requestJson<State>("GET", "/api/manim");
     if (!selected.value) {
       const current = state.value.lectures.find(
-        (lecture) => lecture.id === "class:" + appStore.state.selectedClassId,
+        (lecture) => lecture.id === `class:${appStore.state.selectedClassId}`,
       );
       selectedId.value = current?.id ?? state.value.lectures[0]?.id ?? "";
     }
@@ -56,7 +60,7 @@ async function generate() {
   if (!selected.value || state.value.active || submitting.value) return;
   submitting.value = true;
   try {
-    await requestJson("POST", "/api/manim/" + encodeURIComponent(selected.value.id) + "/generate");
+    await requestJson("POST", `/api/manim/${encodeURIComponent(selected.value.id)}/generate`);
     await refresh();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -81,19 +85,43 @@ onUnmounted(() => {
     </AppFormField>
     <p v-else-if="!loading && !error">还没有已发布的知识讲义。请先在课程笔记页生成并发布讲义。</p>
     <div class="actions">
-      <AppButton v-if="selected" type="button" :disabled="submitting || !!state.active" @click="generate">
+      <AppButton
+        v-if="selected"
+        type="button"
+        :disabled="submitting || !!state.active"
+        @click="generate"
+      >
         生成精简视频
       </AppButton>
-      <AppButton type="button" variant="secondary" :disabled="loading || submitting" @click="refresh">
+      <AppButton
+        type="button"
+        variant="secondary"
+        :disabled="loading || submitting"
+        @click="refresh"
+      >
         刷新
       </AppButton>
     </div>
     <p v-if="active" role="status">
-      {{ active.label }} · {{ active.status }} · 已运行 {{ Math.floor((state.elapsed_seconds ?? 0) / 60) }} 分钟
+      {{ active.label }}，{{ active.status }}，已运行
+      {{ Math.floor((state.elapsed_seconds ?? 0) / 60) }} 分钟
     </p>
     <p v-else-if="selected?.status" role="status">{{ selected.status }}</p>
-    <video v-if="selected?.video" :key="selected.video" controls preload="metadata" :src="selected.video">
-      <track v-if="selected.subtitles" kind="subtitles" :src="selected.subtitles" srclang="zh" label="中文字幕" default />
+    <video
+      v-if="selected?.video"
+      :key="selected.video"
+      controls
+      preload="metadata"
+      :src="selected.video"
+    >
+      <track
+        v-if="selected.subtitles"
+        kind="captions"
+        :src="selected.subtitles"
+        srclang="zh"
+        label="中文字幕"
+        default
+      >
     </video>
   </main>
 </template>

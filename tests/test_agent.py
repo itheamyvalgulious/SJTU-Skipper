@@ -264,7 +264,7 @@ def test_file_published_before_callback(tmp_path, monkeypatch):
         yield {
             "type": "event",
             "name": "agent.file",
-            "data": {"file": "notes.md", "content": text},
+            "data": {"file": "notes.md", "previous": "old", "content": text},
         }
         yield {"type": "result", "result": {"final_message": "Saved", "steps": 2}}
 
@@ -448,6 +448,7 @@ def test_publish_workspace_changes(tmp_path, monkeypatch):
         ("g/sub/a.tex", None, {"content": "new"}),
         ("g/a.svg", None, {"content": "new"}),
         ("note.md", "old", {"previous": "old", "deleted": True}),
+        ("note.md", "old", {"content": "new"}),
     ],
 )
 def test_reject_invalid_file_delta(tmp_path, logical, existing, delta):
@@ -627,7 +628,9 @@ def test_runtime_json_survives_restart(tmp_path):
             },
         )
         client.call(IPCMethod.ROLE_SET, role="ask_instant", selector="@default")
-        saved = json.loads((tmp_path / "users" / "default" / "settings.json").read_text())
+        saved = json.loads(
+            (tmp_path / "users" / "default" / "settings.json").read_text()
+        )
         assert saved["llm.roles"]["ask_instant"] == "@default"
         auth_file = tmp_path / "runtime" / "auth.json"
         credentials = json.loads(auth_file.read_text())
@@ -643,7 +646,9 @@ def test_runtime_json_survives_restart(tmp_path):
         restored = replacement.call(IPCMethod.INFO)
         assert replacement.runtime_dir == directory
         assert (
-            json.loads((tmp_path / "users" / "default" / "settings.json").read_text())["llm.models"]
+            json.loads((tmp_path / "users" / "default" / "settings.json").read_text())[
+                "llm.models"
+            ]
             == saved["llm.models"]
         )
         assert restored["roles"]["ask_instant"] == restored["roles"]["default"]
@@ -654,9 +659,7 @@ def test_runtime_json_survives_restart(tmp_path):
             == credentials["llm"]
         )
         replacement.call(IPCMethod.LOGOUT, provider="opencode-go")
-        assert (
-            "opencode-go" not in json.loads(auth_file.read_text())["llm"]
-        )
+        assert "opencode-go" not in json.loads(auth_file.read_text())["llm"]
     finally:
         replacement.close()
 
@@ -846,7 +849,8 @@ def test_note_tool_permissions(tmp_path, monkeypatch):
         with StepWorkspace(tmp_path, "demo", "note", "write") as workspace:
             state = diagrams.Diagrams(
                 StepContext(
-                    "demo",
+                    workspace.user_id,
+                    workspace.scope,
                     "note",
                     "write",
                     "write",
@@ -934,7 +938,9 @@ def test_assistant_callbacks(tmp_path):
         agent.register_extension(
             "notes",
             AgentExtension(
-                id="ctx", roles=("note_assistant",), context=lambda role: f"{role}:{require_user_id()}"
+                id="ctx",
+                roles=("note_assistant",),
+                context=lambda role: f"{role}:{require_user_id()}",
             ),
         )
         config = {"role": "note_assistant", "limit": 1, "system": "a"}

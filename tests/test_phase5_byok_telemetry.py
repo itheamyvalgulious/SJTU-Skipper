@@ -24,17 +24,15 @@ def _start_mock_openai_server():
     alice_entered = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):  # noqa: A002
+        def log_message(self, format, *args):
             return
 
-        def do_POST(self):  # noqa: N802
+        def do_POST(self):
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length).decode("utf-8", "replace")
             auth_hdr = self.headers.get("Authorization", "")
             route = self.path
-            requests_log.append(
-                {"path": route, "auth": auth_hdr, "body": raw_body}
-            )
+            requests_log.append({"path": route, "auth": auth_hdr, "body": raw_body})
             if "HOLD_ALICE_SESSION" in raw_body:
                 alice_entered.set()
                 hold_alice.wait(5.0)
@@ -109,9 +107,7 @@ def _start_mock_openai_server():
 def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session(
     tmp_path: Path,
 ) -> None:
-    server, base_url, requests_log, alice_entered, hold_alice = (
-        _start_mock_openai_server()
-    )
+    server, base_url, _, alice_entered, hold_alice = _start_mock_openai_server()
     cfg = AppConfig(
         data_dir=tmp_path,
         master_key=TEST_MASTER_KEY,
@@ -200,9 +196,7 @@ def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session
                 ).status_code
                 == 403
             )
-            assert (
-                bob.delete("/api/llm/credentials/uu-alice_sjtu").status_code == 403
-            )
+            assert bob.delete("/api/llm/credentials/uu-alice_sjtu").status_code == 403
             assert (
                 bob.put(
                     "/api/llm/roles",
@@ -210,9 +204,7 @@ def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session
                 ).status_code
                 == 403
             )
-            assert (
-                bob.delete("/api/llm/providers/uu-alice_sjtu").status_code == 403
-            )
+            assert bob.delete("/api/llm/providers/uu-alice_sjtu").status_code == 403
 
             # 4. Illegal provider ID ('/'), BYOK oauth, and BYOK remote auto-discovery rejection -> 400
             assert (
@@ -253,7 +245,8 @@ def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session
                 == 400
             )
             assert (
-                alice.post("/api/llm/discover", json={"provider": "sjtu"}).status_code == 400
+                alice.post("/api/llm/discover", json={"provider": "sjtu"}).status_code
+                == 400
             )
 
             # 5. Live execution + in-flight session preservation while Bob updates his BYOK config + BYOK quota exemption!
@@ -279,7 +272,9 @@ def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session
 
             worker = threading.Thread(target=run_alice_inflight)
             worker.start()
-            assert alice_entered.wait(5.0), "Alice's in-flight session did not hit mock server"
+            assert alice_entered.wait(5.0), (
+                "Alice's in-flight session did not hit mock server"
+            )
 
             # While Alice's session is mid-flight, Bob reconfigures his BYOK models AND runs a GENERATE call!
             bob_update = bob.put(
@@ -293,7 +288,7 @@ def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session
                             "contextWindow": 128000,
                             "maxTokens": 8192,
                         }
-                    ]
+                    ],
                 },
             )
             assert bob_update.status_code == 200

@@ -17,13 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from core.agent_types import IPCMethod, RuntimeFrameType
-from core.context import (
-    DEFAULT_USER_ID,
-    get_current_user_id,
-    runtime_shared_dir,
-    user_context,
-    user_settings_path,
-)
 from core.byok import (
     assert_provider_id_allowed,
     assert_selector_allowed,
@@ -33,6 +26,13 @@ from core.byok import (
     resolve_user_role_selector,
     rewrite_selector_to_namespaced,
     validate_byok_provider_definition,
+)
+from core.context import (
+    DEFAULT_USER_ID,
+    get_current_user_id,
+    runtime_shared_dir,
+    user_context,
+    user_settings_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -333,7 +333,9 @@ class RuntimeClient:
         for path in (self._auth_json_path(), self.data_dir / "auth.json"):
             if path.is_file():
                 try:
-                    return dict((json.loads(path.read_text("utf-8")) or {}).get("llm") or {})
+                    return dict(
+                        (json.loads(path.read_text("utf-8")) or {}).get("llm") or {}
+                    )
                 except (OSError, ValueError):
                     continue
         return {}
@@ -345,7 +347,9 @@ class RuntimeClient:
                 raw = json.loads(pfile.read_text("utf-8"))
                 models = raw.get("models")
                 roles = raw.get("roles")
-                if isinstance(models, dict) and isinstance(models.get("providers"), dict):
+                if isinstance(models, dict) and isinstance(
+                    models.get("providers"), dict
+                ):
                     return deepcopy(models), dict(roles or _DEFAULT_PLATFORM_ROLES)
             except (OSError, ValueError):
                 pass
@@ -445,10 +449,9 @@ class RuntimeClient:
                 parsed = parse_namespaced_provider(cred_key)
                 if parsed is not None and parsed[0] == uid:
                     ns_id = namespace_provider_id(uid, parsed[1])
-                    if (
-                        ns_id not in merged_providers
-                        and parsed[1] in platform_models.get("providers", {})
-                    ):
+                    if ns_id not in merged_providers and parsed[
+                        1
+                    ] in platform_models.get("providers", {}):
                         merged_providers[ns_id] = deepcopy(
                             dict(platform_models["providers"][parsed[1]])
                         )
@@ -469,7 +472,11 @@ class RuntimeClient:
             }
             effective_roles = {**platform_roles, **saved}
             selectors = self._role_selectors(effective_roles)
-            if saved or platform_roles != _DEFAULT_PLATFORM_ROLES or self._deferred_role_selectors:
+            if (
+                saved
+                or platform_roles != _DEFAULT_PLATFORM_ROLES
+                or self._deferred_role_selectors
+            ):
                 self._saved_role_selectors_by_user[DEFAULT_USER_ID] = effective_roles
                 bootstrap["roles"] = {**effective_roles, **selectors}
             self._registry_persistence = True
@@ -817,14 +824,10 @@ class RuntimeClient:
 
         u_models_saved, u_roles_saved = self._read_user_llm(uid)
         defs_roles = (
-            dict(u_roles_saved)
-            if u_roles_saved is not None
-            else dict(selectors)
+            dict(u_roles_saved) if u_roles_saved is not None else dict(selectors)
         )
         defs_models = (
-            deepcopy(u_models_saved)
-            if u_models_saved is not None
-            else deepcopy(models)
+            deepcopy(u_models_saved) if u_models_saved is not None else deepcopy(models)
         )
         return {
             "providers": visible_providers,
@@ -847,9 +850,9 @@ class RuntimeClient:
         if not isinstance(user_models, Mapping) or not isinstance(
             user_models.get("providers"), Mapping
         ):
-            raise ValueError("Invalid models configuration")
+            raise TypeError("Invalid models configuration")
         if not isinstance(user_roles, Mapping):
-            raise ValueError("Invalid roles configuration")
+            raise TypeError("Invalid roles configuration")
 
         platform_models, platform_roles = self._load_platform_llm()
         oauth_ids = self._platform_oauth_ids(platform_models)
@@ -857,7 +860,7 @@ class RuntimeClient:
         cleaned_providers: dict[str, Any] = {}
         for raw_pid, pdef in user_models["providers"].items():
             if not isinstance(pdef, Mapping):
-                raise ValueError(f"Invalid provider definition: {raw_pid!r}")
+                raise TypeError(f"Invalid provider definition: {raw_pid!r}")
             clean_pid = validate_byok_provider_definition(
                 uid,
                 str(raw_pid),
@@ -967,7 +970,9 @@ class RuntimeClient:
             params["selector"] = namespaced(selector)
 
     def stream(self, method: IPCMethod, *, on_sent=None, **params):
-        uid = str(params.pop("user_id", None) or get_current_user_id() or DEFAULT_USER_ID)
+        uid = str(
+            params.pop("user_id", None) or get_current_user_id() or DEFAULT_USER_ID
+        )
         if not is_multi_user_uid(uid):
             yield from self._raw_stream(method, on_sent=on_sent, **params)
             return
@@ -1024,7 +1029,9 @@ class RuntimeClient:
             raw_models = params.get("models")
             raw_roles = params.get("roles")
             if isinstance(raw_models, str) or isinstance(raw_roles, str):
-                raise ValueError("Multi-user configuration requires structured JSON objects")
+                raise ValueError(
+                    "Multi-user configuration requires structured JSON objects"
+                )
             cat = self._apply_user_configuration(uid, raw_models or {}, raw_roles or {})
             return {
                 "providers": [
@@ -1042,24 +1049,34 @@ class RuntimeClient:
             }
 
         if method == IPCMethod.DISCOVER:
-            clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            clean_pid = assert_provider_id_allowed(
+                uid, str(params.get("provider") or "")
+            )
             platform_models, _ = self._load_platform_llm()
             u_models, _ = self._read_user_llm(uid)
             if u_models and clean_pid in (u_models.get("providers") or {}):
-                raise ValueError("BYOK 提供方已禁用远程模型自动发现，请显式配置模型列表")
+                raise ValueError(
+                    "BYOK 提供方已禁用远程模型自动发现，请显式配置模型列表"
+                )
             if clean_pid not in (platform_models.get("providers") or {}):
-                raise ValueError("BYOK 提供方已禁用远程模型自动发现，请显式配置模型列表")
+                raise ValueError(
+                    "BYOK 提供方已禁用远程模型自动发现，请显式配置模型列表"
+                )
             return self._raw_call(IPCMethod.DISCOVER, provider=clean_pid)
 
         raw_cat = self._raw_call(IPCMethod.CATALOG)
         models, roles, _ = self._effective_user_definitions(uid, raw_cat)
         u_models_saved, u_roles_saved = self._read_user_llm(uid)
-        edit_models = deepcopy(u_models_saved) if u_models_saved is not None else deepcopy(models)
+        edit_models = (
+            deepcopy(u_models_saved) if u_models_saved is not None else deepcopy(models)
+        )
         edit_roles = dict(u_roles_saved) if u_roles_saved is not None else dict(roles)
 
         if method == IPCMethod.PROVIDER_SET:
             clean_pid = assert_provider_id_allowed(uid, str(params.get("id") or ""))
-            existing = deepcopy((edit_models.get("providers") or {}).get(clean_pid) or {})
+            existing = deepcopy(
+                (edit_models.get("providers") or {}).get(clean_pid) or {}
+            )
             if "definition" in params and isinstance(params["definition"], Mapping):
                 next_def = deepcopy(dict(params["definition"]))
             else:
@@ -1079,7 +1096,9 @@ class RuntimeClient:
             )
 
         if method == IPCMethod.MODELS_SET:
-            clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            clean_pid = assert_provider_id_allowed(
+                uid, str(params.get("provider") or "")
+            )
             if clean_pid not in (edit_models.get("providers") or {}):
                 raise KeyError(f"Unknown provider: {clean_pid}")
             new_models = list(params.get("models") or ())
@@ -1091,7 +1110,9 @@ class RuntimeClient:
             )
 
         if method == IPCMethod.PROVIDER_REMOVE:
-            clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            clean_pid = assert_provider_id_allowed(
+                uid, str(params.get("provider") or "")
+            )
             provs = edit_models.get("providers") or {}
             if clean_pid not in provs:
                 raise KeyError(f"Unknown provider: {clean_pid}")
@@ -1110,7 +1131,9 @@ class RuntimeClient:
             )
 
         if method == IPCMethod.CREDENTIALS:
-            clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            clean_pid = assert_provider_id_allowed(
+                uid, str(params.get("provider") or "")
+            )
             key = str(params.get("key") or "")
             platform_models, platform_roles = self._load_platform_llm()
             if clean_pid in self._platform_oauth_ids(platform_models):
@@ -1140,7 +1163,9 @@ class RuntimeClient:
             return res
 
         if method == IPCMethod.LOGOUT:
-            clean_pid = assert_provider_id_allowed(uid, str(params.get("provider") or ""))
+            clean_pid = assert_provider_id_allowed(
+                uid, str(params.get("provider") or "")
+            )
             ns_id = namespace_provider_id(uid, clean_pid)
             return self._raw_call(IPCMethod.LOGOUT, provider=ns_id)
 

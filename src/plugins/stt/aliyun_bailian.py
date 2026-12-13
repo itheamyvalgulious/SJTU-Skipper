@@ -20,6 +20,7 @@ import json
 import threading
 import wave
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any, Self
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -348,10 +349,8 @@ class AliyunParaformerProvider:
             sockets = list(self._sockets)
             self._sockets.clear()
         for sock in sockets:
-            try:
+            with suppress(OSError, ConnectionClosed):
                 sock.close()
-            except Exception:  # noqa: BLE001 - best-effort socket teardown on cancel
-                pass
 
     def close(self) -> None:
         self.cancel()
@@ -488,17 +487,13 @@ class AliyunParaformerProvider:
                 elif event_name == "task-failed":
                     self._raise_task_failed(event)
                 else:
-                    raise STTError(
-                        f"阿里百炼 WebSocket 返回未知事件：{event_name!r}"
-                    )
+                    raise STTError(f"阿里百炼 WebSocket 返回未知事件：{event_name!r}")
             return raw_segments
         finally:
             with self._lock:
                 self._sockets.discard(socket)
-            try:
+            with suppress(OSError, ConnectionClosed):
                 socket.close()
-            except Exception:  # noqa: BLE001 - ignore close errors during cleanup
-                pass
 
     def _ws_send(self, socket: Any, frame: str | bytes) -> None:
         try:
@@ -549,10 +544,7 @@ class AliyunParaformerProvider:
         header = event.get("header") or {}
         code = str(header.get("error_code") or "").strip()
         message = str(
-            header.get("error_message")
-            or header.get("message")
-            or code
-            or "未知错误"
+            header.get("error_message") or header.get("message") or code or "未知错误"
         ).strip()
         detail = f"阿里百炼 ASR 任务失败（{code}）：{message}" if code else message
         raise STTError(detail, status_code=_status_for_dashscope_code(code))
@@ -670,9 +662,7 @@ def _parse_http_segments(
     if "sentences" in data:
         if not isinstance(data["sentences"], list):
             raise STTError("阿里百炼 ASR 网关返回的 sentences 字段不是列表")
-        return _extract_sentence_tuples(
-            data["sentences"], require_sentence_end=False
-        )
+        return _extract_sentence_tuples(data["sentences"], require_sentence_end=False)
 
     if data.get("code"):
         code = str(data.get("code") or "").strip()

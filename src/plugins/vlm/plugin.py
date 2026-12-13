@@ -135,7 +135,9 @@ class VLMPlugin(Plugin):
             self._requests.add(request)
         remove_cancel = ctx.on_cancel(lambda: self._llm.cancel(request))
         quota = self._ctx.service("quota")
-        manual_quota = quota is not None and not getattr(self._llm, "_handles_quota", False)
+        manual_quota = quota is not None and not getattr(
+            self._llm, "_handles_quota", False
+        )
         if manual_quota:
             quota.precheck_llm(user_id=ctx.user_id)
         try:
@@ -189,8 +191,12 @@ class VLMPlugin(Plugin):
             quota.charge_llm_usage(
                 user_id=ctx.user_id,
                 input_tokens=int(usage.get("input") or usage.get("input_tokens") or 0),
-                output_tokens=int(usage.get("output") or usage.get("output_tokens") or 0),
-                total_tokens=int(usage.get("totalTokens") or usage.get("total_tokens") or 0),
+                output_tokens=int(
+                    usage.get("output") or usage.get("output_tokens") or 0
+                ),
+                total_tokens=int(
+                    usage.get("totalTokens") or usage.get("total_tokens") or 0
+                ),
                 reason="vlm_board_recognition",
                 ref_key=request,
             )

@@ -1,4 +1,5 @@
 from pathlib import Path
+
 from .storage import digest
 
 
@@ -11,9 +12,17 @@ def inspect(path):
         flags.append("short_requires_review")
     if "未审阅" in text:
         flags.append("unreviewed_marker")
-    return dict(path=str(path), source_id=digest(raw), bytes=len(raw),
-                title=next((s.lstrip("# ") for s in text.splitlines() if s.startswith("# ")), path.parent.name),
-                lines=len(text.splitlines()), status=flags or ["unverified"])
+    return {
+        "path": str(path),
+        "source_id": digest(raw),
+        "bytes": len(raw),
+        "title": next(
+            (s.lstrip("# ") for s in text.splitlines() if s.startswith("# ")),
+            path.parent.name,
+        ),
+        "lines": len(text.splitlines()),
+        "status": flags or ["unverified"],
+    }
 
 
 def numbered(text):

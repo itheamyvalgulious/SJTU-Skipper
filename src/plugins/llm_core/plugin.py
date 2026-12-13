@@ -307,7 +307,10 @@ class LLMPlugin(Plugin):
             return True
         if role:
             load_creds = getattr(self._runtime, "_load_saved_credentials", None)
-            return callable(load_creds) and namespace_provider_id(uid, provider) in load_creds()
+            return (
+                callable(load_creds)
+                and namespace_provider_id(uid, provider) in load_creds()
+            )
         return False
 
     def _stream(self, method: IPCMethod, **params: Any):
@@ -317,7 +320,9 @@ class LLMPlugin(Plugin):
         quota = self._quota()
         byok_guess = False
         if method in (IPCMethod.GENERATE, IPCMethod.CREATE_SESSION):
-            byok_guess = self._is_byok_for_user(uid, role=str(params.get("role") or "default"))
+            byok_guess = self._is_byok_for_user(
+                uid, role=str(params.get("role") or "default")
+            )
             if quota is not None:
                 quota.precheck_llm(user_id=uid, is_byok=byok_guess)
         elif method == IPCMethod.RUN:
@@ -330,7 +335,12 @@ class LLMPlugin(Plugin):
         frames = (
             stream_fn(method, **params)
             if callable(stream_fn)
-            else [{"type": RuntimeFrameType.RESULT, "result": self._runtime.call(method, **params)}]
+            else [
+                {
+                    "type": RuntimeFrameType.RESULT,
+                    "result": self._runtime.call(method, **params),
+                }
+            ]
         )
         for frame in frames:
             if frame.get("type") == RuntimeFrameType.RESULT:
@@ -338,23 +348,43 @@ class LLMPlugin(Plugin):
                 if method == IPCMethod.CREATE_SESSION:
                     sid = str(params.get("id") or res.get("id") or "")
                     model_str = str(res.get("model") or "")
-                    self._session_byok[uid, sid] = byok_guess or self._is_byok_for_user(uid, provider_or_model=model_str)
+                    self._session_byok[uid, sid] = byok_guess or self._is_byok_for_user(
+                        uid, provider_or_model=model_str
+                    )
                 elif method == IPCMethod.CLOSE_SESSION:
-                    self._session_byok.pop((uid, str(params.get("session_id") or "")), None)
-                elif method == IPCMethod.GENERATE and quota is not None and not res.get("error"):
+                    self._session_byok.pop(
+                        (uid, str(params.get("session_id") or "")), None
+                    )
+                elif (
+                    method == IPCMethod.GENERATE
+                    and quota is not None
+                    and not res.get("error")
+                ):
                     prov = str(res.get("provider") or res.get("model") or "")
-                    is_byok = byok_guess or self._is_byok_for_user(uid, provider_or_model=prov)
+                    is_byok = byok_guess or self._is_byok_for_user(
+                        uid, provider_or_model=prov
+                    )
                     usage = res.get("usage") or {}
                     quota.charge_llm_usage(
                         user_id=uid,
                         is_byok=is_byok,
-                        input_tokens=int(usage.get("input") or usage.get("input_tokens") or 0),
-                        output_tokens=int(usage.get("output") or usage.get("output_tokens") or 0),
-                        total_tokens=int(usage.get("totalTokens") or usage.get("total_tokens") or 0),
+                        input_tokens=int(
+                            usage.get("input") or usage.get("input_tokens") or 0
+                        ),
+                        output_tokens=int(
+                            usage.get("output") or usage.get("output_tokens") or 0
+                        ),
+                        total_tokens=int(
+                            usage.get("totalTokens") or usage.get("total_tokens") or 0
+                        ),
                         reason=f"llm_generate:{params.get('role') or 'default'}",
                         ref_key=str(params.get("session_id") or ""),
                     )
-                elif method == IPCMethod.RUN and quota is not None and not res.get("error"):
+                elif (
+                    method == IPCMethod.RUN
+                    and quota is not None
+                    and not res.get("error")
+                ):
                     sid = str(params.get("session_id") or "")
                     is_byok = self._session_byok.get((uid, sid), byok_guess)
                     quota.charge_llm_usage(
@@ -467,7 +497,7 @@ class LLMPlugin(Plugin):
                     daemon=True,
                 )
                 login.thread.start()
-        except Exception as exc:  # noqa: BLE001 - shown as a toast
+        except (OSError, RuntimeError, ValueError) as exc:
             logger.warning("failed to start the OpenCode device flow: %s", exc)
             self._cancel_login()
             return {

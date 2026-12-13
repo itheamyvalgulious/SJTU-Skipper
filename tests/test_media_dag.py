@@ -6,11 +6,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from core.context import DEFAULT_USER_ID
 from core.scheduler import (
     FileSpec,
     GroupChannel,
     PhaseWorkspace,
     PreparationContext,
+    Scope,
     StepContext,
     StepWorkspace,
 )
@@ -64,7 +66,9 @@ def test_independent_chunk_lengths_build_exact_overlap_dag(tmp_path, monkeypatch
             "notes.overlap_seconds": 2,
         },
     )
-    probe = PreparationContext("class", "prepare", CancellationEvent())
+    probe = PreparationContext(
+        DEFAULT_USER_ID, Scope(id="class"), "prepare", CancellationEvent()
+    )
     monkeypatch.setattr(
         probe,
         "run_process",
@@ -163,7 +167,8 @@ def test_live_recording_persists_before_workspace_cleanup(
     with StepWorkspace(tmp_path, "class", "prepare", "ingest") as workspace:
         event = CancellationEvent()
         ctx = StepContext(
-            "class",
+            workspace.user_id,
+            workspace.scope,
             "prepare",
             "ingest",
             "live_stream",
@@ -202,7 +207,14 @@ def test_live_process_is_killed_when_phase_is_cancelled(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
     event = CancellationEvent()
     ctx = StepContext(
-        "class", "prepare", "ingest", "live_stream", None, GroupChannel(), event
+        DEFAULT_USER_ID,
+        Scope(id="class"),
+        "prepare",
+        "ingest",
+        "live_stream",
+        None,
+        GroupChannel(),
+        event,
     )
     source = FFmpegSource(SourceSpec("live-url"), ctx, audio=False, video=False)
 

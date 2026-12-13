@@ -80,7 +80,9 @@ def course_api(tmp_path: Path, monkeypatch):
         plugins=[SettingsPlugin(), InputPlugin(), PreparePlugin()],
     )
     with TestClient(create_app(runtime)) as client:
-        seed_authenticated_client(runtime, client, user_id="u-course", canvas_token="test-token")
+        seed_authenticated_client(
+            runtime, client, user_id="u-course", canvas_token="test-token"
+        )
         state.client = client
         state.runtime = runtime
         yield state
@@ -269,10 +271,13 @@ def test_class_navigation_after_restart(course_api, tmp_path, monkeypatch):
         for child in _expand(api)["tree"][0]["children"]
         if child["action"]["value"]["kind"] == "recording"
     )
-    assert not (tmp_path / "users" / "u-course" / "classes" / class_id / "meta.json").exists()
+    assert not (
+        tmp_path / "users" / "u-course" / "classes" / class_id / "meta.json"
+    ).exists()
     api.calls.clear()
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False), plugins=[SettingsPlugin(), InputPlugin()]
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        plugins=[SettingsPlugin(), InputPlugin()],
     )
     with TestClient(create_app(runtime)) as client:
         client.cookies.update(api.client.cookies)
@@ -400,7 +405,9 @@ def test_start_publishes_before_blocked_media_work(
             assert phase["state"] == "running"
             assert phase["meta"]["initialization"]["stage"] == stage
             assert phase["groups"] == []
-            assert not (tmp_path / "users" / "u-course" / "classes" / class_id / "meta.json").exists()
+            assert not (
+                tmp_path / "users" / "u-course" / "classes" / class_id / "meta.json"
+            ).exists()
             assert course_api.client.get("/api/input/tree").status_code == 200
             metadata = course_api.client.get(
                 f"/api/input/classes/{class_id}?resolve_media=false"

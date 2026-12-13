@@ -33,8 +33,6 @@ from tests.support import TEST_MASTER_KEY, FakeLLM, seed_authenticated_client
 from tests.test_note_worker import WritingAgent
 
 
-
-
 class _InjectedLLMPlugin(Plugin):
     id = "llm"
     provides = ("llm",)
@@ -57,7 +55,9 @@ def _make_wav_bytes(duration_seconds: float = 1.0, rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
-def test_stt_compatible_client_sends_api_key_headers_and_registers_all_providers() -> None:
+def test_stt_compatible_client_sends_api_key_headers_and_registers_all_providers() -> (
+    None
+):
     assert stt_providers.provider_names() == (
         "compatible",
         "google",
@@ -123,7 +123,12 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
     )
     rt = build_runtime(
         cfg,
-        plugins=[SettingsPlugin(), _InjectedLLMPlugin(fake_llm), STTPlugin(), VLMPlugin()],
+        plugins=[
+            SettingsPlugin(),
+            _InjectedLLMPlugin(fake_llm),
+            STTPlugin(),
+            VLMPlugin(),
+        ],
     )
     rt.start()
     try:
@@ -179,7 +184,7 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
             pcm_path.write_bytes(b"\x00\x00" * (16000 * 10))
             ctx = StepContext(
                 uid,
-                "lec1",
+                ws.scope,
                 "prepare",
                 "stt_0000",
                 "stt_0000",
@@ -201,7 +206,7 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
             pcm_path.write_bytes(b"\x00\x00" * (16000 * 15))
             ctx = StepContext(
                 uid,
-                "lec1",
+                ws.scope,
                 "prepare",
                 "stt_0001",
                 "stt_0001",
@@ -217,13 +222,15 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
         with user_context(uid):
             settings.set("stt.api_key", "user-own-stt-key")
             assert stt_plugin.is_byok() is True
-            with StepWorkspace(tmp_path, "lec1", "prepare", "stt_0002", user_id=uid) as ws:
+            with StepWorkspace(
+                tmp_path, "lec1", "prepare", "stt_0002", user_id=uid
+            ) as ws:
                 pcm_path = ws.path("audio/stt_0002.pcm")
                 pcm_path.parent.mkdir(parents=True, exist_ok=True)
                 pcm_path.write_bytes(b"\x00\x00" * (16000 * 12))
                 ctx = StepContext(
                     uid,
-                    "lec1",
+                    ws.scope,
                     "prepare",
                     "stt_0002",
                     "stt_0002",
@@ -245,7 +252,7 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
         ):
             ctx = StepContext(
                 uid,
-                "lec1",
+                ws.scope,
                 "prepare",
                 "vlm_0000",
                 "vlm_0000",
@@ -274,7 +281,7 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
         ):
             ctx = StepContext(
                 uid,
-                "lec1",
+                ws.scope,
                 "prepare",
                 "vlm_0002",
                 "vlm_0002",
@@ -407,7 +414,9 @@ def test_exhausted_stt_produces_visual_notes(tmp_path: Path, monkeypatch) -> Non
             )
             class_id = created["class_id"]
 
-        assert done.wait(5.0), "Degraded pure-visual prepare -> note pipeline did not finish"
+        assert done.wait(5.0), (
+            "Degraded pure-visual prepare -> note pipeline did not finish"
+        )
 
         with user_context(uid):
             docs = rt.services.require("reader").list_documents(class_id)
@@ -423,6 +432,7 @@ def test_exhausted_stt_produces_visual_notes(tmp_path: Path, monkeypatch) -> Non
         assert modes and all(modes)
     finally:
         rt.stop()
+
 
 def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
     cfg = AppConfig(
@@ -480,9 +490,9 @@ def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
             assert r2.status_code == 200
             assert r2.json()["credits"]["llm"] == 5000
 
-            ledger = admin_client.get(
-                f"/api/admin/users/{uid_student}/ledger"
-            ).json()["entries"]
+            ledger = admin_client.get(f"/api/admin/users/{uid_student}/ledger").json()[
+                "entries"
+            ]
             reasons = [entry["reason"] for entry in ledger]
             assert "bonus_minutes" in reasons
             assert "reset_pool" in reasons
@@ -491,11 +501,31 @@ def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
 
     # Verify CLI subcommands against central.sqlite3
     capsys.readouterr()
-    assert cli.main(["quota", "--data-dir", str(tmp_path), "grant", "stu1", "llm", "250", "--reason", "cli_bonus"]) == 0
+    assert (
+        cli.main(
+            [
+                "quota",
+                "--data-dir",
+                str(tmp_path),
+                "grant",
+                "stu1",
+                "llm",
+                "250",
+                "--reason",
+                "cli_bonus",
+            ]
+        )
+        == 0
+    )
     out = json.loads(capsys.readouterr().out)
     assert out["credits"]["llm"] == 5250
 
-    assert cli.main(["quota", "--data-dir", str(tmp_path), "ledger", "stu1", "--bucket", "llm"]) == 0
+    assert (
+        cli.main(
+            ["quota", "--data-dir", str(tmp_path), "ledger", "stu1", "--bucket", "llm"]
+        )
+        == 0
+    )
     ledger_out = json.loads(capsys.readouterr().out)
     assert any(item["reason"] == "cli_bonus" for item in ledger_out["ledger"])
 

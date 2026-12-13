@@ -137,8 +137,18 @@ def test_log_scope_and_owner_isolation(tmp_path):
                 "second", class_id="same", scope_kind="course", meta=meta
             )
             assert agent.list_logs() == [
-                {"session_id": second.id, "scope_kind": "course", "class_id": "same", **meta},
-                {"session_id": first.id, "scope_kind": "class", "class_id": "same", **meta},
+                {
+                    "session_id": second.id,
+                    "scope_kind": "course",
+                    "class_id": "same",
+                    **meta,
+                },
+                {
+                    "session_id": first.id,
+                    "scope_kind": "class",
+                    "class_id": "same",
+                    **meta,
+                },
             ]
             assert agent.run(first.id, "Write notes").error is None
         with user_context("bob"):
@@ -166,8 +176,14 @@ def test_log_scope_and_owner_isolation(tmp_path):
             agent.close(first.id)
         assert runtime.bus.flush()
         events = [event for event in updates if event.get("session_id") == first.id]
-        assert [event.get("user_id") for event in events if event.get("sessions_changed")] == ["alice", "alice"]
-        assert {event.get("user_id") for event in events if not event.get("sessions_changed")} == {"alice"}
+        assert [
+            event.get("user_id") for event in events if event.get("sessions_changed")
+        ] == ["alice", "alice"]
+        assert {
+            event.get("user_id")
+            for event in events
+            if not event.get("sessions_changed")
+        } == {"alice"}
     finally:
         runtime.stop()
     assert not sdk.sessions

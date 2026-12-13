@@ -79,7 +79,8 @@ def run_answers(plugin, ctx, tmp_path):
         with StepWorkspace(tmp_path, "lecture", "ask", step.id) as workspace:
             step.runner(
                 StepContext(
-                    "lecture",
+                    workspace.user_id,
+                    workspace.scope,
                     "ask",
                     step.id,
                     group.id,
@@ -283,7 +284,8 @@ def test_concurrent_answers_preserve_other_answers_and_new_questions(
         with StepWorkspace(tmp_path, "lecture", "ask", step.id) as workspace:
             step.runner(
                 StepContext(
-                    "lecture",
+                    workspace.user_id,
+                    workspace.scope,
                     "ask",
                     step.id,
                     group.id,
@@ -326,7 +328,14 @@ def test_cancelled_question_does_not_replace_completed_answer(
     with StepWorkspace(tmp_path, "lecture", "ask", step.id) as workspace:
         step.runner(
             StepContext(
-                "lecture", "ask", step.id, group.id, workspace, GroupChannel(), cancel
+                workspace.user_id,
+                workspace.scope,
+                "ask",
+                step.id,
+                group.id,
+                workspace,
+                GroupChannel(),
+                cancel,
             )
         )
     items = {item["id"]: item for item in plugin._read(plugin._qa_path("lecture"))}
@@ -359,7 +368,8 @@ def test_completed_batch_schedules_only_new_pending_questions(ask_env, tmp_path)
         with StepWorkspace(tmp_path, "lecture", "ask", step.id) as workspace:
             step.runner(
                 StepContext(
-                    "lecture",
+                    workspace.user_id,
+                    workspace.scope,
                     "ask",
                     step.id,
                     group.id,

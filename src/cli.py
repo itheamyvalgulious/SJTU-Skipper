@@ -95,7 +95,9 @@ def cmd_users(args: argparse.Namespace) -> int:
                 print(f"error: user {args.user!r} not found", file=sys.stderr)
                 return 1
             updated = db.set_admin(user["id"], bool(args.admin))
-            print(json.dumps({"ok": True, "user": updated}, ensure_ascii=False, indent=2))
+            print(
+                json.dumps({"ok": True, "user": updated}, ensure_ascii=False, indent=2)
+            )
             return 0
         return 1
     finally:
@@ -146,9 +148,7 @@ def cmd_quota(args: argparse.Namespace) -> int:
             )
             return 0
         if args.quota_action == "ledger":
-            entries = quota.list_ledger(
-                uid, bucket=args.bucket, limit=int(args.limit)
-            )
+            entries = quota.list_ledger(uid, bucket=args.bucket, limit=int(args.limit))
             print(
                 json.dumps(
                     {"user_id": uid, "ledger": entries},
@@ -182,7 +182,9 @@ def build_parser() -> argparse.ArgumentParser:
     users_sub = users.add_subparsers(dest="users_action", required=True)
     users_list = users_sub.add_parser("list", help="list all users and credit balances")
     users_list.set_defaults(func=cmd_users)
-    users_admin = users_sub.add_parser("set-admin", help="grant or revoke admin privilege")
+    users_admin = users_sub.add_parser(
+        "set-admin", help="grant or revoke admin privilege"
+    )
     users_admin.add_argument("user", help="user_id, canvas_user_id, or login_id")
     users_admin.add_argument(
         "--admin",

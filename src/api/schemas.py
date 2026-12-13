@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.scheduler import FileSpec, TaskState
+from core.scheduler import PhaseKey, PhaseRecord, PhaseRef
 from core.settings_spec import SettingType
 
 
@@ -44,25 +44,12 @@ class AdminCreditAdjustRequest(APIModel):
     reason: str = "admin_adjust"
 
 
-class ScopeModel(APIModel):
-    kind: Literal["class", "course"] = "class"
-    id: str
-
-
 class PoolInfo(APIModel):
     id: str
     title: str = ""
     default_limit: int = 1
     limit: int = 1
     used: int = 0
-
-
-class PhaseKey(APIModel):
-    user_id: str | None = None
-    scope: ScopeModel | None = None
-    class_id: str | None = None
-    course_id: str | None = None
-    phase: str
 
 
 class ClassSummary(APIModel):
@@ -75,39 +62,10 @@ class PoolStatus(PoolInfo):
     pass
 
 
-class StepDetail(APIModel):
-    id: str
-    state: TaskState = TaskState.PENDING
-    error: str | None = None
-    quota: dict[str, int] = Field(default_factory=dict)
-    reads: list[FileSpec] = Field(default_factory=list)
-    writes: list[str] = Field(default_factory=list)
-    meta: dict[str, Any] = Field(default_factory=dict)
-
-
-class StepGroupDetail(APIModel):
-    id: str
-    state: TaskState = TaskState.PENDING
-    depends_on: list[str] = Field(default_factory=list)
-    steps: list[StepDetail] = Field(default_factory=list)
-
-
-class PhaseDetail(APIModel):
-    user_id: str = ""
-    scope: ScopeModel | None = None
-    class_id: str | None = None
-    course_id: str | None = None
-    phase: str
-    state: TaskState = TaskState.PENDING
-    depends_on: list[Any] = Field(default_factory=list)
-    groups: list[StepGroupDetail] = Field(default_factory=list)
-    meta: dict[str, Any] = Field(default_factory=dict)
-
-
 class SchedulerState(APIModel):
     pools: list[PoolInfo] = Field(default_factory=list)
     phase_order: list[PhaseKey] = Field(default_factory=list)
-    phases: list[PhaseDetail] = Field(default_factory=list)
+    phases: list[PhaseRecord] = Field(default_factory=list)
 
 
 class BootstrapResponse(APIModel):
@@ -119,7 +77,7 @@ class BootstrapResponse(APIModel):
 
 
 class ReorderPhasesRequest(APIModel):
-    order: list[PhaseKey]
+    order: list[PhaseRef]
 
 
 class CourseAction(APIModel):

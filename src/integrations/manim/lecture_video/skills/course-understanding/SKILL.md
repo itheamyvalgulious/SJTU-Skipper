@@ -1,12 +1,13 @@
 ---
+
 name: course-understanding
 description: Extract a shared evidence-grounded course outline
 ---
 
-
 输入：source_text_numbered, source_id, lecture_title。输出：contracts.md 中的 Course Outline。
 
 先通读完整讲义，理解本课解决的问题、与前课关系（仅限原文提及）、主要结论与逻辑线索。然后进行如下工作：
+
 1. 用简洁的 Lecture 和 Narrative 描述本节课范围、动机、核心问题与主线；区分旧知复习、当前新知、后续铺垫。
 2. 按数学逻辑分解知识节点，不机械地按 Markdown 章节或按所有公式拆分。每节点有稳定 K ID、core/support/optional 优先级、角色、证据行号、必要依赖。
 3. Statement 保存核心定义/公式/定理的准确表述，必要时保留最短证明思路和代表性例题。标记不能省略的前提、容易混淆的符号以及结论之间的关系。

@@ -1,5 +1,6 @@
 import pytest
 
+from core.scheduler import PhaseDep
 from plugins.notes.pipeline import NotesPipeline
 from plugins.settings import SettingsService, SettingsStore
 from tests.support import plugin_context
@@ -60,6 +61,7 @@ def test_note_settings_hide_disabled_subsettings(tmp_path):
 
 
 def test_note_plan_declares_prepare_output_ownership(note_env):
-    pipeline, _, _, _ = note_env
+    pipeline, ctx, _, _ = note_env
+    prepare = ctx.scheduler.create_phase("lecture", "prepare", ())
     _, dependencies = pipeline._plan("lecture")
-    assert dependencies == ("prepare",)
+    assert dependencies == (PhaseDep(key=prepare.key),)

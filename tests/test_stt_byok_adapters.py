@@ -1,21 +1,22 @@
 from __future__ import annotations
 
 import base64
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 import hashlib
 import hmac
 import io
 import json
 import threading
-from typing import Any
 import wave
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from typing import Any
 
 import httpx2
 import pytest
 
-from core.scheduler import GroupChannel, StepContext
+from core.context import DEFAULT_USER_ID
+from core.scheduler import GroupChannel, Scope, StepContext
 from core.scheduler.models import CancellationEvent
 from plugins.stt.aliyun_bailian import (
     CHUNK_SIZE,
@@ -50,7 +51,7 @@ def make_wav_frames(nframes: int, *, rate: int = 16000) -> bytes:
 
 
 def make_wav(seconds: float, *, rate: int = 16000) -> bytes:
-    return make_wav_frames(int(round(seconds * rate)), rate=rate)
+    return make_wav_frames(round(seconds * rate), rate=rate)
 
 
 def expected_tc3_signature(
@@ -179,9 +180,10 @@ def test_aliyun_provider_configured_describe_and_metadata() -> None:
 
     empty_get = make_getter({})
     assert AliyunParaformerProvider.configured(empty_get) is False
-    assert AliyunParaformerProvider.configured(
-        make_getter({"stt.aliyun.api_key": "   "})
-    ) is False
+    assert (
+        AliyunParaformerProvider.configured(make_getter({"stt.aliyun.api_key": "   "}))
+        is False
+    )
 
     filled_get = make_getter(
         {
@@ -411,7 +413,9 @@ def test_aliyun_ws_retries_transient_failures_and_recovers(
         ws_connect=fake_connect,
     )
     delays: list[float] = []
-    monkeypatch.setattr(provider._cancel, "wait", lambda d: (delays.append(d), False)[1])
+    monkeypatch.setattr(
+        provider._cancel, "wait", lambda d: (delays.append(d), False)[1]
+    )
     try:
         result = provider.transcribe(make_wav(1.0), language="zh", context="")
     finally:
@@ -544,15 +548,11 @@ def test_tencent_provider_configured_describe_and_metadata() -> None:
 
     assert TencentASRProvider.configured(make_getter({})) is False
     assert (
-        TencentASRProvider.configured(
-            make_getter({"stt.tencent.secret_id": "AKID123"})
-        )
+        TencentASRProvider.configured(make_getter({"stt.tencent.secret_id": "AKID123"}))
         is False
     )
     assert (
-        TencentASRProvider.configured(
-            make_getter({"stt.tencent.secret_key": "SK123"})
-        )
+        TencentASRProvider.configured(make_getter({"stt.tencent.secret_key": "SK123"}))
         is False
     )
     valid_get = make_getter(
@@ -750,9 +750,7 @@ def test_tencent_fallback_to_result_text_when_result_detail_empty() -> None:
     def handler(request: httpx2.Request) -> httpx2.Response:
         action = request.headers["x-tc-action"]
         if action == "CreateRecTask":
-            return httpx2.Response(
-                200, json={"Response": {"Data": {"TaskId": 77}}}
-            )
+            return httpx2.Response(200, json={"Response": {"Data": {"TaskId": 77}}})
         return httpx2.Response(
             200,
             json={
@@ -809,9 +807,7 @@ def test_tencent_api_error_and_status_3_error_handling() -> None:
         )
 
     provider1 = TencentASRProvider.create(
-        make_getter(
-            {"stt.tencent.secret_id": "id", "stt.tencent.secret_key": "key"}
-        ),
+        make_getter({"stt.tencent.secret_id": "id", "stt.tencent.secret_key": "key"}),
         transport=httpx2.MockTransport(api_error_handler),
     )
     try:
@@ -823,9 +819,7 @@ def test_tencent_api_error_and_status_3_error_handling() -> None:
     # Case 2: DescribeTaskStatus returns Status == 3 with ErrorMsg
     def task_failed_handler(request: httpx2.Request) -> httpx2.Response:
         if request.headers["x-tc-action"] == "CreateRecTask":
-            return httpx2.Response(
-                200, json={"Response": {"Data": {"TaskId": 99}}}
-            )
+            return httpx2.Response(200, json={"Response": {"Data": {"TaskId": 99}}})
         return httpx2.Response(
             200,
             json={
@@ -841,9 +835,7 @@ def test_tencent_api_error_and_status_3_error_handling() -> None:
         )
 
     provider2 = TencentASRProvider.create(
-        make_getter(
-            {"stt.tencent.secret_id": "id", "stt.tencent.secret_key": "key"}
-        ),
+        make_getter({"stt.tencent.secret_id": "id", "stt.tencent.secret_key": "key"}),
         transport=httpx2.MockTransport(task_failed_handler),
     )
     try:
@@ -858,9 +850,7 @@ def test_tencent_cancel_and_timeout_interrupt_polling() -> None:
 
     def forever_running_handler(request: httpx2.Request) -> httpx2.Response:
         if request.headers["x-tc-action"] == "CreateRecTask":
-            return httpx2.Response(
-                200, json={"Response": {"Data": {"TaskId": 500}}}
-            )
+            return httpx2.Response(200, json={"Response": {"Data": {"TaskId": 500}}})
         entered_poll.set()
         return httpx2.Response(
             200,
@@ -903,9 +893,7 @@ def test_tencent_cancel_and_timeout_interrupt_polling() -> None:
     )
     try:
         with pytest.raises(STTError, match="超时"):
-            provider_timeout.transcribe(
-                make_wav(0.2), language="Chinese", context=""
-            )
+            provider_timeout.transcribe(make_wav(0.2), language="Chinese", context="")
     finally:
         provider_timeout.close()
 
@@ -965,9 +953,7 @@ def test_both_byok_providers_reject_invalid_wav_and_integrate_with_stt_plugin_ba
 
     def tencent_handler(req: httpx2.Request) -> httpx2.Response:
         if req.headers["x-tc-action"] == "CreateRecTask":
-            return httpx2.Response(
-                200, json={"Response": {"Data": {"TaskId": 1}}}
-            )
+            return httpx2.Response(200, json={"Response": {"Data": {"TaskId": 1}}})
         return httpx2.Response(
             200,
             json={
@@ -999,12 +985,11 @@ def test_both_byok_providers_reject_invalid_wav_and_integrate_with_stt_plugin_ba
     )
 
     plugin = STTPlugin()
-    plugin.setup(
-        plugin_context(tmp_path, "stt", services={"settings": FakeSettings()})
-    )
+    plugin.setup(plugin_context(tmp_path, "stt", services={"settings": FakeSettings()}))
     try:
         ctx = StepContext(
-            "lecture",
+            DEFAULT_USER_ID,
+            Scope(id="lecture"),
             "prepare",
             "stt",
             "stt",
@@ -1068,7 +1053,9 @@ def test_aliyun_http_retries_only_temporary_statuses(
         transport=httpx2.MockTransport(handler),
     )
     delays: list[float] = []
-    monkeypatch.setattr(provider._cancel, "wait", lambda d: (delays.append(d), False)[1])
+    monkeypatch.setattr(
+        provider._cancel, "wait", lambda d: (delays.append(d), False)[1]
+    )
     try:
         with pytest.raises(STTError) as exc_info:
             provider.transcribe(make_wav(0.25), language="Chinese", context="")
@@ -1098,9 +1085,7 @@ def test_tencent_recovers_from_transient_503_during_polling_and_checks_credentia
         action = request.headers["x-tc-action"]
         calls.append(action)
         if action == "CreateRecTask":
-            return httpx2.Response(
-                200, json={"Response": {"Data": {"TaskId": 888}}}
-            )
+            return httpx2.Response(200, json={"Response": {"Data": {"TaskId": 888}}})
         if len(calls) == 2:
             return httpx2.Response(503, text="Service Temporarily Unavailable")
         return httpx2.Response(
