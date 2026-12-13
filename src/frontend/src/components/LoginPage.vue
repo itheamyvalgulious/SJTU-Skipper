@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { KeyRound, Mail, Send, ShieldCheck } from "@lucide/vue";
 import { computed, onUnmounted, ref } from "vue";
-import ServerAdminPage from "../plugins/admin/ServerAdminPage.vue";
 import { appStore } from "../stores/app";
 import AppButton from "./AppButton.vue";
 import AppFormField from "./AppFormField.vue";
@@ -10,7 +9,6 @@ const emit = defineEmits<{ authenticated: [] }>();
 
 type LoginMode = "canvas" | "email";
 
-const showAdminPanel = ref(false);
 const mode = ref<LoginMode>("canvas");
 const canvasToken = ref("");
 const canvasBaseUrl = ref("https://oc.sjtu.edu.cn");
@@ -122,12 +120,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main v-if="showAdminPanel" class="admin-shell">
-    <div class="admin-shell-inner">
-      <ServerAdminPage show-back @back="showAdminPanel = false" />
-    </div>
-  </main>
-  <main v-else class="login-shell">
+  <main class="login-shell">
     <section class="login-card" aria-labelledby="login-title">
       <header class="login-header">
         <img src="/static/favicon.svg" width="36" height="36" alt="">
@@ -279,18 +272,6 @@ onUnmounted(() => {
           {{ busy ? "正在验证登录…" : "验证并登录" }}
         </AppButton>
       </form>
-
-      <div class="admin-entry">
-        <AppButton
-          type="button"
-          variant="text"
-          size="sm"
-          data-testid="open-server-admin-btn"
-          @click="showAdminPanel = true"
-        >
-          服务端管理登录
-        </AppButton>
-      </div>
     </section>
   </main>
 </template>
@@ -443,21 +424,5 @@ onUnmounted(() => {
 .submit-btn {
   width: 100%;
   justify-content: center;
-}
-.admin-entry {
-  display: flex;
-  justify-content: center;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle);
-}
-.admin-shell {
-  min-height: 100vh;
-  background: var(--bg, var(--surface));
-  padding: 20px;
-}
-.admin-shell-inner {
-  max-width: 1080px;
-  margin: 0 auto;
 }
 </style>

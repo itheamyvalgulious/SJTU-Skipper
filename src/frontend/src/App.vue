@@ -5,8 +5,11 @@ import LoginPage from "./components/LoginPage.vue";
 import SplitWorkspace from "./components/SplitWorkspace.vue";
 import ToastBanner from "./components/ToastBanner.vue";
 import { mountEnabledPlugins, pages, tabs } from "./core/pluginRegistry";
+import ServerAdminPage from "./plugins/admin/ServerAdminPage.vue";
 import { appStore } from "./stores/app";
 
+const isAdminRoute =
+  window.location.pathname === "/admin" || window.location.pathname.startsWith("/admin/");
 const ready = ref(false);
 const startupError = ref("");
 const authRequired = computed(() => appStore.state.authRequired);
@@ -42,9 +45,7 @@ async function initialize(): Promise<void> {
     if (!boot) {
       return;
     }
-    await mountEnabledPlugins(
-      Array.from(new Set(["scheduler", "server-admin", ...(boot.plugins ?? [])])),
-    );
+    await mountEnabledPlugins(Array.from(new Set(["scheduler", ...(boot.plugins ?? [])])));
     appStore.initializeNavigation([...pages, ...tabs].map((page) => page.id));
     appStore.connectWebSocket(initialize);
     ready.value = true;
@@ -62,22 +63,24 @@ watch(authRequired, (required) => {
 });
 
 onMounted(() => {
+  appStore.initializeTheme();
+  if (isAdminRoute) return;
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("auth:unauthorized", onUnauthorized);
-  appStore.initializeTheme();
   void initialize();
 });
 </script>
 
 <template>
-  <LoginPage v-if="authRequired" @authenticated="initialize" />
+  <ServerAdminPage v-if="isAdminRoute" />
+  <LoginPage v-else-if="authRequired" @authenticated="initialize" />
   <SplitWorkspace v-else-if="ready" />
   <div v-else-if="startupError" class="loading" role="alert">
     <p>启动失败：{{ startupError }}</p>
     <button type="button" @click="initialize">重新加载</button>
   </div>
   <div v-else class="loading">正在加载…</div>
-  <CommandPalette v-if="ready && !authRequired" />
+  <CommandPalette v-if="!isAdminRoute && ready && !authRequired" />
   <ToastBanner />
 </template>
 

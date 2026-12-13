@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, KeyRound, LogOut, Save, Shield, Sparkles, Users } from "@lucide/vue";
+import { KeyRound, LogOut, Save, Shield, Sparkles, Users } from "@lucide/vue";
 import { computed, onMounted, reactive, ref, shallowRef } from "vue";
 import { requestJson } from "../../api/client";
 import type {
@@ -37,14 +37,6 @@ interface AdminPlatformLLM {
   models: JsonObject;
   roles: Record<string, string>;
 }
-
-const props = defineProps<{
-  showBack?: boolean;
-}>();
-
-const emit = defineEmits<{
-  back: [];
-}>();
 
 const checkingAuth = ref(true);
 const authenticated = ref(false);
@@ -309,16 +301,6 @@ onMounted(() => {
   <main class="admin-page">
     <header class="admin-header">
       <div class="title-wrap">
-        <AppButton
-          v-if="props.showBack"
-          type="button"
-          variant="text"
-          size="sm"
-          :icon="ArrowLeft"
-          @click="emit('back')"
-        >
-          返回
-        </AppButton>
         <h1>服务端管理</h1>
       </div>
       <div v-if="authenticated" class="admin-status">
@@ -591,8 +573,12 @@ onMounted(() => {
 
 <style scoped>
 .admin-page {
-  padding: 1.25rem;
+  max-width: 1120px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem;
   color: var(--fg);
+  background: var(--bg, var(--surface));
   min-width: 0;
 }
 .admin-header {
