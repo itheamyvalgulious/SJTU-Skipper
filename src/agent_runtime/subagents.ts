@@ -162,6 +162,20 @@ export class SubagentGroup {
     const available = this.options.limit - this.assistants;
     if (count > available) throw new Rejection("capacity", available);
   }
+  wake(id: string, instruction: string, synthetic = false) {
+    const member = this.members.get(id);
+    if (
+      !member ||
+      member.active ||
+      id === "review" ||
+      this.closed ||
+      !this.options.messages(id) ||
+      this.assistants >= this.options.limit
+    )
+      return false;
+    this.launch(member, instruction, synthetic);
+    return true;
+  }
   private launch(member: Member, instruction: string, resumed: boolean) {
     ++member.run;
     this.start(member, (signal) =>
@@ -251,7 +265,7 @@ export class SubagentGroup {
       if (!target.active) {
         if (to === "review" || !this.options.messages(to)) throw new Rejection("inactive");
         this.checkCapacity(1);
-        this.launch(target, JSON.stringify(mail), true);
+        this.wake(to, JSON.stringify(mail), true);
       } else {
         this.inbox.get(to)?.push(mail);
         if (to === "main") this.notify();
@@ -284,8 +298,14 @@ export class SubagentGroup {
       signal?.addEventListener("abort", wake, { once: true });
     });
   }
+  private waitGeneration = 0;
+  interruptWait() {
+    ++this.waitGeneration;
+    this.notify();
+  }
   async wait(signal?: AbortSignal): Promise<Delivery | Mail | undefined> {
-    while (!signal?.aborted && !this.stop.signal.aborted) {
+    const generation = this.waitGeneration;
+    while (generation === this.waitGeneration && !signal?.aborted && !this.stop.signal.aborted) {
       const next = this.take() ?? this.inbox.get("main")?.shift();
       if (next || !this.running.size) return next;
       await this.waitForPending(signal);

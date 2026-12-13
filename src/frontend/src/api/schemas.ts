@@ -429,6 +429,7 @@ export interface ExecutionAgent {
   id: string;
   name: string;
   role: string;
+  can_message: boolean;
   blocks: ExecutionBlock[];
   metrics: ExecutionMetrics;
 }
@@ -440,11 +441,11 @@ export interface AgentLogSession {
 }
 export interface AgentLogResponse {
   state: string;
-  can_message: boolean;
   agents: Record<string, ExecutionAgent>;
 }
 
 export interface AgentMessageRequest {
+  agent_id: string;
   message: string;
 }
 

@@ -59,6 +59,16 @@ test("batch reservations are atomic and end before delivery", async () => {
   expect((await call("main", WorkspaceTool.WAIT_SUBAGENT, {})).value).toEqual({ pending: false });
 });
 
+test("user interruption leaves the assistant and its result intact", async () => {
+  const { group, replies, call } = fixture();
+  const [id] = group.spawn(["a"]);
+  const waiting = call("main", WorkspaceTool.WAIT_SUBAGENT, {});
+  group.interruptWait();
+  expect((await waiting).value).toEqual({ pending: true });
+  replies[0].resolve("A");
+  expect(await group.wait()).toMatchObject({ id, status: "completed" });
+  expect(group.take()).toBeUndefined();
+});
 test("direct mail wakes a waiter but peer broadcasts stay quiet", async () => {
   const { group, send, closed } = fixture();
   const other = fixture();

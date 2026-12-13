@@ -69,11 +69,14 @@ class AgentService:
         with self._lock:
             return copy.deepcopy(self._require_log(session_id))
 
-    def send_message(self, session_id: str, message: str) -> dict[str, Any]:
+    def send_message(
+        self, session_id: str, agent_id: str, message: str
+    ) -> dict[str, Any]:
         with self._lock:
-            if not self._require_log(session_id)["can_message"]:
+            agent = self._require_log(session_id)["agents"].get(agent_id)
+            if not agent or not agent["can_message"]:
                 raise RuntimeError("The agent does not accept messages")
-        result = self.message(session_id, message)
+        result = self.message(agent_id, message)
         if not result["accepted"]:
             raise RuntimeError(result.get("reason", "The agent rejected the message"))
         return result
@@ -84,11 +87,11 @@ class AgentService:
             if log is None:
                 return
             if event_type == AgentEventType.RUN_STARTED:
-                log.update(state="running", can_message=False)
-            elif event_type == AgentEventType.RUN_READY:
-                log["can_message"] = True
+                log["state"] = "running"
             elif event_type == AgentEventType.RUN_FINISHED:
-                log.update(state="completed", can_message=False)
+                log["state"] = "completed"
+                for member in log["agents"].values():
+                    member["can_message"] = False
             child = event_type == AgentEventType.SUBAGENT
             agent_id = data["child_id"] if child else session.id
             agent = log["agents"].get(agent_id)
@@ -99,9 +102,20 @@ class AgentService:
                     if child
                     else session.name,
                     "role": data["role"] if child else session.role,
+                    "can_message": False,
                     "blocks": [],
                     "metrics": {},
                 }
+            if child and "finished" in data:
+                agent["can_message"] = (
+                    data["finished"]
+                    and agent["role"] == "note_assistant"
+                    and agent["can_message"]
+                )
+            elif (
+                data.get("event") if child else event_type
+            ) == AgentEventType.RUN_READY:
+                agent["can_message"] = True
             if "metrics" in data:
                 agent["metrics"].update(data["metrics"])
             block = data.get("block")
@@ -338,7 +352,6 @@ class AgentService:
                 if self._sessions.get(session.id) is session:
                     self._logs[session.id] = {
                         "state": "running",
-                        "can_message": False,
                         "agents": {},
                     }
                     self._ctx.events.emit(
@@ -370,7 +383,6 @@ class AgentService:
         session = self._session(session_id)
         if session is not None and session.cancelled.is_set():
             return {"accepted": False, "reason": "Agent session is closing"}
-        # Bun owns reviewer sessions and checks admission for every exact ID.
         try:
             result = self._runtime.call(
                 IPCMethod.MESSAGE, session_id=session_id, message=message

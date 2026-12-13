@@ -1438,6 +1438,54 @@ test("failed assistants retain files and free capacity", async () => {
   }
 });
 
+test("user wakes an idle assistant within the writer run", async () => {
+  const fixture = await groupRuntime({
+    WAKE_ROOT: [
+      modelTool("spawn_subagent", { tasks: ["WAKE_JOB"] }, "spawn"),
+      modelTool("wait_subagent", {}, "first"),
+      async () => {
+        const response = await fixture.runtime.dispatch(
+          IpcMethod.MESSAGE,
+          { session_id: "wake-assistant-1", message: "NEXT" },
+          fixture.emit,
+        );
+        expect(response.accepted).toBe(true);
+        return modelTool("wait_subagent", {}, "second");
+      },
+      modelText("DONE"),
+    ],
+    WAKE_JOB: [modelText("ONE"), modelText("TWO")],
+  });
+  try {
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      { id: "wake", role: "note_writer", meta: { assistant } },
+      fixture.emit,
+    );
+    await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "wake", instruction: "WAKE_ROOT" },
+      fixture.emit,
+    );
+    expect(fixture.value("second")).toMatchObject({
+      id: "assistant-1",
+      run: 2,
+      status: "completed",
+    });
+    expect(
+      (
+        await fixture.runtime.dispatch(
+          IpcMethod.MESSAGE,
+          { session_id: "wake-assistant-1", message: "LATE" },
+          fixture.emit,
+        )
+      ).accepted,
+    ).toBe(false);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("only authorized writers can delegate", async () => {
   const fixture = await groupRuntime({
     CHUNK_JOB: [modelText("C")],

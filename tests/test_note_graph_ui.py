@@ -280,6 +280,7 @@ class LogAgent(WritingAgent):
             agents[member] = {
                 "id": member,
                 "name": address,
+                "can_message": address != "review",
                 "role": role,
                 "blocks": [
                     {"id": "1", "kind": "text", "status": "completed", "text": member}
@@ -293,10 +294,10 @@ class LogAgent(WritingAgent):
 
     def get_log(self, session_id):
         _, agents = self.logs[session_id]
-        return {"state": "running", "can_message": True, "agents": agents}
+        return {"state": "running", "agents": agents}
 
-    def send_message(self, session_id, message):
-        self.messages.append((session_id, message))
+    def send_message(self, session_id, agent_id, message):
+        self.messages.append((session_id, agent_id, message))
         return {"accepted": True}
 
 
@@ -469,6 +470,8 @@ def test_log_navigation(reader_page, logs, tmp_path):
     for address in ("review", "assistant-1", "assistant-2"):
         _select(page, "member", f"run-a-{address}")
         assert _active_log(page, "run-a", address) == [f"agent:run-a:run-a-{address}"]
+        if address == "review":
+            page.locator(".execution-composer").wait_for(state="detached")
     page.locator(".agent-log").screenshot(path=tmp_path / "assistant.png")
     page.go_back()
     _active_log(page, "run-a", "assistant-1")
@@ -480,7 +483,7 @@ def test_log_navigation(reader_page, logs, tmp_path):
     with page.expect_response("**/api/agent/logs/run-a/message") as sent:
         page.locator('.execution-composer [type="submit"]').click()
     assert sent.value.ok
-    assert agent.messages == [("run-a", "m1")]
+    assert agent.messages == [("run-a", "run-a-assistant-2", "m1")]
     _open_writer(page)
     keys = ["agent:run-a:run-a-assistant-2", "agent:run-a:run-a"]
     assert _active_log(page, "run-a") == keys

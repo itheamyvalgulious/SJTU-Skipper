@@ -512,7 +512,11 @@ def create_app(runtime: Runtime) -> FastAPI:
     def agent_message(session_id: str, req: AgentMessageRequest) -> Any:
         _safe_component(session_id)
         return _call(
-            _service(runtime, "agent"), "send_message", session_id, req.message
+            _service(runtime, "agent"),
+            "send_message",
+            session_id,
+            req.agent_id,
+            req.message,
         )
 
     @app.api_route("/api/media", methods=["GET", "HEAD"])

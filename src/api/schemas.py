@@ -392,6 +392,7 @@ class ExecutionAgent(APIModel):
     id: str
     name: str
     role: str
+    can_message: bool
     blocks: list[ExecutionBlock] = Field(default_factory=list)
     metrics: dict[str, Any] = Field(default_factory=dict)
 
@@ -405,11 +406,11 @@ class AgentLogSession(APIModel):
 
 class AgentLogResponse(APIModel):
     state: str
-    can_message: bool
     agents: dict[str, ExecutionAgent] = Field(default_factory=dict)
 
 
 class AgentMessageRequest(APIModel):
+    agent_id: str
     message: str
 
 

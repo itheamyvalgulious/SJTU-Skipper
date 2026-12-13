@@ -49,6 +49,25 @@ def test_agent_session_logs(tmp_path):
                 data.update(event=name, child_id=f"{root}-{address}", role=role)
                 name = "agent.subagent"
             yield {"type": "event", "name": name, "data": data}
+            if address != "main":
+                yield {
+                    "type": "event",
+                    "name": name,
+                    "data": {
+                        "child_id": f"{root}-{address}",
+                        "role": role,
+                        "event": "agent.run.ready",
+                    },
+                }
+        yield {
+            "type": "event",
+            "name": "agent.subagent",
+            "data": {
+                "child_id": root + "-assistant-1",
+                "role": "note_assistant",
+                "finished": True,
+            },
+        }
         yield {"type": "event", "name": "agent.run.ready", "data": {}}
         yield {"type": "result", "result": {}}
 
@@ -65,11 +84,20 @@ def test_agent_session_logs(tmp_path):
         ).id
         other = agent.create_session("other", class_id="B", meta=meta).id
         url = f"{base}/{root}"
-        payload = {"message": "m"}
+        payload = {"agent_id": root, "message": "m"}
 
         def observe(event):
             if event.type == AgentEventType.RUN_READY:
-                assert client.post(url + "/message", json=payload).json()["accepted"]
+                for target in (root, root + "-review", root + "-assistant-1"):
+                    assert client.post(
+                        url + "/message", json={**payload, "agent_id": target}
+                    ).json()["accepted"]
+                assert (
+                    client.post(
+                        url + "/message", json={**payload, "agent_id": other}
+                    ).status_code
+                    == 409
+                )
 
         assert agent.run(root, "x", on_event=observe).error is None
         assert client.get(base).json() == [
@@ -77,7 +105,7 @@ def test_agent_session_logs(tmp_path):
             {"session_id": root, "class_id": "A", **meta},
         ]
         log = client.get(url).json()
-        assert set(log) == {"state", "can_message", "agents"}
+        assert not any(a["can_message"] for a in log["agents"].values())
         assert {
             key: value["blocks"][0]["text"] for key, value in log["agents"].items()
         } == {
@@ -87,7 +115,8 @@ def test_agent_session_logs(tmp_path):
         }
         assert client.post(url + "/message", json=payload).status_code == 409
         assert [args for method, args in sdk.calls if method == IPCMethod.MESSAGE] == [
-            {"session_id": root, **payload}
+            {"session_id": target, "message": "m"}
+            for target in (root, root + "-review", root + "-assistant-1")
         ]
         agent.close(root)
         assert client.get(url).status_code == 404

@@ -3,7 +3,12 @@ import { Bot, Brain, ChevronRight, MessageSquare, Send, ShieldCheck, Terminal } 
 import AppButton from "./AppButton.vue";
 import { computed, nextTick, ref, useId, watch } from "vue";
 import { ApiError, requestJson } from "../api/client";
-import type { AgentLogResponse, ExecutionBlock, ExecutionMetrics } from "../api/schemas";
+import type {
+  AgentLogResponse,
+  AgentMessageRequest,
+  ExecutionBlock,
+  ExecutionMetrics,
+} from "../api/schemas";
 import { useViewUpdates } from "../core/viewUpdates";
 import MarkdownView from "./MarkdownView.vue";
 import AppSelect from "./AppSelect.vue";
@@ -23,7 +28,6 @@ const message = ref("");
 const error = ref("");
 const sendError = ref("");
 const busy = ref(false);
-const canMessage = computed(() => log.value?.can_message);
 const sessionOptions = computed(() => {
   const labels = new Set<string>();
   const duplicates = new Set<string>();
@@ -139,6 +143,10 @@ watch(log, async () => {
   if (followOutput && entries.value) entries.value.scrollTop = entries.value.scrollHeight;
 });
 watch(selectedAgentId, async () => {
+  submission++;
+  message.value = "";
+  busy.value = false;
+  sendError.value = "";
   followOutput = true;
   await nextTick();
   if (entries.value) entries.value.scrollTop = entries.value.scrollHeight;
@@ -178,7 +186,8 @@ async function refresh() {
   }
 }
 async function sendMessage() {
-  if (!canMessage.value || !message.value.trim() || busy.value) return;
+  const recipient = selectedAgent.value;
+  if (!recipient?.can_message || !message.value.trim() || busy.value) return;
   const id = props.sessionId;
   const sequence = ++submission;
   const draft = message.value;
@@ -188,7 +197,7 @@ async function sendMessage() {
     const result = await requestJson<{ accepted: boolean; reason?: string }>(
       "POST",
       `/api/agent/logs/${encodeURIComponent(id)}/message`,
-      { message: draft.trim() },
+      { agent_id: recipient.id, message: draft.trim() } satisfies AgentMessageRequest,
     );
     if (sequence !== submission || id !== props.sessionId) return;
     if (!result.accepted) throw new Error(result.reason || "消息未送达．");
@@ -335,8 +344,12 @@ watch(
       </section>
       <p v-if="!selectedAgent" class="empty-state">暂无所选 Agent 的日志．</p>
     </section>
-    <form v-if="canMessage" class="execution-composer" @submit.prevent="sendMessage">
-      <label :for="messageId">发送给根 Agent</label>
+    <form
+      v-if="selectedAgent?.can_message"
+      class="execution-composer"
+      @submit.prevent="sendMessage"
+    >
+      <label :for="messageId">发送给 {{ selectedAgent.name }}</label>
       <textarea
         :id="messageId"
         v-model="message"

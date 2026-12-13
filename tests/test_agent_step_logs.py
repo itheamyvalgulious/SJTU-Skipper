@@ -46,13 +46,15 @@ def test_agent_step_log_exists_only_until_close(tmp_path):
 
         def on_event(event):
             if event.type == AgentEventType.RUN_READY:
-                admission.append(agent.get_log(session.id)["can_message"])
+                admission.append(
+                    agent.get_log(session.id)["agents"][session.id]["can_message"]
+                )
 
         assert agent.run(session.id, "Write notes", on_event=on_event).error is None
         log = agent.get_log(session.id)
         assert admission == [True]
         assert log["state"] == "completed"
-        assert log["can_message"] is False
+        assert log["agents"][session.id]["can_message"] is False
         assert log["agents"][session.id]["blocks"] == [final_block]
         restarted = AgentService(agent._ctx)
         with pytest.raises(KeyError):
@@ -61,7 +63,7 @@ def test_agent_step_log_exists_only_until_close(tmp_path):
         with pytest.raises(KeyError):
             agent.get_log(session.id)
         with pytest.raises(KeyError):
-            agent.send_message(session.id, "Change it")
+            agent.send_message(session.id, session.id, "Change it")
         assert set(tmp_path.rglob("*")) == files_before
     finally:
         runtime.stop()

@@ -162,6 +162,7 @@ const FILE_TOOLS = new Set<string>([
   WorkspaceTool.EDIT,
 ]);
 interface Conversation {
+  owner?: Conversation;
   run?: RunControl;
   closing?: Promise<void>;
   session: AgentSession;
@@ -235,6 +236,12 @@ export class Runtime {
     const control = conversation?.run;
     const text = params.message;
     if (!text.trim()) return { accepted: false, reason: MessageRejectionReason.EMPTY };
+    if (
+      !control &&
+      conversation?.owner?.run?.acceptingMessages &&
+      conversation.group?.wake(conversation.self, text)
+    )
+      return { accepted: true };
     if (!conversation || !control?.acceptingMessages || control.cancelled || conversation.closing)
       return { accepted: false, reason: MessageRejectionReason.INACTIVE };
     ++control.generation;
@@ -248,6 +255,7 @@ export class Runtime {
       if (control.cancelled) return { accepted: false, reason: MessageRejectionReason.INACTIVE };
       if (admitted) void this.abortTurn(conversation, control);
       else control.inbox.push(text);
+      if (conversation.self === "main") conversation.group?.interruptWait();
       control.notification.resolve();
       return { accepted: true };
     });
@@ -1556,6 +1564,7 @@ export class Runtime {
       }
       this.sessions.set(id, {
         session: result.session,
+        owner: child?.owner,
         role,
         compactionError,
         workspace,
