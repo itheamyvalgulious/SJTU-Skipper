@@ -298,7 +298,7 @@ class AuthService:
         try:
             token = jwt.decode(raw_token, self._token_key, registry=_TOKEN_JWE)
             _TOKEN_CLAIMS.validate(token.claims)
-        except JoseError:
+        except (JoseError, ValueError):
             return None
         user = self.db.get_user(token.claims["sub"])
         if user is None or user["status"] != "active":

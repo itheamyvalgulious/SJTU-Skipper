@@ -297,3 +297,18 @@ def test_canvas_user_has_no_default_course(tmp_path: Path) -> None:
             assert tree["tree"] == []
     finally:
         rt.stop()
+
+
+def test_malformed_or_legacy_session_cookie_returns_401(tmp_path: Path) -> None:
+    client, rt = _make_email_app(tmp_path)
+    try:
+        assert rt.auth.authenticate_token("legacy-non-jwe-cookie") is None
+        assert rt.auth.authenticate_token("a.b.c") is None
+        with client:
+            resp = client.get(
+                "/api/bootstrap",
+                cookies={SESSION_COOKIE_NAME: "legacy-non-jwe-cookie"},
+            )
+            assert resp.status_code == 401
+    finally:
+        rt.stop()
