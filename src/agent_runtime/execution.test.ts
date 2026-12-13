@@ -84,6 +84,41 @@ test("streams reasoning and write arguments before execution", () => {
   stop();
 });
 
+test("execution updates and results exclude tool images without changing the tool result", () => {
+  let receive: (event: object) => void = () => {};
+  const results: unknown[] = [];
+  const session = {
+    getContextUsage: () => undefined,
+    subscribe: (callback: typeof receive) => {
+      receive = callback;
+      return () => {};
+    },
+  } as AgentSession;
+  const stop = observeExecution(
+    session,
+    (_, { block }) => {
+      if (block) results.push(block.result);
+    },
+    "writer",
+  );
+  const text = { type: "text", text: "Frame 3" };
+  const details = { timestamp_ms: 123 };
+  const image = { type: "image", data: "cGl4ZWxz", mimeType: "image/png" };
+  const result = { content: [image, text], details };
+  const event = { toolName: "get_video_frame", toolCallId: "frame" };
+  try {
+    receive({ ...event, type: "tool_execution_update", partialResult: result });
+    receive({ ...event, type: "tool_execution_end", result });
+    expect(results).toEqual([
+      { content: [text], details },
+      { content: [text], details },
+    ]);
+    expect(result.content).toEqual([image, text]);
+  } finally {
+    stop();
+  }
+});
+
 test("run block IDs remain distinct and interrupted blocks finish", () => {
   let receive: (event: object) => void = () => {};
   const updates: {

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sjtu-skipper"
 version = "0.2.0"
-description = "Classroom total-agent architecture: multi-user streaming input, STT, VLM, LLM, 7-step notes, semester review and web UI."
+description = "Classroom total-agent architecture: multi-user streaming input, STT, VLM, LLM, parallel note writing, semester review and web UI."
 readme = "docs/architecture.md"
 requires-python = ">=3.13"
 license = { text = "MIT" }
@@ -29,6 +29,7 @@ dependencies = [
   "opentelemetry-api>=1.30,<2.0",
   "opentelemetry-sdk>=1.30,<2.0",
   "opentelemetry-exporter-otlp-proto-http>=1.30,<2.0",
+  "av",
 ]
 
 [project.optional-dependencies]

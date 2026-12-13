@@ -48,7 +48,7 @@ class AskPlugin(Plugin):
         self.ctx = ctx
         self._settings = ctx.require("settings")
         self._agent = ctx.require("agent")
-        self._active: set[str] = set()
+        self._active: dict[str, str] = {}
         self._lock = threading.RLock()
         self._closed = False
         for role, title in (("ask_instant", "快速问答"), ("ask_research", "研究问答")):
@@ -58,7 +58,7 @@ class AskPlugin(Plugin):
         ctx.register_service("ask", AskService(self))
         ctx.events.on("scheduler.updated", self._on_scheduler)
         ctx.scheduler.register_phase_factory(
-            "ask", lambda record: self._groups(record.class_id or record.scope.id, record)
+            "ask", lambda record: self._groups(record.scope.id, record)
         )
 
     def _on_scheduler(self, event) -> None:
@@ -71,11 +71,11 @@ class AskPlugin(Plugin):
                 or phase.get("meta", {}).get("cancelled")
             ):
                 continue
-            uid = phase.get("user_id") or require_user_id()
-            cid = phase.get("class_id") or (phase.get("scope") or {}).get("id")
-            if not cid:
+            scope = phase["scope"]
+            if scope["kind"] != "class":
                 continue
-            with user_context(uid):
+            cid = scope["id"]
+            with user_context(phase["user_id"]):
                 path = self._qa_path(cid)
                 with path_lock(path):
                     pending = any(
@@ -87,9 +87,10 @@ class AskPlugin(Plugin):
     def teardown(self) -> None:
         with self._lock:
             self._closed = True
-            active = tuple(self._active)
-        for session_id in active:
-            self._agent.cancel(session_id)
+            active = tuple(self._active.items())
+        for session_id, uid in active:
+            with user_context(uid):
+                self._agent.cancel(session_id)
 
     def _qa_path(self, class_id: str) -> Path:
         return PhaseWorkspace(self.ctx.data_dir, class_id, "ask").resolve("qa.json")
@@ -108,25 +109,31 @@ class AskPlugin(Plugin):
     ) -> dict:
         path = self._qa_path(class_id)
         with path_lock(path):
-            items = self._read(path)
-            item = next((item for item in items if item["id"] == qa_id), None)
+            item = self._update_locked(path, qa_id, values, delete=delete)
             if item is None:
                 raise KeyError(qa_id)
-            if delete:
-                removed = {qa_id}
-                while (
-                    children := {
-                        q["id"] for q in items if q.get("parent_qa_id") in removed
-                    }
-                    - removed
-                ):
-                    removed.update(children)
-                items = [q for q in items if q["id"] not in removed]
-            else:
-                item.update(values)
-            self._write(path, items)
         self.ctx.events.emit("reader.updated", class_id=class_id)
         return {"ok": True, "data": item}
+
+    def _update_locked(
+        self, path: Path, qa_id: str, values: dict, *, delete: bool = False
+    ) -> dict | None:
+        items = self._read(path)
+        item = next((item for item in items if item["id"] == qa_id), None)
+        if item is None:
+            return None
+        if delete:
+            removed = {qa_id}
+            while (
+                children := {q["id"] for q in items if q.get("parent_qa_id") in removed}
+                - removed
+            ):
+                removed.update(children)
+            items = [q for q in items if q["id"] not in removed]
+        else:
+            item.update(values)
+        self._write(path, items)
+        return item
 
     def ask(self, class_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         question = str(payload.get("question") or "").strip()
@@ -134,28 +141,21 @@ class AskPlugin(Plugin):
             raise ValueError("Question must not be empty")
         target = str(payload.get("target_path") or "")
         documents = self.ctx.require("reader").list_documents(class_id)
-        doc_lists = (documents["published"], documents["chunks"], documents["drafts"])
-        document = next(
-            (
-                doc
-                for group in doc_lists
-                for doc in group
-                if doc["path"] == target and doc["source_kind"] != "draft"
-            ),
-            None,
-        )
-        if document is None:
+        if not any(
+            doc["path"] == target
+            for group in ("published", "chunks")
+            for doc in documents[group]
+        ):
             raise ValueError("Unknown published document")
         path = self._qa_path(class_id)
+        before_limit = int(self._settings.get("ask.before_chars"))
         item = {
             "id": uuid.uuid4().hex,
             "parent_qa_id": payload.get("parent_qa_id"),
             "target_path": target,
             "anchor_quote": str(payload.get("anchor_quote") or ""),
-            "before": str(payload.get("before") or "")[
-                -max(0, int(self._settings.get("ask.before_chars"))) :
-            ]
-            if int(self._settings.get("ask.before_chars")) > 0
+            "before": str(payload.get("before") or "")[-before_limit:]
+            if before_limit > 0
             else "",
             "after": str(payload.get("after") or "")[
                 : max(0, int(self._settings.get("ask.after_chars")))
@@ -208,14 +208,14 @@ class AskPlugin(Plugin):
             if not pending:
                 return
             documents = self.ctx.require("reader").list_documents(class_id)
-            available = documents["published"] + documents["chunks"]
             targets = {item["target_path"] for item in pending}
             research = any(
                 item["intensity"] == AskIntensity.RESEARCH for item in pending
             )
             dependencies = {
                 document["phase"]
-                for document in available
+                for group in (documents["published"], documents["chunks"])
+                for document in group
                 if research or document["path"] in targets
             }
             if research:
@@ -267,8 +267,19 @@ class AskPlugin(Plugin):
             for item in pending
         )
 
+    def _save_answer(self, ctx: StepContext, path: Path, qa_id: str, **values) -> None:
+        with path_lock(path):
+            if self._update_locked(path, qa_id, values) is None:
+                return
+        self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
+
     def _run(self, ctx: StepContext) -> None:
-        cid = ctx.class_id or ctx.scope.id
+        if ctx.scope.kind != "class":
+            raise ValueError("Questions require a class scope")
+        with user_context(ctx.user_id):
+            self._answer(ctx, ctx.scope.id)
+
+    def _answer(self, ctx: StepContext, cid: str) -> None:
         path = self._qa_path(cid)
         if not ctx.is_cancelled():
             with path_lock(path):
@@ -288,13 +299,11 @@ class AskPlugin(Plugin):
             try:
                 research = item["intensity"] == AskIntensity.RESEARCH
                 docs = self.ctx.require("reader").list_documents(cid)
-                doc_lists = (docs["published"], docs["chunks"], docs["drafts"])
                 document = next(
                     doc
-                    for group in doc_lists
-                    for doc in group
+                    for group in ("published", "chunks")
+                    for doc in docs[group]
                     if doc["path"] == item["target_path"]
-                    and doc["source_kind"] != "draft"
                 )
                 ancestors = []
                 by_id = {q["id"]: q for q in items}
@@ -385,7 +394,7 @@ class AskPlugin(Plugin):
                         student_source=lambda question=item["question"]: (question,),
                         meta={"phase": ctx.phase, "step_id": ctx.step_id},
                     )
-                    self._active.add(session.id)
+                    self._active[session.id] = ctx.user_id
                 remove_cancel = ctx.on_cancel(
                     lambda session_id=session.id: self._agent.cancel(session_id)
                 )
@@ -397,31 +406,25 @@ class AskPlugin(Plugin):
                     return
                 if result.error:
                     raise RuntimeError(result.error)
-                with path_lock(path):
-                    if any(q["id"] == item["id"] for q in self._read(path)):
-                        self.update_qa(
-                            cid,
-                            item["id"],
-                            answer=result.final_message.strip(),
-                            status=QAStatus.DONE,
-                            collapsed=True,
-                        )
+                self._save_answer(
+                    ctx,
+                    path,
+                    item["id"],
+                    answer=result.final_message.strip(),
+                    status=QAStatus.DONE,
+                    collapsed=True,
+                )
             except Exception as exc:
                 self.ctx.logger.exception("Question answering failed")
                 if not ctx.is_cancelled():
-                    with path_lock(path):
-                        if any(q["id"] == item["id"] for q in self._read(path)):
-                            self.update_qa(
-                                cid,
-                                item["id"],
-                                answer=str(exc),
-                                status=QAStatus.ERROR,
-                            )
+                    self._save_answer(
+                        ctx, path, item["id"], answer=str(exc), status=QAStatus.ERROR
+                    )
             finally:
                 if session is not None:
                     self._agent.close(session.id)
                     with self._lock:
-                        self._active.discard(session.id)
+                        self._active.pop(session.id, None)
 
 
 _SETTING_SPECS: list[SettingsSpec] = [
@@ -453,7 +456,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="提问",
         section="提问上下文",
         order=30,
-        description="同一条笔记中的此前问答记录．",
+        description="同一份笔记中的历史问答．追问时只包含这条追问之前的各级问答．",
     ),
     SettingsSpec(
         key="ask.selection_chars",
@@ -473,7 +476,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="提问",
         section="回答提示词",
         order=100,
-        description="快速模式不使用工具，一次生成回答．留空时使用默认提示词．",
+        description="快速模式根据提问上下文回答，不读取笔记文件．留空时使用默认提示词．",
     ),
     SettingsSpec(
         key="ask.research_prompt",

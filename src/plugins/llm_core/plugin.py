@@ -12,9 +12,14 @@ from typing import Any
 
 from agent_runtime.client import RuntimeClient
 from core.agent_types import IPCMethod, RuntimeFrameType
+from core.byok import (
+    assert_provider_id_allowed,
+    assert_selector_allowed,
+    namespace_provider_id,
+    split_selector_thinking,
+)
 from core.context import get_current_user_id
 from core.plugin import Plugin, PluginContext
-from .byok import assert_provider_id_allowed, assert_selector_allowed, namespace_provider_id
 from integrations.opencode_go import (
     OpenCodeGoError,
     poll_device_token,
@@ -69,8 +74,18 @@ class LLMService:
     def stream(self, method: IPCMethod, **params: Any):
         return self._plugin._stream(method, **params)
 
-    def register_role(self, owner, role, title, *, input=("text",)):
-        self._runtime().register_role(owner, role, title, input=input)
+    def register_role(
+        self,
+        owner: str,
+        role: str,
+        title: str,
+        *,
+        input: tuple[str, ...] = ("text",),
+        default_selector: str | None = None,
+    ) -> None:
+        self._runtime().register_role(
+            owner, role, title, input=input, default_selector=default_selector
+        )
 
     def unregister_roles(self, owner):
         self._runtime().unregister_roles(owner)
@@ -135,7 +150,6 @@ class LLMPlugin(Plugin):
     provides = ("llm",)
 
     def __init__(self) -> None:
-        self._settings: Any = None
         self._runtime: RuntimeClient | None = None
         self._telemetry: Any = None
         self._unsubscribe_telemetry = None
@@ -143,17 +157,17 @@ class LLMPlugin(Plugin):
         self._login: LoginFlow | None = None
         self._login_status = ""
         self._ctx: PluginContext | None = None
-        self._session_byok: dict[str, bool] = {}
+        self._settings: Any = None
+        self._session_byok: dict[tuple[str, str], bool] = {}
 
     def setup(self, ctx: PluginContext) -> None:
         self._ctx = ctx
         self._settings = ctx.require("settings")
         ctx.scheduler.register_pool(self.id, "llm", "LLM", default_limit=32)
         self._telemetry = ctx.service("telemetry")
-        runtime = RuntimeClient(
+        self._runtime = RuntimeClient(
             ctx.data_dir, settings=self._settings, telemetry=self._telemetry
         )
-        self._runtime = runtime
         service = LLMService(self)
         if self._telemetry is not None:
             self._unsubscribe_telemetry = self._telemetry.on_config_change(
@@ -163,11 +177,7 @@ class LLMPlugin(Plugin):
         ctx.register_service("llm", service)
 
     def catalog(self) -> dict[str, Any]:
-        result = self._call(IPCMethod.CATALOG)
-        with self._login_lock:
-            result["login"] = self._login_state()
-            result["login_status"] = self._login_status
-        return result
+        return self._with_login_state(self._call(IPCMethod.CATALOG))
 
     def discover(self, provider: str) -> dict[str, Any]:
         uid = get_current_user_id() or "default"
@@ -228,11 +238,7 @@ class LLMPlugin(Plugin):
         return self._call(IPCMethod.LOGOUT, provider=provider)
 
     def opencode_login(self, provider: str, *, force: bool = False) -> dict[str, Any]:
-        result = self._start_login(provider, force=force)
-        with self._login_lock:
-            result["login"] = self._login_state()
-            result["login_status"] = self._login_status
-        return result
+        return self._with_login_state(self._start_login(provider, force=force))
 
     def opencode_cancel(self) -> dict[str, Any]:
         self._cancel_login()
@@ -255,36 +261,53 @@ class LLMPlugin(Plugin):
         if self._runtime is not None:
             self._runtime.close()
         self._runtime = None
+        self._session_byok.clear()
+        self._ctx = None
+        self._settings = None
 
     def _quota(self) -> Any:
         return self._ctx.service("quota") if self._ctx is not None else None
 
-    def _is_byok_for_user(self, uid: str, *, role: str = "", provider_or_model: str = "") -> bool:
-        target = str(provider_or_model or "").strip()
-        if target.startswith(f"u{uid}_"):
+    def _is_byok_for_user(
+        self, uid: str, *, role: str = "", provider_or_model: str = ""
+    ) -> bool:
+        target = provider_or_model.strip()
+        if role:
+            if self._runtime is None:
+                raise RuntimeError("The LLM runtime is unavailable")
+            selectors = self._settings.get("llm.roles", user_id=uid) or {}
+            defaults = {
+                item["id"]: item.get("default_selector", "@default")
+                for item in self._runtime.list_roles()
+            }
+            seen: set[str] = set()
+            while role not in seen:
+                seen.add(role)
+                selector = selectors.get(role, defaults.get(role, "@default"))
+                target, _ = split_selector_thinking(selector.split(",", 1)[0])
+                if target == "*":
+                    role = "default"
+                elif target.startswith("@"):
+                    role = target[1:]
+                elif target.startswith("pi/"):
+                    role = target[3:]
+                else:
+                    break
+            else:
+                return False
+            if "/" not in target:
+                return False
+        provider = target.partition("/")[0]
+        if not provider:
+            return False
+        if provider.startswith(f"u{uid}_"):
             return True
-        if "/" in target:
-            prov = target.split("/", 1)[0]
-            if prov.startswith(f"u{uid}_"):
-                return True
-        if self._settings is not None:
-            models_cfg = self._settings.get("llm.models") or {}
-            user_providers = set((models_cfg.get("providers") or {}).keys()) if isinstance(models_cfg, Mapping) else set()
-            if target and (target in user_providers or target.split("/", 1)[0] in user_providers):
-                return True
-            if role:
-                roles_cfg = self._settings.get("llm.roles") or {}
-                if isinstance(roles_cfg, Mapping):
-                    sel = str(roles_cfg.get(role) or roles_cfg.get("default") or "").strip()
-                    if sel.startswith("@"):
-                        sel = str(roles_cfg.get(sel[1:].split(":", 1)[0]) or "").strip()
-                    prov = sel.split("/", 1)[0] if "/" in sel else ""
-                    if prov:
-                        if prov.startswith(f"u{uid}_") or prov in user_providers:
-                            return True
-                        load_creds = getattr(self._runtime, "_load_saved_credentials", None)
-                        if callable(load_creds) and namespace_provider_id(uid, prov) in load_creds():
-                            return True
+        models = self._settings.get("llm.models", user_id=uid) or {}
+        if provider in (models.get("providers") or {}):
+            return True
+        if role:
+            load_creds = getattr(self._runtime, "_load_saved_credentials", None)
+            return callable(load_creds) and namespace_provider_id(uid, provider) in load_creds()
         return False
 
     def _stream(self, method: IPCMethod, **params: Any):
@@ -293,17 +316,13 @@ class LLMPlugin(Plugin):
         uid = str(params.get("user_id") or get_current_user_id() or "default")
         quota = self._quota()
         byok_guess = False
-        if method == IPCMethod.GENERATE:
-            byok_guess = self._is_byok_for_user(uid, role=str(params.get("role") or "default"))
-            if quota is not None:
-                quota.precheck_llm(user_id=uid, is_byok=byok_guess)
-        elif method == IPCMethod.CREATE_SESSION:
+        if method in (IPCMethod.GENERATE, IPCMethod.CREATE_SESSION):
             byok_guess = self._is_byok_for_user(uid, role=str(params.get("role") or "default"))
             if quota is not None:
                 quota.precheck_llm(user_id=uid, is_byok=byok_guess)
         elif method == IPCMethod.RUN:
             sid = str(params.get("session_id") or "")
-            byok_guess = self._session_byok.get(sid, False)
+            byok_guess = self._session_byok.get((uid, sid), False)
             if quota is not None:
                 quota.precheck_llm(user_id=uid, is_byok=byok_guess)
 
@@ -319,9 +338,9 @@ class LLMPlugin(Plugin):
                 if method == IPCMethod.CREATE_SESSION:
                     sid = str(params.get("id") or res.get("id") or "")
                     model_str = str(res.get("model") or "")
-                    self._session_byok[sid] = byok_guess or self._is_byok_for_user(uid, provider_or_model=model_str)
+                    self._session_byok[uid, sid] = byok_guess or self._is_byok_for_user(uid, provider_or_model=model_str)
                 elif method == IPCMethod.CLOSE_SESSION:
-                    self._session_byok.pop(str(params.get("session_id") or ""), None)
+                    self._session_byok.pop((uid, str(params.get("session_id") or "")), None)
                 elif method == IPCMethod.GENERATE and quota is not None and not res.get("error"):
                     prov = str(res.get("provider") or res.get("model") or "")
                     is_byok = byok_guess or self._is_byok_for_user(uid, provider_or_model=prov)
@@ -337,7 +356,7 @@ class LLMPlugin(Plugin):
                     )
                 elif method == IPCMethod.RUN and quota is not None and not res.get("error"):
                     sid = str(params.get("session_id") or "")
-                    is_byok = self._session_byok.get(sid, byok_guess)
+                    is_byok = self._session_byok.get((uid, sid), byok_guess)
                     quota.charge_llm_usage(
                         user_id=uid,
                         is_byok=is_byok,
@@ -369,22 +388,22 @@ class LLMPlugin(Plugin):
 
     # --------------------------------------------------------- opencode login
 
-    def _login_state(self) -> dict[str, Any] | None:
-        """What the settings page needs to finish an authorization in flight."""
-
+    def _with_login_state(self, result: dict[str, Any]) -> dict[str, Any]:
         with self._login_lock:
             login = self._login
-            if login is None:
-                return None
-            remaining = login.expires_at - time.monotonic()
-            if remaining <= 0:
-                return None
-            return {
-                "provider": login.provider,
-                "uri": login.flow.verification_uri_complete,
-                "code": login.flow.user_code,
-                "valid_for": remaining,
-            }
+            result["login"] = None
+            if (
+                login is not None
+                and (remaining := login.expires_at - time.monotonic()) > 0
+            ):
+                result["login"] = {
+                    "provider": login.provider,
+                    "uri": login.flow.verification_uri_complete,
+                    "code": login.flow.user_code,
+                    "valid_for": remaining,
+                }
+            result["login_status"] = self._login_status
+        return result
 
     def _cancel_login(self) -> None:
         with self._login_lock:
@@ -414,21 +433,18 @@ class LLMPlugin(Plugin):
                 }
             with self._login_lock:
                 login = self._login
-                active = (
+                if (
                     login is not None
                     and not force
                     and login.expires_at > time.monotonic()
-                )
-                if active and login is not None and login.provider == provider:
+                ):
                     return {
                         "ok": True,
-                        "message": "授权仍在进行．请打开授权链接并输入验证码．",
-                        "refresh": True,
-                    }
-                if active and login is not None:
-                    return {
-                        "ok": True,
-                        "message": f"{login.provider} 的授权仍在进行．请先取消授权．",
+                        "message": (
+                            "授权仍在进行．请打开授权链接并输入验证码．"
+                            if login.provider == provider
+                            else f"{login.provider} 的授权仍在进行．请先取消授权．"
+                        ),
                         "refresh": True,
                     }
                 if login is not None:

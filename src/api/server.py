@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,6 +21,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
@@ -38,6 +37,7 @@ from core.context import (
     user_context,
     user_scope_dir,
 )
+from core.events import Event
 from core.quota import QuotaExceededError
 from core.runtime import Runtime
 from core.services import ServiceNotFound
@@ -45,6 +45,7 @@ from core.services import ServiceNotFound
 from .schemas import (
     AdminCreditAdjustRequest,
     AgentLogResponse,
+    AgentLogSession,
     AgentMessageRequest,
     AskRequest,
     AuthLoginRequest,
@@ -139,18 +140,6 @@ def _stop_runtime(runtime: Runtime, timeout: float = SHUTDOWN_TIMEOUT) -> None:
         logger.warning("runtime stop still running after %ss", timeout)
 
 
-def _json(value: Any) -> Any:
-    if hasattr(value, "model_dump"):
-        return value.model_dump(mode="json")
-    if is_dataclass(value):
-        return _json(asdict(value))
-    if isinstance(value, dict):
-        return {str(k): _json(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json(v) for v in value]
-    return value
-
-
 def _call(service: Any, method: str, *args: Any, **kwargs: Any) -> Any:
     func = getattr(service, method, None)
     if func is None:
@@ -191,14 +180,6 @@ def _client_ip(request: Request) -> str:
     return "127.0.0.1"
 
 
-def _scheduler_snapshot_for_user(runtime: Runtime, user_id: str) -> Any:
-    snap_fn = runtime.scheduler.snapshot
-    sig = inspect.signature(snap_fn)
-    if "user_id" in sig.parameters:
-        return snap_fn(user_id=user_id)
-    return snap_fn()
-
-
 def _assert_scope(runtime: Runtime, scope_kind: str, scope_id: str) -> str:
     uid = require_user_id(allow_default=False)
     auth = runtime.require_auth()
@@ -222,43 +203,33 @@ def create_app(runtime: Runtime) -> FastAPI:
     lock = threading.Lock()
     event_loop: asyncio.AbstractEventLoop | None = None
 
-    def publish_to_user(target_uid: str | None, payload: dict[str, Any]) -> None:
+    def publish(event: Event) -> None:
         if event_loop is None:
             return
 
         async def send() -> None:
             with lock:
-                current = [
-                    ws
-                    for ws, ws_uid in clients.items()
-                    if target_uid is None or ws_uid == target_uid
-                ]
-            for ws in current:
+                recipients = list(clients.items())
+            if not recipients:
+                return
+            snapshots: dict[str, Any] = {}
+            target = None
+            payload = None
+            if event.type != "scheduler.updated":
+                data = dict(event.payload)
+                target = data.pop("user_id", None)
+                if target is None and event.type == "agent.log.updated":
+                    return
+                payload = jsonable_encoder(data)
+            for ws, uid in recipients:
+                if event.type == "scheduler.updated":
+                    if uid not in snapshots:
+                        snapshots[uid] = runtime.scheduler.user_snapshot(uid).model_dump(mode="json")
+                    payload = snapshots[uid]
+                elif target is not None and target != uid:
+                    continue
                 try:
-                    await ws.send_json(payload)
-                except (WebSocketDisconnect, OSError, RuntimeError):
-                    with lock:
-                        clients.pop(ws, None)
-
-        asyncio.run_coroutine_threadsafe(send(), event_loop)
-
-    def publish_scheduler_state() -> None:
-        if event_loop is None:
-            return
-
-        async def send() -> None:
-            with lock:
-                entries = list(clients.items())
-            by_user: dict[str, Any] = {}
-            for ws, ws_uid in entries:
-                if ws_uid not in by_user:
-                    by_user[ws_uid] = _json(
-                        _scheduler_snapshot_for_user(runtime, ws_uid)
-                    )
-                try:
-                    await ws.send_json(
-                        {"type": "scheduler.updated", "payload": by_user[ws_uid]}
-                    )
+                    await ws.send_json({"type": event.type, "payload": payload})
                 except (WebSocketDisconnect, OSError, RuntimeError):
                     with lock:
                         clients.pop(ws, None)
@@ -278,37 +249,19 @@ def create_app(runtime: Runtime) -> FastAPI:
         if owns:
             runtime.start()
         subscriptions = [
-            runtime.bus.on(
+            runtime.bus.on(topic, publish, plugin_id="server")
+            for topic in (
                 "scheduler.updated",
-                lambda _event: publish_scheduler_state(),
-                plugin_id="server",
+                "scheduler.progress",
+                "agent.log.updated",
+                "reader.updated",
+                "stt.updated",
+                "vlm.updated",
+                "settings.updated",
+                "quota.updated",
+                "toast",
             )
         ]
-        for topic, event_type in (
-            ("scheduler.progress", "scheduler.progress"),
-            ("agent.log.updated", "agent.log.updated"),
-            ("reader.updated", "reader.updated"),
-            ("stt.updated", "stt.updated"),
-            ("vlm.updated", "vlm.updated"),
-            ("settings.updated", "settings.updated"),
-            ("quota.updated", "quota.updated"),
-            ("toast", "toast"),
-        ):
-
-            def _make_handler(t: str):
-                def _handle(event: Any) -> None:
-                    raw_payload = dict(event.payload)
-                    target_uid = raw_payload.pop("user_id", None)
-                    publish_to_user(
-                        str(target_uid) if target_uid is not None else None,
-                        {"type": t, "payload": _json(raw_payload)},
-                    )
-
-                return _handle
-
-            subscriptions.append(
-                runtime.bus.on(topic, _make_handler(event_type), plugin_id="server")
-            )
         try:
             yield
         finally:
@@ -475,31 +428,25 @@ def create_app(runtime: Runtime) -> FastAPI:
         return {
             "plugins": list(runtime.plugins.loaded),
             "classes": classes,
-            "scheduler": _json(_scheduler_snapshot_for_user(runtime, uid)),
+            "scheduler": runtime.scheduler.user_snapshot(uid).model_dump(mode="json"),
             "user": user,
             "credits": runtime.quota.get_balances(uid),
         }
 
     @app.get("/api/scheduler/state", response_model=SchedulerState)
     def scheduler_state() -> Any:
-        uid = require_user_id(allow_default=False)
-        return _json(_scheduler_snapshot_for_user(runtime, uid))
+        return runtime.scheduler.user_snapshot(require_user_id(allow_default=False)).model_dump(mode="json")
 
     @app.post("/api/scheduler/phases/reorder", response_model=SchedulerState)
     def reorder(req: ReorderPhasesRequest) -> Any:
-        uid = require_user_id(allow_default=False)
-        for item in req.order:
-            if item.user_id is not None and item.user_id != uid:
-                raise HTTPException(status_code=403, detail="无权调整其他用户的任务顺序。")
-        _call(runtime.scheduler, "reorder_phases", req.order)
-        return _json(_scheduler_snapshot_for_user(runtime, uid))
+        return _call(runtime.scheduler, "reorder_phases", req.order).model_dump(mode="json")
 
     @app.post("/api/scheduler/phases/{class_id}/{phase}/cancel")
     def cancel_phase(class_id: str, phase: str) -> Any:
         _safe_component(class_id)
         _safe_component(phase)
         _assert_scope(runtime, "class", class_id)
-        return _json(_call(runtime.scheduler, "cancel_phase", class_id, phase))
+        return _call(runtime.scheduler, "cancel_phase", class_id, phase)
 
     @app.post("/api/scheduler/scopes/{scope_kind}/{scope_id}/phases/{phase}/cancel")
     def cancel_scoped_phase(scope_kind: str, scope_id: str, phase: str) -> Any:
@@ -508,15 +455,13 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(scope_id)
         _safe_component(phase)
         _assert_scope(runtime, scope_kind, scope_id)
-        return _json(
-            _call(
+        return _call(
                 runtime.scheduler,
                 "cancel_phase",
                 scope_id,
                 phase,
                 scope_kind=scope_kind,
             )
-        )
 
     @app.delete("/api/scheduler/classes/{class_id}/phases/{phase}/output")
     def clear_output(class_id: str, phase: str) -> dict[str, bool]:
@@ -554,7 +499,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def input_tree() -> Any:
-        return _json(_call(_service(runtime, "input"), "get_tree"))
+        return _call(_service(runtime, "input"), "get_tree")
 
     @app.post(
         "/api/input/refresh",
@@ -562,7 +507,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def input_refresh() -> Any:
-        return _json(_call(_service(runtime, "input"), "refresh_tree"))
+        return _call(_service(runtime, "input"), "refresh_tree")
 
     @app.get(
         "/api/input/courses/{course_id}/classes",
@@ -572,15 +517,13 @@ def create_app(runtime: Runtime) -> FastAPI:
     def input_course_classes(course_id: str) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
-        return _json(_call(_service(runtime, "input"), "get_course_classes", course_id))
+        return _call(_service(runtime, "input"), "get_course_classes", course_id)
 
     @app.get("/api/input/classes/{class_id}")
     def input_class(class_id: str, resolve_media: bool = True) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _json(
-            _call(_service(runtime, "input"), "get_class", class_id, resolve_media)
-        )
+        return _call(_service(runtime, "input"), "get_class", class_id, resolve_media)
 
     @app.get("/api/input/classes/{class_id}/media")
     def input_local_media(class_id: str, part: int = 0) -> FileResponse:
@@ -600,19 +543,15 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=404, detail="Media file not found")
         return FileResponse(media)
 
-    @app.post("/api/input/classes/{class_id}/start")
-    def input_start(class_id: str, req: StartClassRequest) -> Any:
+    @app.post("/api/prepare/classes/{class_id}/start")
+    def prepare_start(class_id: str, req: StartClassRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _json(
-            _call(_service(runtime, "input"), "start_class", class_id, req.auto_note)
-        )
+        return _call(_service(runtime, "prepare"), "start_class", class_id, req.auto_note)
 
-    @app.post("/api/input/manual")
-    def input_manual(req: ManualSourceRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "input"), "create_manual", **req.model_dump())
-        )
+    @app.post("/api/prepare/manual")
+    def prepare_manual(req: ManualSourceRequest) -> Any:
+        return _call(_service(runtime, "prepare"), "create_manual", **req.model_dump())
 
     # ---------------------------------------------- Reader / Notes / Ask / Feeds
 
@@ -626,11 +565,9 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=400, detail="invalid scope_kind")
         _safe_component(class_id)
         _assert_scope(runtime, scope_kind, class_id)
-        reader = _service(runtime, "reader")
-        sig = inspect.signature(reader.list_documents)
-        if "scope_kind" in sig.parameters:
-            return _json(_call(reader, "list_documents", class_id, scope_kind=scope_kind))
-        return _json(_call(reader, "list_documents", class_id))
+        return _call(
+            _service(runtime, "reader"), "list_documents", class_id, scope_kind=scope_kind
+        )
 
     @app.get("/api/reader/content", response_model=DocumentContentResponse)
     def content(
@@ -645,22 +582,24 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=400, detail="invalid scope_kind")
         _safe_component(class_id)
         _assert_scope(runtime, scope_kind, class_id)
-        reader = _service(runtime, "reader")
-        sig = inspect.signature(reader.get_content)
-        kwargs: dict[str, Any] = {"step_id": step_id}
-        if "scope_kind" in sig.parameters:
-            kwargs["scope_kind"] = scope_kind
-        return _json(
-            _call(reader, "get_content", class_id, source_kind, phase, path, **kwargs)
+        return _call(
+            _service(runtime, "reader"),
+            "get_content",
+            class_id,
+            source_kind,
+            phase,
+            path,
+            step_id=step_id,
+            scope_kind=scope_kind,
         )
 
     @app.get("/api/manim")
     def manim_lectures() -> Any:
-        return _json(_call(_service(runtime, "manim-video"), "list_lectures"))
+        return _call(_service(runtime, "manim-video"), "list_lectures")
 
     @app.post("/api/manim/{lecture_id}/generate")
     def manim_generate(lecture_id: str) -> Any:
-        return _json(_call(_service(runtime, "manim-video"), "start", lecture_id))
+        return _call(_service(runtime, "manim-video"), "start", lecture_id)
 
     @app.get("/api/manim/{lecture_id}/media/{name}")
     def manim_media(lecture_id: str, name: str) -> FileResponse:
@@ -672,47 +611,43 @@ def create_app(runtime: Runtime) -> FastAPI:
     def generate_notes(class_id: str, req: NoteGenerateRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _json(
-            _call(_service(runtime, "notes"), "generate", class_id, **req.model_dump())
-        )
+        return _call(_service(runtime, "notes"), "generate", class_id, **req.model_dump())
 
     @app.post("/api/ask/{class_id}")
     def ask(class_id: str, req: AskRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _json(_call(_service(runtime, "ask"), "ask", class_id, req.model_dump()))
+        return _call(_service(runtime, "ask"), "ask", class_id, req.model_dump())
 
     @app.post("/api/ask/{class_id}/{qa_id}/collapse")
     def collapse(class_id: str, qa_id: str, req: CollapseRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _json(
-            _call(
+        return _call(
                 _service(runtime, "ask"),
                 "toggle_collapse",
                 class_id,
                 qa_id,
                 req.collapsed,
             )
-        )
 
     @app.delete("/api/ask/{class_id}/{qa_id}")
     def delete_qa(class_id: str, qa_id: str) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _json(_call(_service(runtime, "ask"), "delete_qa", class_id, qa_id))
+        return _call(_service(runtime, "ask"), "delete_qa", class_id, qa_id)
 
     @app.get("/api/stt/{class_id}", response_model=STTFeedResponse)
     def stt_feed(class_id: str) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _json(_call(_service(runtime, "stt"), "get_feed", class_id))
+        return _call(_service(runtime, "stt"), "get_feed", class_id)
 
     @app.get("/api/vlm/{class_id}", response_model=VLMFeedResponse)
     def vlm_feed(class_id: str) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _json(_call(_service(runtime, "vlm"), "get_feed", class_id))
+        return _call(_service(runtime, "vlm"), "get_feed", class_id)
 
     # --------------------------------------------- Semester Review & Materials
 
@@ -723,26 +658,24 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
         instruction = req.instruction if req is not None else None
-        return _json(
-            _call(
+        return _call(
                 _service(runtime, "semester"),
                 "generate",
                 course_id,
                 instruction=instruction,
             )
-        )
 
     @app.get("/api/courses/{course_id}/semester-review")
     def get_semester_review_status(course_id: str) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
-        return _json(_call(_service(runtime, "semester"), "status", course_id))
+        return _call(_service(runtime, "semester"), "status", course_id)
 
     @app.get("/api/courses/{course_id}/materials")
     def list_course_materials(course_id: str) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
-        return _json(_call(_service(runtime, "semester"), "list_materials", course_id))
+        return _call(_service(runtime, "semester"), "list_materials", course_id)
 
     @app.post("/api/courses/{course_id}/materials")
     async def upload_course_material(
@@ -752,29 +685,25 @@ def create_app(runtime: Runtime) -> FastAPI:
         _assert_scope(runtime, "course", course_id)
         raw_bytes = await file.read()
         filename = file.filename or "material.txt"
-        return _json(
-            _call(
+        return _call(
                 _service(runtime, "semester"),
                 "upload_material",
                 course_id,
                 filename,
                 raw_bytes,
             )
-        )
 
     @app.delete("/api/courses/{course_id}/materials/{filename}")
     def delete_course_material(course_id: str, filename: str) -> Any:
         _safe_component(course_id)
         _safe_component(filename)
         _assert_scope(runtime, "course", course_id)
-        return _json(
-            _call(
+        return _call(
                 _service(runtime, "semester"),
                 "delete_material",
                 course_id,
                 filename,
             )
-        )
 
     # ------------------------------------------------------------ Settings/LLM
 
@@ -802,7 +731,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def llm_catalog() -> Any:
-        return _json(_call(_service(runtime, "llm"), "catalog"))
+        return _call(_service(runtime, "llm"), "catalog")
 
     @app.put(
         "/api/llm/configuration",
@@ -810,9 +739,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def llm_configure(req: LLMConfigurationRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "llm"), "configure", req.models, req.roles)
-        )
+        return _call(_service(runtime, "llm"), "configure", req.models, req.roles)
 
     @app.post(
         "/api/llm/providers",
@@ -839,7 +766,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_unset=True,
     )
     def llm_discover(req: LLMProviderRequest) -> Any:
-        return _json(_call(_service(runtime, "llm"), "discover", req.provider))
+        return _call(_service(runtime, "llm"), "discover", req.provider)
 
     @app.put(
         "/api/llm/models",
@@ -862,32 +789,28 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.post("/api/llm/credentials")
     def llm_credentials(req: LLMCredentialsRequest) -> Any:
-        return _json(
-            _call(
-                _service(runtime, "llm"), "set_credentials", req.provider, req.api_key
-            )
+        return _call(
+            _service(runtime, "llm"), "set_credentials", req.provider, req.api_key
         )
 
     @app.delete("/api/llm/credentials/{provider}")
     def llm_credentials_delete(provider: str) -> Any:
-        return _json(_call(_service(runtime, "llm"), "delete_credentials", provider))
+        return _call(_service(runtime, "llm"), "delete_credentials", provider)
 
     @app.post("/api/llm/opencode/login", response_model=LLMLoginResponse)
     def llm_login(req: LLMLoginRequest, request: Request) -> Any:
         _require_admin(request)
-        return _json(
-            _call(
+        return _call(
                 _service(runtime, "llm"),
                 "opencode_login",
                 req.provider,
                 force=req.force,
             )
-        )
 
     @app.delete("/api/llm/opencode/login", response_model=LLMLoginResponse)
     def llm_login_cancel(request: Request) -> Any:
         _require_admin(request)
-        return _json(_call(_service(runtime, "llm"), "opencode_cancel"))
+        return _call(_service(runtime, "llm"), "opencode_cancel")
 
     # ------------------------------------------------- Learning & Preferences
 
@@ -895,7 +818,7 @@ def create_app(runtime: Runtime) -> FastAPI:
     def learning_get(q: str = "") -> Any:
         service = _service(runtime, "learning")
         if q.strip():
-            return _json(_call(service, "search", q))
+            return _call(service, "search", q)
         return [
             {
                 "id": record.id,
@@ -908,90 +831,56 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.post("/api/learning")
     def learning_put(req: LearningUpsertRequest) -> Any:
-        return _json(_call(_service(runtime, "learning"), "upsert", **req.model_dump()))
+        return _call(_service(runtime, "learning"), "upsert", **req.model_dump())
 
     @app.delete("/api/learning/{record_id}")
     def learning_delete(record_id: int) -> Any:
-        return _json(_call(_service(runtime, "learning"), "delete", record_id))
+        return _call(_service(runtime, "learning"), "delete", record_id)
 
     @app.post("/api/learning/rebuild")
     def learning_rebuild() -> Any:
-        return _json(_call(_service(runtime, "learning"), "rebuild"))
+        return _call(_service(runtime, "learning"), "rebuild")
 
     @app.get("/api/preferences")
     def preferences_get() -> Any:
-        return _json(_call(_service(runtime, "preference"), "list_all"))
+        return _call(_service(runtime, "preference"), "list_all")
 
     @app.post("/api/preferences")
     def preferences_post(req: PreferenceCreateRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "preference"), "create", **req.model_dump())
-        )
+        return _call(_service(runtime, "preference"), "create", **req.model_dump())
 
     @app.post("/api/preferences/{pref_id}/resolve")
     def preferences_resolve(pref_id: str, req: PreferenceResolveRequest) -> Any:
-        return _json(
-            _call(_service(runtime, "preference"), "resolve", pref_id, req.accept)
-        )
+        return _call(_service(runtime, "preference"), "resolve", pref_id, req.accept)
 
     @app.delete("/api/preferences/{pref_id}")
     def preferences_delete(pref_id: str) -> Any:
-        return _json(_call(_service(runtime, "preference"), "delete", pref_id))
+        return _call(_service(runtime, "preference"), "delete", pref_id)
 
     # ---------------------------------------------------- Agent Logs & Media
 
+    @app.get("/api/agent/logs", response_model=list[AgentLogSession])
+    def agent_logs() -> Any:
+        return _call(_service(runtime, "agent"), "list_logs")
+
     @app.get(
-        "/api/agent/logs/{class_id}/{phase}/{step_id}",
+        "/api/agent/logs/{session_id}",
         response_model=AgentLogResponse,
         response_model_exclude_none=True,
     )
-    def agent_logs(
-        class_id: str, phase: str, step_id: str, scope_kind: str = "class"
-    ) -> Any:
-        if scope_kind not in {"class", "course"}:
-            raise HTTPException(status_code=400, detail="invalid scope_kind")
-        _safe_component(class_id)
-        _safe_component(phase)
-        _safe_component(step_id)
-        _assert_scope(runtime, scope_kind, class_id)
-        agent = _service(runtime, "agent")
-        sig = inspect.signature(agent.get_log)
-        if "scope_kind" in sig.parameters:
-            return _json(
-                _call(agent, "get_log", class_id, phase, step_id, scope_kind=scope_kind)
-            )
-        return _json(_call(agent, "get_log", class_id, phase, step_id))
+    def agent_log(session_id: str) -> Any:
+        _safe_component(session_id)
+        return _call(_service(runtime, "agent"), "get_log", session_id)
 
-    @app.post("/api/agent/logs/{class_id}/{phase}/{step_id}/message")
-    def agent_message(
-        class_id: str,
-        phase: str,
-        step_id: str,
-        req: AgentMessageRequest,
-        scope_kind: str = "class",
-    ) -> Any:
-        if scope_kind not in {"class", "course"}:
-            raise HTTPException(status_code=400, detail="invalid scope_kind")
-        _safe_component(class_id)
-        _safe_component(phase)
-        _safe_component(step_id)
-        _assert_scope(runtime, scope_kind, class_id)
-        agent = _service(runtime, "agent")
-        sig = inspect.signature(agent.send_message)
-        if "scope_kind" in sig.parameters:
-            return _json(
-                _call(
-                    agent,
-                    "send_message",
-                    class_id,
-                    phase,
-                    step_id,
-                    req.message,
-                    scope_kind=scope_kind,
-                )
-            )
-        return _json(
-            _call(agent, "send_message", class_id, phase, step_id, req.message)
+    @app.post("/api/agent/logs/{session_id}/message")
+    def agent_message(session_id: str, req: AgentMessageRequest) -> Any:
+        _safe_component(session_id)
+        return _call(
+            _service(runtime, "agent"),
+            "send_message",
+            session_id,
+            req.agent_id,
+            req.message,
         )
 
     @app.api_route("/api/media", methods=["GET", "HEAD"])
@@ -1045,31 +934,36 @@ def create_app(runtime: Runtime) -> FastAPI:
             or "\0" in subpath
         ):
             raise HTTPException(status_code=404, detail="file not found")
-        root = (
-            user_scope_dir(runtime.data_dir, scope_kind, class_id, uid)
-            / "phases"
-            / phase
-        ).resolve()
-        path = (root / subpath).resolve()
+        relative = Path(subpath)
+        graph = (
+            phase == "note"
+            and relative.parent == Path("tikz-graphs")
+            and relative.suffix == ".svg"
+        )
+        headers = None
+        if graph:
+            headers = {
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            }
         if step_id:
-            with user_context(uid):
-                read_sig = inspect.signature(runtime.scheduler.read_draft)
-                if "scope_kind" in read_sig.parameters:
-                    data = runtime.scheduler.read_draft(
-                        class_id, phase, step_id, subpath, scope_kind=scope_kind
-                    )
-                else:
-                    data = runtime.scheduler.read_draft(
-                        class_id, phase, step_id, subpath
-                    )
+            data = runtime.scheduler.read_draft(
+                class_id, phase, step_id, subpath, user_id=uid, scope_kind=scope_kind
+            )
             if data is None:
                 raise HTTPException(status_code=404, detail="draft not found")
-            return StreamingResponse(
-                iter([data]), media_type="application/octet-stream"
+            return Response(
+                data,
+                media_type="image/svg+xml" if graph else "application/octet-stream",
+                headers=headers,
             )
+        root = (user_scope_dir(runtime.data_dir, scope_kind, class_id, uid) / "phases" / phase).resolve()
+        path = (root / subpath).resolve()
         if not str(path).startswith(str(root) + "/") or not path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
-        return FileResponse(path)
+        return FileResponse(
+            path, media_type="image/svg+xml" if graph else None, headers=headers
+        )
 
     @app.websocket("/ws")
     async def websocket(ws: WebSocket) -> None:
@@ -1091,7 +985,7 @@ def create_app(runtime: Runtime) -> FastAPI:
             await ws.send_json(
                 {
                     "type": "scheduler.updated",
-                    "payload": _json(_scheduler_snapshot_for_user(runtime, uid)),
+                    "payload": runtime.scheduler.user_snapshot(uid).model_dump(mode="json"),
                 }
             )
             await ws.send_json(

@@ -1,16 +1,16 @@
-"""Read published notes, completed chunks, and active drafts across user class & course scopes."""
+"""Read notes, chunks, and drafts for a user's class or course."""
 
 from __future__ import annotations
 
 import json
+import stat
 from pathlib import Path
 from typing import Any
 
 from core.context import require_user_id, user_scope_dir
 from core.file_access import path_lock, publication_lock
 from core.plugin import Plugin, PluginContext
-from core.scheduler.models import PhaseRecord
-from core.scheduler.workspace import normalize_rel_path
+from core.scheduler import PhaseRecord, Scope, coerce_scope
 
 
 class ReaderService:
@@ -55,22 +55,8 @@ class ReaderPlugin(Plugin):
         self.ctx = ctx
         ctx.register_service("reader", ReaderService(self))
 
-    def _matching_phases(
-        self, uid: str, scope_kind: str, scope_id: str
-    ) -> dict[str, PhaseRecord]:
-        snap = self.ctx.scheduler.snapshot()
-        matched: dict[str, PhaseRecord] = {}
-        for phase in snap.phases:
-            p_uid = getattr(phase, "user_id", uid)
-            p_scope = getattr(phase, "scope", None)
-            if p_scope is not None:
-                if p_uid == uid and p_scope.kind == scope_kind and p_scope.id == scope_id:
-                    matched[phase.phase] = phase
-            elif scope_kind == "class" and phase.class_id == scope_id:
-                matched[phase.phase] = phase
-        return matched
-
-    def _detect_visual_only(self, scope_root: Path) -> tuple[bool, str]:
+    @staticmethod
+    def _detect_visual_only(scope_root: Path) -> tuple[bool, str]:
         for candidate in (
             scope_root / "phases" / "note" / "source_meta.json",
             scope_root / "phases" / "prepare" / "stream_status.json",
@@ -93,13 +79,13 @@ class ReaderPlugin(Plugin):
     def list_documents(
         self, class_id: str, *, scope_kind: str = "class"
     ) -> dict[str, Any]:
-        scope_id = normalize_rel_path(class_id)
-        if scope_kind not in {"class", "course"}:
-            raise ValueError(f"Unsupported scope_kind: {scope_kind!r}")
-        uid = require_user_id()
-        visual_only, visual_reason = (False, "")
-        scope_root = user_scope_dir(self.ctx.data_dir, scope_kind, scope_id, uid)
-        if scope_kind == "class":
+        scope = coerce_scope(class_id, scope_kind=scope_kind)
+        return self._list_documents(require_user_id(), scope)
+
+    def _list_documents(self, uid: str, scope: Scope) -> dict[str, Any]:
+        scope_root = user_scope_dir(self.ctx.data_dir, scope.kind, scope.id, uid)
+        visual_only, visual_reason = False, ""
+        if scope.kind == "class":
             visual_only, visual_reason = self._detect_visual_only(scope_root)
 
         result: dict[str, Any] = {
@@ -109,15 +95,19 @@ class ReaderPlugin(Plugin):
             "visual_only": visual_only,
             "visual_only_reason": visual_reason,
         }
-        phases = self._matching_phases(uid, scope_kind, scope_id)
+        phases = {
+            phase.phase: phase
+            for phase in self.ctx.scheduler.user_snapshot(uid).phases
+            if phase.scope == scope
+        }
         root = scope_root / "phases"
         for phase_root in sorted(root.iterdir()) if root.is_dir() else []:
             if not phase_root.is_dir():
                 continue
             for path in sorted(phase_root.rglob("*.md")):
-                relative = path.relative_to(phase_root).as_posix()
                 if not path.name.startswith(("note_", "chunk_note_")):
                     continue
+                relative = path.relative_to(phase_root).as_posix()
                 if relative.startswith("_staging/"):
                     continue
                 kind = (
@@ -131,7 +121,7 @@ class ReaderPlugin(Plugin):
                     self._document_timing(item, path, phases.get(phase_root.name))
                 result["chunks" if kind == "chunk" else "published"].append(item)
 
-        drafts = self.ctx.data_dir / "tmp" / uid / scope_kind / scope_id
+        drafts = self.ctx.data_dir / "tmp" / uid / scope.kind / scope.id
         for phase_root in sorted(drafts.iterdir()) if drafts.is_dir() else []:
             if not phase_root.is_dir():
                 continue
@@ -139,20 +129,20 @@ class ReaderPlugin(Plugin):
                 if not step_root.is_dir():
                     continue
                 for path in sorted(step_root.rglob("*.md")):
-                    relative = path.relative_to(step_root).as_posix()
                     if not path.name.startswith(("note_", "chunk_note_")):
                         continue
+                    relative = path.relative_to(step_root).as_posix()
                     if relative.startswith(("_deps/", "_scopes/", "_staging/")):
                         continue
-                    item = self._document_item(relative, phase_root.name, "draft")
                     if (
                         relative.startswith("chunks/")
                         and (root / phase_root.name / relative).is_file()
                     ):
                         continue
+                    item = self._document_item(
+                        f"{step_root.name}/{relative}", phase_root.name, "draft"
+                    )
                     item["step_id"] = step_root.name.rsplit("-", 1)[0]
-                    item["path"] = f"{step_root.name}/{relative}"
-                    item["key"] = f"{phase_root.name}:{item['path']}"
                     self._document_timing(item, path, phases.get(phase_root.name))
                     result["drafts"].append(item)
         return result
@@ -195,6 +185,20 @@ class ReaderPlugin(Plugin):
         ]
 
     @staticmethod
+    def _graph_versions(directory: Path) -> dict[str, str]:
+        versions: dict[str, str] = {}
+        if directory.is_symlink():
+            return versions
+        for graph in directory.glob("*.svg"):
+            try:
+                info = graph.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                versions[f"tikz-graphs/{graph.name}"] = str(info.st_mtime_ns)
+        return versions
+
+    @staticmethod
     def _document_item(path: str, phase: str, kind: str) -> dict[str, Any]:
         title = Path(path).stem
         return {
@@ -215,37 +219,33 @@ class ReaderPlugin(Plugin):
         step_id: str | None = None,
         scope_kind: str = "class",
     ) -> dict[str, Any]:
-        scope_id = normalize_rel_path(class_id)
+        scope = coerce_scope(class_id, scope_kind=scope_kind)
         uid = require_user_id()
-        documents = self.list_documents(scope_id, scope_kind=scope_kind)
-        doc_lists = (
-            documents["published"],
-            documents["chunks"],
-            documents["drafts"],
-        )
-        document = next(
-            (
-                item
-                for group in doc_lists
-                for item in group
-                if item["path"] == path
-                and item["phase"] == phase
-                and item["source_kind"] == source_kind
-                and item.get("step_id") == step_id
-            ),
-            None,
-        )
-        if document is None:
+        documents = self._list_documents(uid, scope)
+        if not any(
+            item["path"] == path
+            and item["phase"] == phase
+            and item["source_kind"] == source_kind
+            and item.get("step_id") == step_id
+            for group in ("published", "chunks", "drafts")
+            for item in documents[group]
+        ):
             raise ValueError("Unknown reader document")
-        scope_root = user_scope_dir(self.ctx.data_dir, scope_kind, scope_id, uid)
+        scope_root = user_scope_dir(self.ctx.data_dir, scope.kind, scope.id, uid)
         if source_kind == "draft":
             resolved = (
-                self.ctx.data_dir / "tmp" / uid / scope_kind / scope_id / phase / path
+                self.ctx.data_dir / "tmp" / uid / scope.kind / scope.id / phase / path
             )
         else:
             resolved = scope_root / "phases" / phase / path
         with publication_lock(resolved.parent), path_lock(resolved):
             content = resolved.read_text("utf-8")
+            graph_versions = {}
+            if phase == "note" and (
+                source_kind == "published"
+                or (source_kind == "draft" and step_id == "write")
+            ):
+                graph_versions = self._graph_versions(resolved.parent / "tikz-graphs")
         qa_path = scope_root / "phases" / "ask" / "qa.json"
         qa_items = []
         if qa_path.is_file():
@@ -255,6 +255,7 @@ class ReaderPlugin(Plugin):
             qa_items = [item for item in items if item.get("target_path") == path]
         return {
             "markdown": content,
+            "graph_versions": graph_versions,
             "qa_items": qa_items,
             "readonly": source_kind == "draft",
         }

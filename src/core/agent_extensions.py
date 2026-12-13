@@ -12,7 +12,13 @@ from typing import Any
 from core.agent_types import AgentToolName
 
 ExtensionHandler = Callable[[dict[str, Any]], Any]
-_RESERVED_TOOLS = frozenset(AgentToolName) | {"request_review"}
+_RESERVED_TOOLS = frozenset(AgentToolName) | {
+    "request_review",
+    "spawn_subagent",
+    "wait_subagent",
+    "list_agents",
+    "send_message",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,16 +155,17 @@ class AgentExtensionRegistry:
                 raise ValueError(
                     f"Extension is already registered: {owner}/{extension.id}"
                 )
+            role_set = set(roles)
             for (other_owner, _), other in self._entries.items():
-                if not set(frozen.roles).intersection(other.roles):
+                if role_set.isdisjoint(other.roles):
                     continue
-                duplicate_tools = set(tools).intersection(
-                    tool.name for tool in other.tools
-                )
+                duplicate_tools = {
+                    tool.name for tool in other.tools if tool.name in tools
+                }
                 if duplicate_tools:
                     raise ValueError(f"Duplicate tool name: {min(duplicate_tools)}")
-                if owner == other_owner and set(hooks).intersection(
-                    hook.id for hook in other.completion_hooks
+                if owner == other_owner and any(
+                    hook.id in hooks for hook in other.completion_hooks
                 ):
                     raise ValueError(f"Duplicate completion hook ID for owner: {owner}")
             self._entries[key] = frozen

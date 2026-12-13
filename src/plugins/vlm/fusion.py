@@ -37,7 +37,7 @@ def fuse_frames(
     min_persistence: int | None = None,
 ) -> np.ndarray:
     """Fuse a window of grayscale video frames into one clean blackboard image."""
-    fused, _ = fuse_frames_with_features(
+    fused, _ = _fuse_impl(
         frames,
         crop=crop,
         max_width=max_width,
@@ -56,16 +56,14 @@ def fuse_frames_with_features(
     min_persistence: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Fuse frames and return ``(fused_uint8, chalk_grid_features)``."""
-    if len(frames) < 3:
-        raise ValueError("at least 3 frames are required for fusion")
-
-    return _fuse_impl(
+    fused, mask = _fuse_impl(
         frames,
         crop=crop,
         max_width=max_width,
         align=align,
         min_persistence=min_persistence,
     )
+    return fused, extract_chalk_grid_features(mask, is_binary_mask=True)
 
 
 def _fuse_impl(
@@ -76,6 +74,9 @@ def _fuse_impl(
     align: bool,
     min_persistence: int | None,
 ) -> tuple[np.ndarray, np.ndarray]:
+    if len(frames) < 3:
+        raise ValueError("at least 3 frames are required for fusion")
+
     board_frames = np.stack(
         [_resize_width(_apply_crop(f.data, crop), max_width) for f in frames], axis=0
     )
@@ -157,8 +158,7 @@ def _fuse_impl(
         bg[selected] = np.maximum(bg[selected], (low + high) / 2.0)
         fused[y0:y1] = bg
 
-    features = extract_chalk_grid_features(valid_chalk, is_binary_mask=True)
-    return fused, features
+    return fused, valid_chalk
 
 
 def _single_frame_chalk_mask(gray: np.ndarray) -> np.ndarray:
@@ -203,7 +203,7 @@ def extract_chalk_grid_features(
     on untouched panels.
     """
     mask = (
-        image_or_mask.astype(bool)
+        image_or_mask.astype(bool, copy=False)
         if is_binary_mask
         else _single_frame_chalk_mask(image_or_mask)
     )
@@ -253,7 +253,7 @@ def extract_chalk_grid_features(
             patch_mag = mag[y0:y1, x0:x1]
             patch_bin = bin_idx[y0:y1, x0:x1]
             density = float(np.mean(patch_mask > 0.25)) if patch_mask.size else 0.0
-            if density > 1e-4 and patch_mag.size:
+            if density > 1e-4:
                 hist = np.bincount(
                     patch_bin.ravel(),
                     weights=patch_mag.ravel(),
@@ -303,13 +303,11 @@ def chalk_grid_similarity(
         score = cos * (0.65 + 0.35 * (dens_ratio**0.5))
         patch_scores.append(score)
 
-    if not patch_scores:
-        return 0.0
     # Average over the top half of active query patches so partial erasure of
     # half the blackboard still yields strong recall for untouched panels,
     # while non-overlapping panels contribute 0.0.
     patch_scores.sort(reverse=True)
-    keep = max(1, (len(patch_scores) + 1) // 2)
+    keep = (len(patch_scores) + 1) // 2
     return float(np.mean(patch_scores[:keep]))
 
 

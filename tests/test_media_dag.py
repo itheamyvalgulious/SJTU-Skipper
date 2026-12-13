@@ -15,10 +15,12 @@ from core.scheduler import (
     StepWorkspace,
 )
 from core.scheduler.models import CancellationEvent
-from plugins.input.plugin import _INPUT_SETTINGS, InputPlugin, intervals, overlaps
+from plugins.input.plugin import InputPlugin, InputService
 from plugins.input.sources import FFmpegSource, SourceSpec
 from plugins.notes.pipeline import NotesPipeline
 from plugins.notes.plugin import NotesService
+from plugins.prepare.plugin import _PREPARE_SETTINGS, PrepareService, intervals
+from plugins.prepare.recording import overlaps
 from plugins.vlm.plugin import _VLM_SETTINGS, VideoFrame, VLMPlugin
 from tests.support import FakeSettings
 
@@ -39,18 +41,16 @@ def media_plugin(tmp_path, settings):
             {"id": "llm", "limit": 8},
         ]
     )
-    plugin = InputPlugin()
-    import threading
-
-    plugin._lock = threading.RLock()
-    plugin._closed = False
-    plugin._settings = FakeSettings(settings, specs=_INPUT_SETTINGS)
-    plugin._ctx = SimpleNamespace(
+    settings = FakeSettings(settings, specs=_PREPARE_SETTINGS)
+    ctx = SimpleNamespace(
         service=lambda name: notes if name == "notes" else None,
         scheduler=scheduler,
         data_dir=tmp_path,
     )
-    return plugin
+    source = InputPlugin()
+    source._ctx = ctx
+    ctx.require = {"settings": settings, "input": InputService(source)}.__getitem__
+    return PrepareService(ctx)
 
 
 def test_independent_chunk_lengths_build_exact_overlap_dag(tmp_path, monkeypatch):

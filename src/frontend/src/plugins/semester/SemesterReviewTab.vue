@@ -1,19 +1,12 @@
 <script setup lang="ts">
 import { BookOpenCheck, FileUp, Play, RefreshCw, Square, Trash2 } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
-import type { CourseMaterialItem, PhaseDetail } from "../../api/schemas";
-import { requestJson } from "../../api/client";
+import type { CourseMaterialItem, SemesterReviewStatusResponse } from "../../api/schemas";
+import { requestJson, uploadMultipart } from "../../api/client";
 import AppButton from "../../components/AppButton.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import { useViewUpdates } from "../../core/viewUpdates";
-import { appStore } from "../../stores/app";
-
-interface SemesterStatusResponse {
-  course_id: string;
-  has_published: boolean;
-  phase: PhaseDetail | null;
-  materials: CourseMaterialItem[];
-}
+import { appStore, phaseId, phaseKind } from "../../stores/app";
 
 const courseId = computed(() => appStore.state.selectedCourseId);
 const materials = ref<CourseMaterialItem[]>([]);
@@ -28,8 +21,7 @@ const fileInput = ref<HTMLInputElement | null>(null);
 const semesterPhase = computed(() =>
   appStore.state.schedulerState.phases.find(
     (p) =>
-      (p.scope?.kind === "course" || Boolean(p.course_id)) &&
-      (p.scope?.id === courseId.value || p.course_id === courseId.value) &&
+      phaseKind(p) === "course" && phaseId(p) === courseId.value &&
       p.phase === "semester",
   ),
 );
@@ -44,10 +36,11 @@ async function refresh(): Promise<void> {
     return;
   }
   try {
-    const res = await requestJson<SemesterStatusResponse>(
+    const res = await requestJson<SemesterReviewStatusResponse>(
       "GET",
       `/api/courses/${encodeURIComponent(courseId.value)}/semester-review`,
     );
+    if (res.course_id !== courseId.value) return;
     materials.value = res.materials ?? [];
     hasPublished.value = Boolean(res.has_published);
     error.value = "";
@@ -65,16 +58,7 @@ async function onUploadChange(ev: Event): Promise<void> {
   try {
     const form = new FormData();
     form.append("file", file);
-    const resp = await fetch(
-      `/api/courses/${encodeURIComponent(courseId.value)}/materials`,
-      {
-        method: "POST",
-        body: form,
-        credentials: "same-origin",
-      },
-    );
-    const body = await resp.json();
-    if (!resp.ok) throw new Error(body?.detail || `HTTP ${resp.status}`);
+    await uploadMultipart(`/api/courses/${encodeURIComponent(courseId.value)}/materials`, form);
     await refresh();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -115,7 +99,7 @@ async function startReview(): Promise<void> {
       { instruction: instruction.value.trim() || null },
     );
     if (res.auto_prepared_classes?.length) {
-      autoPreparedInfo.value = `已自动为 ${res.auto_prepared_classes.length} 节缺源课次补跑预处理（禁止自动笔记）并跨作用域等待完成。`;
+      autoPreparedInfo.value = `系统正在预处理 ${res.auto_prepared_classes.length} 个课次，不会自动生成笔记．预处理完成后，系统会生成学期复习．`;
     }
     await refresh();
   } catch (cause) {
@@ -159,7 +143,14 @@ const { schedule } = useViewUpdates(
   refresh,
   (ev) => ev.type === "scheduler.updated" || ev.type === "reader.updated",
 );
-watch(courseId, schedule, { immediate: true });
+watch(courseId, () => {
+  materials.value = [];
+  hasPublished.value = false;
+  instruction.value = "";
+  autoPreparedInfo.value = "";
+  error.value = "";
+  schedule();
+}, { immediate: true });
 </script>
 
 <template>
@@ -176,7 +167,7 @@ watch(courseId, schedule, { immediate: true });
       />
     </template>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <p v-if="!courseId">请先在“课程”页展开或选择一门课程．</p>
+    <p v-if="!courseId">请先在课程列表中选择课程．</p>
     <template v-else>
       <p class="course-chip">当前课程：<strong>{{ courseId }}</strong></p>
       <section class="materials-box" aria-label="课程补充资料">

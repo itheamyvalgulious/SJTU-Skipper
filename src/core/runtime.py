@@ -39,9 +39,17 @@ class LLMProxy:
         return service
 
     def register_role(
-        self, owner: str, role: str, title: str, *, input: tuple[str, ...] = ("text",)
+        self,
+        owner: str,
+        role: str,
+        title: str,
+        *,
+        input: tuple[str, ...] = ("text",),
+        default_selector: str | None = None,
     ) -> None:
-        self._service().register_role(owner, role, title, input=input)
+        self._service().register_role(
+            owner, role, title, input=input, default_selector=default_selector
+        )
 
     def unregister_roles(self, owner: str) -> None:
         service = self._services.get("llm")
@@ -191,9 +199,7 @@ class Runtime:
         return registered
 
     def load_plugin(self, plugin_or_spec: Plugin | type[Plugin] | str) -> Plugin:
-        if not self._started:
-            return self.add_plugin(plugin_or_spec)
-        return self.plugins.load_plugin(plugin_or_spec)
+        return self.add_plugin(plugin_or_spec)
 
     def unload_plugin(self, plugin_id: str, *, cascade: bool = False) -> list[str]:
         return self.plugins.unload(plugin_id, cascade=cascade)

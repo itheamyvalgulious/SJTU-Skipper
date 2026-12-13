@@ -2,7 +2,6 @@
 import { FilePenLine, FileText, Files, Logs, RefreshCw, Trash2 } from "@lucide/vue";
 import { computed, ref, shallowRef, watch } from "vue";
 import type {
-  ClassDocumentsResponse,
   DocEntry,
   NoteGenerateRequest,
   JsonPrimitive,
@@ -18,34 +17,30 @@ import AppSelect from "../../components/AppSelect.vue";
 import AgentLogButton from "../../components/AgentLogButton.vue";
 import AppDropdown from "../../components/AppDropdown.vue";
 import AppSplitButton from "../../components/AppSplitButton.vue";
-import NotePipelineStepper from "../../components/NotePipelineStepper.vue";
 
-import { documentTitle, groupDocuments } from "../reader/documents";
+import {
+  fetchDocuments,
+  openDocument,
+  preferredDocument,
+  groupDocuments,
+} from "../reader/documents";
 type Doc = DocEntry;
 const classId = computed(() => appStore.state.selectedClassId);
 const logSteps = computed(() =>
-  appStore.state.schedulerState.phases
-    .filter((phase) => phase.class_id === classId.value)
-    .flatMap((phase) =>
-      phase.groups.flatMap((group) =>
-        group.steps
-          .filter(
-            (step) =>
-              step.state === "running" &&
-              ((phase.phase === "note" && ["write", "draft", "edit"].includes(step.id)) ||
-                (phase.phase === "prepare" &&
-                  (step.id.startsWith("chunk_note_") || step.id === "live_notes"))),
-          )
-          .map((step) => ({ phase: phase.phase, stepId: step.id })),
-      ),
-    ),
+  appStore.state.agentLogSessions.filter(
+    (session) =>
+      session.class_id === classId.value &&
+      ((session.phase === "note" && session.step_id === "write") ||
+        (session.phase === "prepare" &&
+          (session.step_id.startsWith("chunk_note_") || session.step_id === "live_notes"))) &&
+      appStore.logSession(session.class_id, session.phase, session.step_id) === session,
+  ),
 );
 const notePhase = computed(() =>
   appStore.state.schedulerState.phases.find(
     (phase) => phase.class_id === classId.value && phase.phase === "note",
   ),
 );
-const pipelineNodes = computed(() => notePhase.value?.meta?.pipeline ?? []);
 const docs = ref<Doc[]>([]);
 const visualOnly = ref(false);
 const documentGroups = computed(() =>
@@ -55,7 +50,7 @@ const documentGroups = computed(() =>
     title: `打开${group.title}`,
   })),
 );
-const defaultDocument = computed(() => documentGroups.value[0]);
+const defaultDocument = computed(() => preferredDocument(documentGroups.value));
 const loading = ref(false);
 const busy = ref(false);
 const error = ref("");
@@ -96,27 +91,15 @@ async function refresh(): Promise<void> {
   error.value = "";
   const requestedClassId = classId.value;
   try {
-    const result = await requestJson<ClassDocumentsResponse>(
-      "GET",
-      `/api/reader/documents/${encodeURIComponent(classId.value)}`,
-    );
+    const result = await fetchDocuments(requestedClassId);
     if (requestedClassId !== classId.value) return;
-    docs.value = [...result.published, ...result.chunks, ...result.drafts];
-    visualOnly.value = Boolean(result.visual_only);
+    docs.value = result.documents;
+    visualOnly.value = result.visualOnly;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     loading.value = false;
   }
-}
-function openDoc(doc: Doc): void {
-  const directory = doc.path.slice(0, doc.path.lastIndexOf("/") + 1);
-  appStore.openPage({
-    id: `reader:${classId.value}:${doc.source_kind}:${doc.phase}:${directory}`,
-    title: documentTitle(doc),
-    kind: "reader",
-    props: { classId: classId.value, activeKey: doc.key },
-  });
 }
 async function generate(): Promise<void> {
   if (!classId.value) return;
@@ -164,7 +147,15 @@ const { schedule } = useViewUpdates(
     (event.type === "reader.updated" || event.type === "scheduler.updated") &&
     (!event.payload.class_id || event.payload.class_id === classId.value),
 );
-watch(classId, schedule, { immediate: true });
+watch(
+  classId,
+  () => {
+    docs.value = [];
+    visualOnly.value = false;
+    schedule();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -185,7 +176,6 @@ watch(classId, schedule, { immediate: true });
     <p v-if="!classId">请先选择课次．</p>
     <template v-else>
       <p v-if="visualOnly || notePhase?.meta?.visual_only" class="visual-only-badge" data-testid="visual-only-badge">仅画面（STT 额度不足/未启用）</p>
-      <NotePipelineStepper v-if="pipelineNodes.length" :nodes="pipelineNodes" />
       <div v-if="scopeSettings.length" class="scope-settings">
         <label v-for="item in scopeSettings" :key="item.key" :for="`notes-scope-${item.key}`">
           {{ item.label }}
@@ -223,36 +213,35 @@ watch(classId, schedule, { immediate: true });
       <label class="instruction"
         >生成说明<textarea v-model="instruction" rows="3" placeholder="可选的生成要求" /></label
       >
-      <AppDropdown title="查看 Agent 日志" :icon="Logs" :disabled="!logSteps.length">
-        <AgentLogButton
-          v-for="step in logSteps"
-          :key="`${step.phase}:${step.stepId}`"
-          :class-id="classId"
-          :phase="step.phase"
-          :step-id="step.stepId"
-        >
-          {{ step.phase === "note" ? "完整笔记（write）" : `分段笔记（${step.stepId}）` }}
+      <AppDropdown
+        data-notes-log-menu
+        title="查看 Agent 日志"
+        :icon="Logs"
+        :disabled="!logSteps.length"
+      >
+        <AgentLogButton v-for="session in logSteps" :key="session.session_id" :session="session">
+          {{ session.phase === "note" ? `完整笔记（${session.step_id}）` : `分段笔记（${session.step_id}）` }}
         </AgentLogButton>
       </AppDropdown>
       <AppSplitButton
         menu-label="选择笔记"
-        :title="defaultDocument?.title ?? '打开笔记'"
+        :title="documentGroups[0]?.title ?? '打开笔记'"
         :icon="
-          defaultDocument?.chunk
+          documentGroups[0]?.chunk
             ? Files
-            : defaultDocument?.doc.source_kind === 'draft'
+            : defaultDocument?.source_kind === 'draft'
               ? FilePenLine
               : FileText
         "
         :disabled="!documentGroups.length"
-        @click="defaultDocument && openDoc(defaultDocument.doc)"
+        @click="defaultDocument && openDocument(classId, defaultDocument)"
       >
         <AppButton
           v-for="group in documentGroups"
           :key="group.doc.key"
           :icon="group.chunk ? Files : group.doc.source_kind === 'draft' ? FilePenLine : FileText"
           type="button"
-          @click="openDoc(group.doc)"
+          @click="openDocument(classId, group.doc)"
         >
           {{ group.title }}
         </AppButton>

@@ -2,6 +2,7 @@
 
 import json
 import re
+from bisect import bisect_right
 from pathlib import Path
 
 _TYPE_RULE = {
@@ -83,6 +84,7 @@ def _entries(entries):
         compiled.append(
             (
                 entry,
+                _TYPE_RULE.get(entry["type"], "G3"),
                 patterns,
                 entry["avoid"].startswith(("部分", "优化", "实现", "相关")),
             )
@@ -145,17 +147,19 @@ def _check_json(text, name, avoid):
     json.loads(text)
     entries = _entries(avoid)
     issues = []
-    line, previous = 1, 0
+    line, line_start, previous = 1, 0, 0
     for token in _JSON_STRING.finditer(text):
         if token["key"]:
             continue
         start = token.start()
-        line += text.count("\n", previous, start)
+        if breaks := text.count("\n", previous, start):
+            line += breaks
+            line_start = text.rfind("\n", previous, start) + 1
         previous = start
         value = json.loads(token[0])
         for issue in _issues(value, entries):
             issue["line"] = line
-            issue["col"] = start - text.rfind("\n", 0, start)
+            issue["col"] = start - line_start + 1
             issues.append(issue)
     return _report(name, issues)
 
@@ -163,11 +167,13 @@ def _check_json(text, name, avoid):
 def _issues(text, entries):
     masked, quote_issues = _mask_source(text)
     lines = text.splitlines()
+    starts = [0]
+    starts.extend(match.end() for match in re.finditer("\n", text))
     issues = []
 
     def add(offset, rule, level, match, reason, suggestion=None):
-        line = text.count("\n", 0, offset) + 1
-        col = offset - text.rfind("\n", 0, offset)
+        line = bisect_right(starts, offset)
+        col = offset - starts[line - 1] + 1
         issues.append(
             {
                 "line": line,
@@ -192,16 +198,15 @@ def _issues(text, entries):
 
     offset = 0
     for row in masked.splitlines(keepends=True):
-        for entry, patterns, soft in entries:
-            rule = _TYPE_RULE.get(entry["type"], "G3")
+        for entry, rule, patterns, soft in entries:
             for pattern in patterns:
                 for match in pattern.finditer(row):
                     if "\0" in match[0]:
                         continue
                     topic_heading = (
-                        re.match(r"^\s*#{1,6}\s+", row)
-                        and rule == "G5"
+                        rule == "G5"
                         and match[0] in ("优化", "提升", "改善")
+                        and re.match(r"^\s*#{1,6}\s+", row)
                         and re.fullmatch(
                             r"(评估|计划|方案|指南|手册)(?:[ \t]+#+)?[ \t\r\n]*",
                             row[match.end() :],

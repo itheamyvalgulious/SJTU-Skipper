@@ -452,17 +452,17 @@ class STTPlugin(Plugin):
                         text = str(event.get("text") or "").strip()
                         if hi > lo and text:
                             publish([{"start": lo, "end": hi, "text": text}])
-                    if progress is not None and kind in (
-                        STTEventType.PROGRESS,
-                        STTEventType.DONE,
-                    ):
-                        progress(float(event["processed_ms"]) / 1000)
+                    processed = None
+                    if kind in (STTEventType.PROGRESS, STTEventType.DONE):
+                        processed = float(event["processed_ms"]) / 1000
+                        if progress is not None:
+                            progress(processed)
                     with condition:
                         last_activity = time.monotonic()
                         if kind == STTEventType.ACCEPTED:
                             state["received"] = float(event["received_ms"]) / 1000
-                        elif kind in (STTEventType.PROGRESS, STTEventType.DONE):
-                            state["processed"] = float(event["processed_ms"]) / 1000
+                        elif processed is not None:
+                            state["processed"] = processed
                         if kind == STTEventType.DONE:
                             state["done"] = True
                         condition.notify_all()
@@ -486,11 +486,9 @@ class STTPlugin(Plugin):
                         return
                     frame = block[offset : offset + 6400]
                     with condition:
-                        while (
-                            state["sent"] + len(frame) / 32000
-                            > state["received"] + credit
-                        ):
-                            if errors or state["done"] or ctx.is_cancelled():
+                        frame_end = state["sent"] + len(frame) / 32000
+                        while frame_end > state["received"] + credit:
+                            if errors or ctx.is_cancelled():
                                 break
                             if time.monotonic() - last_activity >= timeout:
                                 raise STTError(
@@ -501,11 +499,7 @@ class STTPlugin(Plugin):
                             raise errors[0]
                         if ctx.is_cancelled():
                             return
-                        if state["done"]:
-                            raise STTError(
-                                "The STT service finished before the audio ended."
-                            )
-                        state["sent"] += len(frame) / 32000
+                        state["sent"] = frame_end
                     stream.send(frame)
             if ctx.is_cancelled():
                 return

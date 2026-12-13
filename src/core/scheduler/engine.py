@@ -28,6 +28,7 @@ from .models import (
     StepGroupRecord,
     StepGroupSpec,
     StepRecord,
+    StepSpec,
     TaskState,
     UserSchedulerSnapshot,
 )
@@ -99,14 +100,14 @@ class SchedulerEngine:
         if self._on_error is None:
             return
         sig = inspect.signature(self._on_error)
-        if "user_id" in sig.parameters or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-        ):
-            self._on_error(message, user_id=user_id)
-        elif len(sig.parameters) >= 2:
-            self._on_error(message, user_id)
-        else:
-            with user_context(user_id) if user_id else user_context(None):
+        with user_context(user_id):
+            if "user_id" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                self._on_error(message, user_id=user_id)
+            elif len(sig.parameters) >= 2:
+                self._on_error(message, user_id)
+            else:
                 self._on_error(message)
 
     def register_pool(
@@ -239,11 +240,10 @@ class SchedulerEngine:
                 or not replace_completed
             ):
                 raise RuntimeError("phase already exists")
-            downstream = self._hard_downstream(key) - {key}
             if existing is not None and any(
-                (dep_rec := self._phases.get(d_key)) is not None
-                and dep_rec.state != TaskState.COMPLETED
-                for d_key in downstream
+                self._phases[dep].state != TaskState.COMPLETED
+                for dep in self._hard_downstream(key)
+                if dep != key
             ):
                 raise RuntimeError("Cannot replace output used by an active phase")
             record = PhaseRecord(
@@ -291,10 +291,12 @@ class SchedulerEngine:
         group_ids = {group.id for group in groups}
         if len(group_ids) != len(groups):
             raise ValueError("duplicate group id")
+        graph = {}
         for group in groups:
-            if set(group.depends_on) - group_ids:
+            dependencies = set(group.depends_on)
+            if not dependencies <= group_ids:
                 raise ValueError("unknown group dependency")
-        graph = {g.id: set(g.depends_on) for g in groups}
+            graph[group.id] = dependencies
         visited: set[str] = set()
         active: set[str] = set()
 
@@ -347,25 +349,29 @@ class SchedulerEngine:
     def stop(self) -> None:
         with self._lock:
             self._stopping = True
-            active = tuple(self._active.values())
-            initializing = tuple(self._initializing.values())
+            active = tuple(self._active.items())
+            initializing = tuple(self._initializing.items())
             self._started = False
             workers = tuple(self._workers)
-            resources = tuple(self._resources.values())
-        for event, channel, _workspaces, _done in active:
-            event.set()
-            channel.close_all()
-        for event, _done in initializing:
-            event.set()
-        for resource in resources:
-            resource.cancel_event.set()
+            resources = tuple(self._resources.items())
+        for (key, _), (event, channel, _workspaces, _done) in active:
+            with user_context(key.user_id):
+                event.set()
+                channel.close_all()
+        for key, (event, _done) in initializing:
+            with user_context(key.user_id):
+                event.set()
+        for key, resource in resources:
+            with user_context(key.user_id):
+                resource.cancel_event.set()
         for worker in workers:
             worker.join()
         with self._lock:
-            resources = tuple(self._resources.values())
+            resources = tuple(self._resources.items())
             self._resources.clear()
-        for resource in resources:
-            resource.finish(success=False)
+        for key, resource in resources:
+            with user_context(key.user_id):
+                resource.finish(success=False)
 
     def _launch(self, user_id: str, target: Callable, *args: Any) -> None:
         def run() -> None:
@@ -412,7 +418,7 @@ class SchedulerEngine:
         used: dict[str, int],
         blocked_by_user: dict[str, list[str]],
     ) -> bool:
-        """Scan user *uid*'s ordered queue and admit at most ONE initialization or group."""
+        """Return whether one phase advanced in the user's queue."""
         user_queue = self._phase_order.get(uid, [])
         blocked = blocked_by_user.setdefault(uid, [])
         for key in list(user_queue):
@@ -435,13 +441,10 @@ class SchedulerEngine:
             if key in self._initializing:
                 continue
             label = f"{key.scope.kind}:{key.scope.id}/{key.phase}"
+            if any(self._dependency_unsatisfied_locked(dep) for dep in phase.depends_on):
+                blocked.append(f"{label}: 前置阶段未完成")
+                continue
             if key not in self._specs:
-                if any(
-                    self._dependency_unsatisfied_locked(dep)
-                    for dep in phase.depends_on
-                ):
-                    blocked.append(f"{label}: 前置阶段未完成")
-                    continue
                 factory = self._factories.get(key.phase)
                 if factory is None:
                     blocked.append(f"{label}: 缺少阶段工厂")
@@ -473,24 +476,16 @@ class SchedulerEngine:
                 group.state == TaskState.COMPLETED for group in phase.groups
             ) and not any(active_key == key for active_key, _ in self._active):
                 phase.state = TaskState.COMPLETED
-                continue
-            if any(
-                self._dependency_unsatisfied_locked(dep)
-                for dep in phase.depends_on
-            ):
-                blocked.append(f"{label}: 前置阶段未完成")
-                continue
-
-            specs = self._specs.get(key, {})
+                # An empty phase can unblock an earlier entry in this queue.
+                return True
+            specs = self._specs[key]
+            completed_groups = {
+                g.id for g in phase.groups if g.state == TaskState.COMPLETED
+            }
             for group in phase.groups:
                 if group.state != TaskState.PENDING:
                     continue
-                if any(step.error for step in group.steps):
-                    blocked.extend(step.error for step in group.steps if step.error)
-                    continue
-                if not set(group.depends_on) <= {
-                    g.id for g in phase.groups if g.state == TaskState.COMPLETED
-                }:
+                if not completed_groups.issuperset(group.depends_on):
                     blocked.append(f"{label}/{group.id}: 前置步骤组未完成")
                     continue
                 spec = specs.get(group.id)
@@ -543,9 +538,9 @@ class SchedulerEngine:
                                 quotas[pool_id] = quotas.get(pool_id, 0) + max(
                                     0, amount
                                 )
-                            group.steps[len(contexts) - 1].quota = dict(quota)
+                            step_record.quota = dict(quota)
                         except Exception as exc:  # noqa: BLE001
-                            group.steps[len(contexts) - 1].error = str(exc)
+                            step_record.error = str(exc)
                             break
                 if any(step.error for step in group.steps):
                     channel.close_all()
@@ -565,17 +560,19 @@ class SchedulerEngine:
                     continue
                 try:
                     with user_context(key.user_id):
-                        for workspace in workspaces:
+                        for index, workspace in enumerate(workspaces):
                             workspace.prepare()
                 except Exception as exc:  # noqa: BLE001
-                    group.steps[workspaces.index(workspace)].error = str(exc)
+                    group.steps[index].error = str(exc)
                     for prepared in workspaces:
                         prepared.cleanup()
                     channel.close_all()
                     blocked.append(str(exc))
                     continue
 
-                resources = self._resources.setdefault(key, PhaseResources())
+                resources = self._resources.get(key)
+                if resources is None:
+                    self._resources[key] = resources = PhaseResources()
                 for context in contexts:
                     context.resources = resources
                 for pool_id, amount in quotas.items():
@@ -610,35 +607,25 @@ class SchedulerEngine:
         return False
 
     def _schedule(self) -> None:
-        errors_to_report: list[tuple[str, str]] = []
-        abandoned: list[PhaseResources] = []
+        errors_to_report: dict[str, str] = {}
+        abandoned: list[tuple[str, PhaseResources]] = []
         with self._lock:
             if self._stopping or not self._started:
                 return
             used = {pool_id: pool["used"] for pool_id, pool in self._pools.items()}
-            for key, phase in self._phases.items():
-                if (
-                    not phase.groups
-                    and key in self._specs
-                    and key not in self._initializing
-                    and key not in self._finalizing
-                    and phase.state != TaskState.COMPLETED
-                    and not phase.meta.get("initialization", {}).get("error")
-                ):
-                    phase.state = TaskState.COMPLETED
-
             blocked_by_user: dict[str, list[str]] = {}
             users = [uid for uid, q in self._phase_order.items() if q]
             if users:
                 start_idx = self._rr_cursor % len(users)
                 rotated_users = users[start_idx:] + users[:start_idx]
-                self._rr_cursor = (start_idx + 1) % len(users)
                 while True:
                     admitted_in_round = False
-                    for uid in rotated_users:
+                    for index, uid in enumerate(rotated_users, start_idx):
                         if self._try_admit_one_for_user_locked(
                             uid, used, blocked_by_user
                         ):
+                            # A blocked scan must not consume another user's turn.
+                            self._rr_cursor = index % len(users) + 1
                             admitted_in_round = True
                     if not admitted_in_round:
                         break
@@ -659,7 +646,7 @@ class SchedulerEngine:
                         continue
                     for key in list(self._resources):
                         if key.user_id == uid:
-                            abandoned.append(self._resources.pop(key))
+                            abandoned.append((uid, self._resources.pop(key)))
                     for phase in unfinished:
                         phase.meta["cancelled"] = True
                         phase.state = TaskState.COMPLETED
@@ -675,20 +662,17 @@ class SchedulerEngine:
                         "；".join(dict.fromkeys(reasons))
                         or "所有待处理步骤组均无法启动"
                     )
-                    errors_to_report.append(
-                        (uid, f"调度无解，已取消全部未完成阶段：{detail}．")
-                    )
+                    errors_to_report[uid] = f"调度无解，已取消全部未完成阶段：{detail}．"
 
             self._persist_locked()
 
-        for resource in abandoned:
-            try:
-                resource.finish(success=False)
-            except Exception as exc:  # noqa: BLE001
-                if errors_to_report:
-                    uid, msg = errors_to_report[-1]
-                    errors_to_report[-1] = (uid, f"{msg}\n{exc}")
-        for uid, msg in errors_to_report:
+        for uid, resource in abandoned:
+            with user_context(uid):
+                try:
+                    resource.finish(success=False)
+                except Exception as exc:  # noqa: BLE001
+                    errors_to_report[uid] += f"\n{exc}"
+        for uid, msg in errors_to_report.items():
             self._emit_error(msg, user_id=uid)
 
     def _initialize_phase(
@@ -737,8 +721,9 @@ class SchedulerEngine:
         error = None
         groups = None
         try:
-            if preparing:
-                self._preparers[key.phase](record, context)
+            prepare = self._preparers.get(key.phase)
+            if preparing and prepare is not None:
+                prepare(record, context)
             if not event.is_set():
                 groups = tuple(factory(record))
                 self._validate_group_dag(groups)
@@ -851,35 +836,6 @@ class SchedulerEngine:
                 )
             )
 
-    def update_phase_meta(
-        self,
-        scope_or_class_id: Scope | str,
-        phase: str,
-        updates: Mapping[str, Any] | Callable[[dict[str, Any]], None],
-        *,
-        user_id: str | None = None,
-        scope_kind: str = "class",
-        step_id: str | None = None,
-        step_patch: Mapping[str, Any] | None = None,
-    ) -> None:
-        """Atomically update metadata on a live phase record (e.g. 7-step pipeline status) and broadcast."""
-        uid = validate_user_id(user_id) if user_id is not None else require_user_id()
-        scope = coerce_scope(scope_or_class_id, scope_kind=scope_kind)
-        key = PhaseKey(user_id=uid, scope=scope, phase=phase)
-        with self._lock:
-            record = self._phases.get(key)
-            if record is None or self._stopping:
-                return
-            if callable(updates):
-                updates(record.meta)
-            else:
-                record.meta.update(updates)
-            if step_id is not None and step_patch:
-                for grp in record.groups:
-                    for st in grp.steps:
-                        if st.id == step_id:
-                            st.meta.update(step_patch)
-            self._persist_locked()
 
     def _run_group(
         self,
@@ -1040,6 +996,12 @@ class SchedulerEngine:
             if record.meta.get("cancelled"):
                 return record
             record.meta["cancelled"] = True
+            # The last active group must unblock await dependencies before rescheduling.
+            for group in record.groups:
+                if group.state == TaskState.PENDING:
+                    group.state = TaskState.COMPLETED
+                    for step in group.steps:
+                        step.state = TaskState.COMPLETED
             if error is not None:
                 record.meta["failed"] = True
                 record.meta["error"] = error
@@ -1088,16 +1050,29 @@ class SchedulerEngine:
             initializing = self._initializing.get(key)
             self._persist_locked()
 
-        for event, channel, _workspaces, _done in active:
-            event.set()
-            channel.close_all()
-        if resources is not None:
-            resources.cancel_event.set()
-        if initializing is not None:
-            initializing[0].set()
-            initializing[1].wait()
+        with user_context(uid):
+            for event, channel, _workspaces, _done in active:
+                event.set()
+                channel.close_all()
+            if resources is not None:
+                resources.cancel_event.set()
+            if initializing is not None:
+                initializing[0].set()
+                initializing[1].wait()
         for _event, _channel, _workspaces, done in active:
             done.wait()
+        # Cancellation can occur between groups, when no worker owns finalization.
+        with self._lock:
+            if resources is not None and self._resources.get(key) is resources:
+                del self._resources[key]
+            else:
+                resources = None
+        if resources is not None:
+            with user_context(uid):
+                try:
+                    resources.finish(success=False)
+                except Exception as exc:
+                    error = f"{error}\n{exc}" if error is not None else str(exc)
         with self._lock:
             for group in record.groups:
                 group.state = TaskState.COMPLETED
@@ -1145,7 +1120,7 @@ class SchedulerEngine:
             if set(normalized) != set(expected) or len(normalized) != len(expected):
                 raise ValueError("order must be a permutation of active phases")
             if normalized:
-                self._phase_order[uid] = list(normalized)
+                self._phase_order[uid] = normalized
             else:
                 self._phase_order.pop(uid, None)
             self._persist_locked()
@@ -1204,17 +1179,16 @@ class SchedulerEngine:
         scope = coerce_scope(scope_or_class_id, scope_kind=scope_kind)
         target_key = PhaseKey(user_id=uid, scope=scope, phase=phase)
         with self._lock:
-            workspaces = [
-                ws
-                for (key, _), (_, _, workspaces, _) in self._active.items()
-                if key == target_key
-                for ws in workspaces
-                if ws.step_id == step_id
-            ]
-            for workspace in workspaces:
-                result = workspace.read_draft(rel_path)
-                if result is not None:
-                    return result
+            if not self._active:
+                return None
+            for (active_key, _), (_, _, workspaces, _) in self._active.items():
+                if active_key != target_key:
+                    continue
+                for workspace in workspaces:
+                    if workspace.step_id == step_id:
+                        result = workspace.read_draft(rel_path)
+                        if result is not None:
+                            return result
         return None
 
     def snapshot(
@@ -1224,15 +1198,14 @@ class SchedulerEngine:
 
     def global_snapshot(self) -> SchedulerStateSnapshot:
         with self._lock:
-            return SchedulerStateSnapshot(
-                pools=self.list_pools(),
-                phase_order={
-                    uid: list(keys) for uid, keys in self._phase_order.items()
-                },
-                phases=[
-                    record.model_copy(deep=True) for record in self._phases.values()
-                ],
-            )
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> SchedulerStateSnapshot:
+        return SchedulerStateSnapshot(
+            pools=self.list_pools(),
+            phase_order={uid: list(keys) for uid, keys in self._phase_order.items()},
+            phases=[record.model_copy(deep=True) for record in self._phases.values()],
+        )
 
     def user_snapshot(self, user_id: str | None = None) -> UserSchedulerSnapshot:
         uid = validate_user_id(user_id) if user_id is not None else require_user_id()
@@ -1253,11 +1226,7 @@ class SchedulerEngine:
 
     def _persist_locked(self) -> None:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
-        snapshot = SchedulerStateSnapshot(
-            pools=self.list_pools(),
-            phase_order={uid: list(keys) for uid, keys in self._phase_order.items()},
-            phases=[record.model_copy(deep=True) for record in self._phases.values()],
-        )
+        snapshot = self._snapshot_locked()
         temp = self._state_path.with_suffix(".tmp")
         temp.write_text(snapshot.model_dump_json(), encoding="utf-8")
         temp.replace(self._state_path)

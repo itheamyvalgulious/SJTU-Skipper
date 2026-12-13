@@ -15,7 +15,7 @@ logger = logging.getLogger("lecture_agent.app")
 
 
 def build_default_runtime(config: AppConfig | None = None) -> Runtime:
-    config = (config or load_config()).resolve()
+    config = load_config() if config is None else config.resolve()
     plugins = builtin_plugins(config)
     return build_runtime(config, plugins=plugins)
 
@@ -49,10 +49,8 @@ def run_server(
 ) -> None:
     import uvicorn
 
-    config = (config or load_config()).resolve()
-    if runtime is None:
-        runtime = build_default_runtime(config)
-    app = create_app(runtime)
+    config = config or load_config()
+    app = create_app(runtime, config=config)
     uvicorn.run(
         app,
         host=config.host,

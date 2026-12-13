@@ -147,10 +147,38 @@ class SemesterService:
         return self._plugin.stop(course_id)
 
 
+def extract_json_payload(raw_text: str) -> Any:
+    """Extract a JSON object or array from raw LLM output (handling markdown code fences)."""
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+    fenced = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE)
+    candidates = [*fenced, text]
+    for cand in candidates:
+        cleaned = cand.strip()
+        if not cleaned:
+            continue
+        try:
+            return json.loads(cleaned)
+        except ValueError:
+            pass
+        # Try finding outermost {...} or [...]
+        for open_ch, close_ch in (("{", "}"), ("[", "]")):
+            lo = cleaned.find(open_ch)
+            hi = cleaned.rfind(close_ch)
+            if lo != -1 and hi > lo:
+                try:
+                    return json.loads(cleaned[lo : hi + 1])
+                except ValueError:
+                    continue
+    return None
+
+
+
 class SemesterPlugin(Plugin):
     id = "semester"
     requires = ("settings", "agent")
-    optional_requires = ("input", "notes", "reader", "learning")
+    optional_requires = ("input", "prepare", "notes", "reader", "learning")
     provides = ("semester",)
 
     def setup(self, ctx: PluginContext) -> None:
@@ -225,9 +253,10 @@ class SemesterPlugin(Plugin):
     def teardown(self) -> None:
         with self._lock:
             self._closed = True
-            sessions = tuple(self._active_sessions)
-        for sid in sessions:
-            self.agent.cancel(sid)
+            sessions = tuple(self._active_sessions.items())
+        for sid, (uid, _) in sessions:
+            with user_context(uid):
+                self.agent.cancel(sid)
         self.agent.unregister_extensions(self.id)
 
     # ------------------------------------------------- Course Materials Storage
@@ -410,7 +439,7 @@ class SemesterPlugin(Plugin):
 
         snap = self.ctx.scheduler.user_snapshot(uid)
         active_by_key = {(p.scope.kind, p.scope.id, p.phase): p for p in snap.phases}
-        input_svc = self.ctx.service("input")
+        prepare = self.ctx.service("prepare")
         auto_prepared: list[str] = []
         await_deps: list[PhaseDep] = []
 
@@ -422,10 +451,10 @@ class SemesterPlugin(Plugin):
 
             if not has_mat and (prep_rec is None or prep_rec.state == TaskState.COMPLETED):
                 # Automatically schedule prepare(auto_note=False) for missing-source class!
-                if input_svc is not None:
+                if prepare is not None:
                     try:
                         with user_context(uid):
-                            input_svc.start_class(cid, auto_note=False)
+                            prepare.start_class(cid, auto_note=False)
                         auto_prepared.append(cid)
                         await_deps.append(
                             PhaseDep(
@@ -596,7 +625,6 @@ class SemesterPlugin(Plugin):
 
     @staticmethod
     def _parse_points(raw_text: str, default_source: str) -> list[dict[str, Any]]:
-        from plugins.notes.v2_pipeline import extract_json_payload
 
         payload = extract_json_payload(raw_text)
         raw_pts: list[Any] = []

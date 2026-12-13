@@ -15,9 +15,8 @@ ROLE_SCOPES = {
     "ask_research": Scope.ASK,
     "note_chunk": Scope.NOTES,
     "note_writer": Scope.NOTES,
+    "note_assistant": Scope.NOTES,
     "note_review": Scope.NOTES,
-    "supplement_assess": Scope.NOTES,
-    "supplement_write": Scope.NOTES,
     "semester_writer": Scope.NOTES,
     "semester_review": Scope.NOTES,
 }
@@ -131,12 +130,7 @@ class PreferencePlugin(Plugin):
 
     def teardown(self) -> None:
         with self._stores_lock:
-            stores = list(self._stores.values())
             self._stores.clear()
-        for store in stores:
-            close = getattr(store, "close", None)
-            if callable(close):
-                close()
 
     def _context(self, role: str) -> str:
         scope = ROLE_SCOPES[role]
@@ -210,6 +204,6 @@ class PreferencePlugin(Plugin):
                 "isError": True,
             }
         return {
-            "content": [{"type": "text", "text": "已提交偏好建议，等待确认．"}],
+            "content": [],
             "details": {"id": suggestion},
         }

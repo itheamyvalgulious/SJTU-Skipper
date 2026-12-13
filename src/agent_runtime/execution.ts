@@ -1,5 +1,5 @@
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { ToolCallRecord } from "./extensions";
+import { type ToolCallRecord, withoutToolImages } from "./extensions";
 import { RuntimeEvent, type Emit } from "./schemas";
 
 export enum ExecutionBlockKind {
@@ -117,11 +117,10 @@ export function observeExecution(session: AgentSession, emit: Emit, sessionId: s
               : part.type === "thinking"
                 ? ExecutionBlockKind.THINKING
                 : ExecutionBlockKind.TEXT,
-          status: change.type.endsWith("_end")
-            ? part.type === "toolCall"
-              ? ExecutionBlockStatus.STREAMING
-              : ExecutionBlockStatus.COMPLETED
-            : ExecutionBlockStatus.STREAMING,
+          status:
+            change.type.endsWith("_end") && part.type !== "toolCall"
+              ? ExecutionBlockStatus.COMPLETED
+              : ExecutionBlockStatus.STREAMING,
           ...(part.type === "thinking"
             ? { text: part.thinking }
             : part.type === "text"
@@ -181,7 +180,7 @@ export function observeExecution(session: AgentSession, emit: Emit, sessionId: s
         id: event.toolCallId,
         kind: ExecutionBlockKind.TOOL,
         name: event.toolName,
-        result: done ? event.result : event.partialResult,
+        result: withoutToolImages(done ? event.result : event.partialResult),
         status: done
           ? event.isError
             ? ExecutionBlockStatus.FAILED

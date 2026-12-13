@@ -59,7 +59,11 @@ class Catalog:
             hit = self._cache.get(key)
             if hit is not None and now - hit[0] < ttl:
                 return hit[1]
-            cat = self._cat()
+            if self._sjt_cat is None:
+                token = self._resolve_token()
+                base_url = str(self._settings.get("input.canvas_base_url"))
+                self._sjt_cat = SJTUCatalog(token=token, base_url=base_url)
+            cat = self._sjt_cat
             self._users[cat] = self._users.get(cat, 0) + 1
         try:
             value = loader(cat)
@@ -79,14 +83,6 @@ class Catalog:
                     self._retired.remove(cat)
             if close:
                 cat.close()
-
-    def _cat(self) -> SJTUCatalog:
-        with self._lock:
-            if self._sjt_cat is None:
-                token = self._resolve_token()
-                base_url = str(self._settings.get("input.canvas_base_url"))
-                self._sjt_cat = SJTUCatalog(token=token, base_url=base_url)
-            return self._sjt_cat
 
     def has_token(self) -> bool:
         return bool(self._resolve_token())

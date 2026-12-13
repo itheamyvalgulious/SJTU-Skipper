@@ -17,6 +17,7 @@ from core.plugin import Plugin
 from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace, Scope
 from plugins.input import InputPlugin
+from plugins.prepare import PreparePlugin
 from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
 from plugins.semester import SemesterPlugin
@@ -48,7 +49,7 @@ class _SemesterTestLLMAndAgent(Plugin):
         parent = self
 
         class Facade:
-            def register_role(self, owner, role, title, *, input=("text",)):
+            def register_role(self, owner, role, title, *, input=("text",), default_selector="@default"):
                 parent._roles[role] = {"id": role, "title": title, "input": list(input)}
 
             def unregister_roles(self, owner):
@@ -186,6 +187,7 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
             ReaderPlugin(),
             NotesPlugin(),
             InputPlugin(),
+            PreparePlugin(),
             SemesterPlugin(),
         ],
     )
@@ -237,7 +239,7 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
                 encoding="utf-8",
             )
             auto_prepare_calls: list[tuple[str, bool]] = []
-            input_svc = rt.services.require("input")
+            prepare = rt.services.require("prepare")
 
             def fake_start_class(cid: str, auto_note: bool = True):
                 auto_prepare_calls.append((cid, auto_note))
@@ -250,7 +252,7 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
                 )
                 return {"ok": True}
 
-            monkeypatch.setattr(input_svc, "start_class", fake_start_class)
+            monkeypatch.setattr(prepare, "start_class", fake_start_class)
 
             # 1. Upload .md and .txt materials via HTTP API (and verify invalid extension rejected)
             up_md = client.post(

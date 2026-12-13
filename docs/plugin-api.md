@@ -79,6 +79,8 @@ settings.set("example.enabled", False)
 
 需要文件工具、笔记审阅或用户追加消息时，使用 `ctx.require("agent")` 创建和运行 Agent 会话．`FileWorkspace(files, readonly=())` 将逻辑文件名映射到授权路径，未登记文件不得读写，只读文件不得写入．角色和 Agent 扩展应使用当前插件 ID 记录归属．
 
+若文件名在运行时确定，可用 `tikz-graphs/*.tex` 这类选择器映射到目录路径．选择器只匹配该目录下指定扩展名的直接子文件．可写选择器允许创建、改名和删除文件；固定文件只允许修改内容．回调收到的是已展开的文件清单．
+
 ## 调度、工作区与取消
 
 阶段由 `(class_id, phase)` 定位，内置阶段为 `prepare`、`note`、`ask`．插件用 `register_phase_factory(phase, factory)` 注册恢复函数；`factory(record: PhaseRecord)` 返回步骤组序列，启动时据此恢复未完成阶段．恢复所需信息应放在阶段 `meta` 中．
@@ -230,13 +232,13 @@ interface FrontendPluginContext {
 
 ### 输入与媒体信息
 
-| 方法与路径                                 | 请求及响应                                                                                                                        |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/input/tree`                      | 返回 `tree`、已知 `classes`、来源错误 `errors`．首次读取可触发课程列表加载．                                                      |
-| `POST /api/input/refresh`                  | 无请求体，刷新课程列表并返回同一结构；部分来源错误可出现在 `errors` 中，不表示整个响应失败．                                      |
-| `GET /api/input/classes/{class_id}`        | 返回课次元信息及解析后的 `sources`、`streams`、`stream_parts`、`mode`．`resolve_media=false` 只读已有元信息，不解析视频地址．     |
-| `POST /api/input/classes/{class_id}/start` | `auto_note` 为布尔值．`false` 仅执行预处理，`true` 在预处理后自动生成笔记．                                                       |
-| `POST /api/input/manual`                   | `title`、`source` 必填；`kind` 为 `live` 或 `recording`；`auto_note` 控制预处理后是否生成笔记．来源可为路径或 URL，立即调度处理． |
+| 方法与路径                                   | 请求及响应                                                                                                                        |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/input/tree`                        | 返回 `tree`、已知 `classes`、来源错误 `errors`．首次读取可触发课程列表加载．                                                      |
+| `POST /api/input/refresh`                    | 无请求体，刷新课程列表并返回同一结构；部分来源错误可出现在 `errors` 中，不表示整个响应失败．                                      |
+| `GET /api/input/classes/{class_id}`          | 返回课次元信息及解析后的 `sources`、`streams`、`stream_parts`、`mode`．`resolve_media=false` 只读已有元信息，不解析视频地址．     |
+| `POST /api/prepare/classes/{class_id}/start` | `auto_note` 为布尔值．`false` 仅执行预处理，`true` 在预处理后自动生成笔记．                                                       |
+| `POST /api/prepare/manual`                   | `title`、`source` 必填；`kind` 为 `live` 或 `recording`；`auto_note` 控制预处理后是否生成笔记．来源可为路径或 URL，立即调度处理． |
 
 课程树父节点含 `id`、`label`、`children`；课次子节点含 `id`、`label`、`subtitle`、`live` 和 `action`．`action.action` 为 `input.open_class`，`action.value` 含 `id`、`kind`、`course`、`name`、`label`、`videos`、`live_id`．`stream_parts` 按节保存画面地址，`main` 为课堂画面，`screen` 为可选屏幕画面．手动本地来源返回本地媒体接口 URL．
 

@@ -22,12 +22,11 @@ from pathlib import Path
 from typing import Any
 
 from core.context import require_user_id, validate_user_id
-from core.settings_spec import SettingsSpec
+from core.settings_spec import SECRET_MASK, SettingsSpec
 
 logger = logging.getLogger("lecture_agent.plugins.settings")
 
 Listener = Callable[[str], None]
-SECRET_MASK = "********"
 
 
 class SettingsStore:
@@ -437,7 +436,7 @@ class SettingsService:
         return val
 
     def set(self, key: str, value: Any) -> Any:
-        return self.set_many({key: value})[key]
+        return self.set_many({key: value}).get(key, value)
 
     def set_many(self, values: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(values, Mapping):
@@ -476,7 +475,7 @@ class SettingsService:
             if not _values_equal(old, new):
                 self._emit_changed(key, old, new)
             self._notify(f"set:{key}")
-        return dict(pending)
+        return pending
 
     def reset(self, key: str) -> Any:
         old = self.get(key)
@@ -504,8 +503,8 @@ class SettingsService:
                 "options": list(spec.options),
                 "order": spec.order,
                 "placeholder": spec.placeholder,
-                "value": self._public_value(spec.key),
-                "is_set": self.get(spec.key) not in (None, ""),
+                "value": (value := self._public_value(spec.key)),
+                "is_set": value not in (None, ""),
             }
             for spec in self.specs()
         ]

@@ -11,18 +11,9 @@ from typing import Self
 from core.context import require_user_id, user_scope_dir, validate_user_id
 from core.file_access import path_lock
 
-from .models import FileSpec, PhaseKey, Scope
+from .models import FileSpec, PhaseKey, Scope, normalize_rel_path
 
 FICLONE = 0x40049409
-
-
-def normalize_rel_path(path: str) -> str:
-    if not path or path.startswith("/"):
-        raise ValueError("path must be a non-empty relative POSIX path")
-    normalized = os.path.normpath(path).replace(os.sep, "/")
-    if normalized in (".", "..") or normalized.startswith("../"):
-        raise ValueError("path must remain inside its root")
-    return normalized
 
 
 def coerce_scope(
@@ -113,6 +104,7 @@ class StepWorkspace:
             / "phases"
             / phase
         )
+        self._replace_dirs: set[str] = set()
         self._prepared = False
 
     @property
@@ -130,14 +122,15 @@ class StepWorkspace:
                 cross_scope = target_scope != self.scope
                 src = self._source_path(spec.phase, spec.path, scope=target_scope)
                 dst = self._staged_path(spec.phase, spec.path, scope=target_scope)
-                files = src.rglob("*") if src.is_dir() else (src,)
-                if src.is_dir():
+                is_directory = src.is_dir(follow_symlinks=False)
+                files = src.rglob("*") if is_directory else (src,)
+                if is_directory:
                     dst.mkdir(parents=True, exist_ok=True)
                 for source in files:
-                    target = dst / source.relative_to(src) if src.is_dir() else dst
-                    if source.is_dir():
+                    target = dst / source.relative_to(src) if is_directory else dst
+                    if source.is_dir(follow_symlinks=False):
                         target.mkdir(parents=True, exist_ok=True)
-                    elif source.is_file():
+                    elif source.is_file(follow_symlinks=False):
                         self._clone_file(source, target)
                         if cross_scope or spec.phase != self.phase:
                             target.chmod(0o444)
@@ -221,6 +214,10 @@ class StepWorkspace:
             shutil.copyfile(src, dst)
             shutil.copystat(src, dst)
 
+    def replace_directory_on_commit(self, rel_path: str) -> None:
+        """Replace only direct regular files if writes includes this directory."""
+        self._replace_dirs.add(normalize_rel_path(rel_path))
+
     def commit(self, writes: tuple[str, ...]) -> None:
         """Publish writes strictly inside the current (user_id, scope, phase) workspace."""
         for rel_path in writes:
@@ -228,6 +225,9 @@ class StepWorkspace:
             source = self._staged_path(self.phase, rel, scope=self.scope)
             target = self.phase_dir / rel
             if source.is_dir():
+                if rel in self._replace_dirs:
+                    self._replace_directory(source, target)
+                    continue
                 target.mkdir(parents=True, exist_ok=True)
                 for child in source.rglob("*"):
                     destination = target / child.relative_to(source)
@@ -237,6 +237,20 @@ class StepWorkspace:
                         self._publish_file(child, destination)
             elif source.is_file():
                 self._publish_file(source, target)
+
+    def _replace_directory(self, source: Path, target: Path) -> None:
+        if source.is_symlink() or target.is_symlink():
+            raise ValueError("cannot replace a directory through a symbolic link")
+        target.mkdir(parents=True, exist_ok=True)
+        published = set()
+        for child in source.iterdir():
+            if child.is_file(follow_symlinks=False):
+                self._publish_file(child, target / child.name)
+                published.add(child.name)
+        for child in target.iterdir():
+            if child.name not in published and child.is_file(follow_symlinks=False):
+                with path_lock(child):
+                    child.unlink(missing_ok=True)
 
     def _publish_file(self, source: Path, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)

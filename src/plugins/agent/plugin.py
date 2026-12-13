@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -25,12 +26,14 @@ from core.agent_types import (
     IPCMethod,
     RuntimeFrameType,
 )
-from core.context import require_user_id, user_context
+from core.context import get_current_user_id, require_user_id, user_context, validate_user_id
 from core.file_access import publication_lock
 from core.plugin import Plugin, PluginContext
 from core.workspace import FileWorkspace
 
 from .session import AgentSession
+
+_CHILD_ID = re.compile(r"(.+)-(review|assistant-[1-9][0-9]*)")
 
 
 class AgentService:
@@ -44,83 +47,82 @@ class AgentService:
         self._lock = threading.RLock()
         self._extensions = AgentExtensionRegistry(self._runtime.list_roles)
         self._callbacks_ready = False
-        # Keyed by (user_id, scope_kind, scope_id, phase, step_id)
-        self._logs: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+        self._logs: dict[str, dict[str, Any]] = {}
 
-    def get_log(
-        self,
-        class_id: str,
-        phase: str,
-        step_id: str,
-        *,
-        scope_kind: str = "class",
-        user_id: str | None = None,
-    ) -> dict[str, Any]:
-        uid = user_id or require_user_id()
-        key = (uid, scope_kind, class_id, phase, step_id)
+    def list_logs(self) -> list[dict[str, str]]:
+        uid = require_user_id()
         with self._lock:
-            log = self._logs.get(key)
-            if log is None:
-                raise KeyError("Agent log not found")
-            return copy.deepcopy(log)
+            return [
+                {
+                    "session_id": session.id,
+                    "class_id": session.class_id,
+                    "scope_kind": session.scope_kind,
+                    "phase": session.meta["phase"],
+                    "step_id": session.meta["step_id"],
+                }
+                for session in reversed(self._sessions.values())
+                if session.user_id == uid
+                and session.id in self._logs
+                and session.class_id is not None
+            ]
+
+    def _require_log(self, session_id: str) -> dict[str, Any]:
+        log = self._logs.get(session_id)
+        if log is None or self._session(session_id) is None:
+            raise KeyError("Agent log not found")
+        return log
+
+    def get_log(self, session_id: str) -> dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._require_log(session_id))
 
     def send_message(
-        self,
-        class_id: str,
-        phase: str,
-        step_id: str,
-        message: str,
-        *,
-        scope_kind: str = "class",
-        user_id: str | None = None,
+        self, session_id: str, agent_id: str, message: str
     ) -> dict[str, Any]:
-        log = self.get_log(
-            class_id, phase, step_id, scope_kind=scope_kind, user_id=user_id
-        )
-        if not log["can_message"]:
-            raise RuntimeError("The agent does not accept messages")
-        result = self.message(log["agent_session_id"], message)
+        with self._lock:
+            agent = self._require_log(session_id)["agents"].get(agent_id)
+            if not agent or not agent["can_message"]:
+                raise RuntimeError("The agent does not accept messages")
+        result = self.message(agent_id, message)
         if not result["accepted"]:
             raise RuntimeError(result.get("reason", "The agent rejected the message"))
         return result
 
     def _step_log(self, session: AgentSession, event_type, data):
-        phase, step_id = session.meta.get("phase"), session.meta.get("step_id")
-        if session.class_id is None or not phase or not step_id:
-            return
-        key = (
-            session.user_id,
-            session.scope_kind,
-            session.class_id,
-            phase,
-            step_id,
-        )
         with self._lock:
-            log = self._logs.get(key)
-            if (
-                self._sessions.get(session.id) is not session
-                or log is None
-                or log["agent_session_id"] != session.id
-            ):
+            log = self._logs.get(session.id)
+            if log is None:
                 return
             if event_type == AgentEventType.RUN_STARTED:
-                log.update(state="running", can_message=False)
-            elif event_type == AgentEventType.RUN_READY:
-                log["can_message"] = True
+                log["state"] = "running"
             elif event_type == AgentEventType.RUN_FINISHED:
-                log.update(state="completed", can_message=False)
-            reviewer = event_type == AgentEventType.REVIEWER
-            agent_id = session.id + ("-review" if reviewer else "")
-            agent = log["agents"].setdefault(
-                agent_id,
-                {
+                log["state"] = "completed"
+                for member in log["agents"].values():
+                    member["can_message"] = False
+            child = event_type == AgentEventType.SUBAGENT
+            agent_id = data["child_id"] if child else session.id
+            agent = log["agents"].get(agent_id)
+            if agent is None:
+                agent = log["agents"][agent_id] = {
                     "id": agent_id,
-                    "name": session.name,
-                    "role": "reviewer" if reviewer else session.role,
+                    "name": agent_id.removeprefix(session.id + "-")
+                    if child
+                    else session.name,
+                    "role": data["role"] if child else session.role,
+                    "can_message": False,
                     "blocks": [],
                     "metrics": {},
-                },
-            )
+                }
+            if child and "finished" in data:
+                agent["can_message"] = (
+                    data["finished"]
+                    and agent["role"] == "note_assistant"
+                    and agent["can_message"]
+                )
+            elif (
+                data.get("event") if child else event_type
+            ) == AgentEventType.RUN_READY:
+                agent["can_message"] = True
             if "metrics" in data:
                 agent["metrics"].update(data["metrics"])
             block = data.get("block")
@@ -138,12 +140,7 @@ class AgentService:
                 else:
                     agent["blocks"][existing] = dict(block)
         self._ctx.events.emit(
-            "agent.log.updated",
-            user_id=session.user_id,
-            scope_kind=session.scope_kind,
-            class_id=session.class_id,
-            phase=phase,
-            step_id=step_id,
+            "agent.log.updated", user_id=session.user_id, session_id=session.id
         )
 
     def list_roles(self) -> list[dict[str, Any]]:
@@ -161,21 +158,32 @@ class AgentService:
     def _prepare_extensions(self, session: AgentSession) -> None:
         review = session.meta.get("review")
         reviewer_role = review["role"] if review else AgentRole.DEFAULT
-        session.extensions, session.reviewer_extensions = self._extensions.snapshots(
-            session.role, reviewer_role
+        assistant = session.meta.get("assistant")
+        roles = [session.role, reviewer_role]
+        if assistant and session.role == "note_writer" and assistant["limit"] > 0:
+            if assistant["role"] != "note_assistant":
+                raise ValueError("Invalid writer assistant role")
+            roles.append(assistant["role"])
+        else:
+            session.meta.pop("assistant", None)
+        session.extensions, session.reviewer_extensions, *children = (
+            self._extensions.snapshots(*roles)
         )
-        unknown = (
-            set(session.tools) - set(AgentToolName) - set(session.extensions.tools)
-        )
+        if children:
+            session.assistant_extensions = children[0]
+        names = set(session.tools)
+        unknown = names.difference(AgentToolName, session.extensions.tools)
         if unknown:
             raise ValueError(f"Undeclared tools: {', '.join(sorted(unknown))}")
-        if len(set(session.tools)) != len(session.tools):
+        if len(names) != len(session.tools):
             raise ValueError("Session tool names must be unique")
         callbacks = session.extensions.needs_callbacks or (
-            bool(session.meta.get("review"))
-            and session.reviewer_extensions.needs_callbacks
+            bool(review) and session.reviewer_extensions.needs_callbacks
         )
-        if callbacks:
+        if callbacks or (
+            session.assistant_extensions
+            and session.assistant_extensions.needs_callbacks
+        ):
             with self._lock:
                 if not self._callbacks_ready:
                     install = getattr(self._runtime, "set_callback_handler", None)
@@ -190,6 +198,8 @@ class AgentService:
     def _extension_payload(session: AgentSession) -> dict[str, Any]:
         payload = session.extensions.payload()
         payload["reviewer"] = session.reviewer_extensions.payload()
+        if session.assistant_extensions:
+            payload["assistant"] = session.assistant_extensions.payload()
         return payload
 
     def _extension_callback(self, request: dict[str, Any]) -> Any:
@@ -197,15 +207,24 @@ class AgentService:
         role = request["role"]
         with self._lock:
             session = self._sessions.get(session_id)
-            reviewer = False
-            if session is None and session_id.endswith("-review"):
-                session = self._sessions.get(session_id[:-7])
-                reviewer = True
+            address = None
+            if session is None:
+                child = _CHILD_ID.fullmatch(session_id)
+                if child:
+                    session = self._sessions.get(child[1])
+                    address = child[2]
             if session is None:
                 raise KeyError(f"Extension callback session is not live: {session_id}")
-            snapshot = session.reviewer_extensions if reviewer else session.extensions
-            if reviewer and not session.meta.get("review"):
-                raise PermissionError("Session does not have a reviewer")
+            if address == "review":
+                if not session.meta.get("review"):
+                    raise PermissionError("Session does not have a reviewer")
+                snapshot = session.reviewer_extensions
+            elif address:
+                snapshot = session.assistant_extensions
+                if snapshot is None:
+                    raise PermissionError("Session does not have an assistant")
+            else:
+                snapshot = session.extensions
             if role != snapshot.role:
                 raise PermissionError(f"Extension callback role does not match: {role}")
 
@@ -213,29 +232,27 @@ class AgentService:
             arguments = request["arguments"]
             if request["kind"] == "context":
                 if request["name"] != "context" or not snapshot.has_context:
-                    raise KeyError(
-                        f"Extension context is not declared for role {role}"
-                    )
+                    raise KeyError(f"Extension context is not declared for role {role}")
                 return snapshot.context()
             workspace = dict(arguments["workspace"])
-            if set(workspace) - set(session.workspace.names):
+            if any(name not in session.workspace for name in workspace):
                 raise PermissionError(
                     "Extension callback contains unauthorized workspace files"
                 )
             context: dict[str, Any] = {
                 "session_id": session_id,
+                "owner_session_id": session.id,
+                "class_id": session.class_id,
                 "role": role,
                 "workspace": workspace,
             }
-            if session.class_id is not None:
-                context["class_id"] = session.class_id
             if session.scope_kind != "class":
                 context["scope_kind"] = session.scope_kind
             name = request["name"]
             if request["kind"] == "tool":
                 tool = snapshot.tools.get(name)
                 if tool is None:
-                    raise KeyError(
+                    raise PermissionError(
                         f"Extension tool is not declared for role {role}: {name}"
                     )
                 context["parameters"] = arguments["parameters"]
@@ -250,10 +267,8 @@ class AgentService:
                     )
                 context["text"] = arguments["text"]
                 context["tool_calls"] = arguments["tool_calls"]
-                if reviewer:
-                    context["review_targets"] = tuple(
-                        session.meta["review"]["targets"]
-                    )
+                if address == "review":
+                    context["review_targets"] = tuple(session.meta["review"]["targets"])
                 result = hook.handler(context)
                 if result is not None and (
                     not isinstance(result, dict)
@@ -265,9 +280,7 @@ class AgentService:
                         "Completion hook must return None or {'continue': non-empty str}"
                     )
                 return result
-            raise ValueError(
-                f"Unknown extension callback kind: {request['kind']}"
-            )
+            raise ValueError(f"Unknown extension callback kind: {request['kind']}")
 
     def register_agent(self, profile: AgentProfile) -> None:
         if not profile.name:
@@ -292,7 +305,9 @@ class AgentService:
         scope_kind: str = "class",
         user_id: str | None = None,
     ) -> AgentSessionInfo:
-        uid = user_id or require_user_id()
+        uid = validate_user_id(user_id) if user_id is not None else require_user_id()
+        if get_current_user_id(default=uid) != uid:
+            raise PermissionError("Cannot create an agent session for another user")
         if isinstance(agent, str):
             with self._lock:
                 profile = self._agents.get(agent)
@@ -341,28 +356,28 @@ class AgentService:
         self._prepare_extensions(session)
         with self._lock:
             self._sessions[session.id] = session
-            phase, step_id = session.meta.get("phase"), session.meta.get("step_id")
-            if session.class_id is not None and phase and step_id:
-                self._logs[
-                    (
-                        session.user_id,
-                        session.scope_kind,
-                        session.class_id,
-                        phase,
-                        step_id,
-                    )
-                ] = {
-                    "step_id": step_id,
-                    "state": "running",
-                    "agent_session_id": session.id,
-                    "can_message": False,
-                    "agents": {},
-                }
         try:
             self._create_runtime_session(session)
         except BaseException:
             self._remove_session(session)
             raise
+        if (
+            session.class_id
+            and session.meta.get("phase")
+            and session.meta.get("step_id")
+        ):
+            with self._lock:
+                if self._sessions.get(session.id) is session:
+                    self._logs[session.id] = {
+                        "state": "running",
+                        "agents": {},
+                    }
+                    self._ctx.events.emit(
+                        "agent.log.updated",
+                        user_id=session.user_id,
+                        session_id=session.id,
+                        sessions_changed=True,
+                    )
         return session.to_info()
 
     def compact(self, session_id: str) -> dict[str, Any]:
@@ -382,8 +397,11 @@ class AgentService:
                 "accepted": False,
                 "reason": "A session and a non-empty message are required",
             }
-        session = self._session(session_id)
-        if session is not None and session.cancelled.is_set():
+        child = _CHILD_ID.fullmatch(session_id)
+        session = self._session(child[1] if child else session_id)
+        if session is None:
+            return {"accepted": False, "reason": "Agent session is not live"}
+        if session.cancelled.is_set():
             return {"accepted": False, "reason": "Agent session is closing"}
         try:
             result = self._runtime.call(
@@ -430,33 +448,21 @@ class AgentService:
 
     def _session(self, session_id: str) -> AgentSession | None:
         with self._lock:
-            return self._sessions.get(session_id)
+            session = self._sessions.get(session_id)
+            if session is None or session.user_id != require_user_id():
+                return None
+            return session
 
     def _remove_session(self, session: AgentSession) -> None:
-        key = (
-            session.user_id,
-            session.scope_kind,
-            session.class_id,
-            session.meta.get("phase"),
-            session.meta.get("step_id"),
-        )
         with self._lock:
             self._sessions.pop(session.id, None)
-            if key[2] is None or key[3] is None or key[4] is None:
-                return
-            log_key = (key[0], key[1], str(key[2]), str(key[3]), str(key[4]))
-            log = self._logs.get(log_key)
-            if log is not None and log["agent_session_id"] == session.id:
-                del self._logs[log_key]
-            else:
+            if self._logs.pop(session.id, None) is None:
                 return
         self._ctx.events.emit(
             "agent.log.updated",
             user_id=session.user_id,
-            scope_kind=session.scope_kind,
-            class_id=key[2],
-            phase=key[3],
-            step_id=key[4],
+            session_id=session.id,
+            sessions_changed=True,
         )
 
     def _require_session(self, session_id: str) -> AgentSession:
@@ -466,8 +472,13 @@ class AgentService:
         return session
 
     def list_sessions(self) -> list[dict[str, Any]]:
+        uid = require_user_id()
         with self._lock:
-            return [session.to_dict() for session in self._sessions.values()]
+            return [
+                session.to_dict()
+                for session in self._sessions.values()
+                if session.user_id == uid
+            ]
 
     def cancel(self, session_id: str) -> None:
         session = self._require_session(session_id)
@@ -497,16 +508,16 @@ class AgentService:
         follow_ups: tuple[str, ...] | list[str] = (),
     ) -> AgentRunResult:
         session = self._require_session(session_id)
+        quota = self._ctx.service("quota")
+        manual_quota = quota is not None and not getattr(self._runtime, "_handles_quota", False)
+        if manual_quota:
+            quota.precheck_llm(user_id=session.user_id)
         if not session.lock.acquire(blocking=False):
             return AgentRunResult(
                 session_id=session_id, error="Session is already running"
             )
         result = AgentRunResult(session_id=session_id)
         calls = 0
-        quota = self._ctx.service("quota")
-        manual_quota = quota is not None and not getattr(self._runtime, "_handles_quota", False)
-        if manual_quota:
-            quota.precheck_llm(user_id=session.user_id)
         try:
             with user_context(session.user_id):
                 if session.cancelled.is_set():
@@ -542,15 +553,6 @@ class AgentService:
                         )
                         session.step = result.steps
                         completed = True
-                        if manual_quota and not result.error:
-                            quota.charge_llm_usage(
-                                user_id=session.user_id,
-                                input_tokens=result.input_tokens,
-                                output_tokens=result.output_tokens,
-                                total_tokens=result.total_tokens,
-                                reason=f"agent_run:{session.role}",
-                                ref_key=session_id,
-                            )
                         continue
                     if session.cancelled.is_set():
                         continue
@@ -560,19 +562,17 @@ class AgentService:
                     data = dict(frame.get("data") or {})
                     if name == AgentEventType.EXECUTION:
                         self._decode_execution(data)
-                    elif name == AgentEventType.REVIEWER:
+                    elif name == AgentEventType.SUBAGENT:
                         if "finished" in data:
                             if not isinstance(data["finished"], bool):
-                                raise ValueError(
-                                    "Reviewer finished flag must be a boolean"
-                                )
+                                raise ValueError("Subagent finished flag must be a boolean")
                         else:
                             data["event"] = AgentEventType(data["event"])
                             if data["event"] == AgentEventType.EXECUTION:
                                 self._decode_execution(data)
                     event_step = data.pop("step", None)
                     step = 0 if event_step is None else int(event_step)
-                    if name != AgentEventType.REVIEWER and event_step is not None:
+                    if name != AgentEventType.SUBAGENT and event_step is not None:
                         session.step = step
                     data.pop("session_id", None)
                     if name == AgentEventType.EXECUTION:
@@ -583,30 +583,55 @@ class AgentService:
                         calls += 1
                     elif name == AgentEventType.FILE:
                         logical = str(data.get("file") or "")
-                        if logical not in session.workspace:
+                        try:
+                            path, readonly, mutable = session.workspace.resolve(logical)
+                        except (KeyError, ValueError) as exc:
                             raise PermissionError(
                                 f"Runtime changed an unauthorized file: {logical}"
-                            )
-                        path = session.workspace.path(logical)
+                            ) from exc
                         guard = (
                             write_guard(path)
-                            if write_guard
+                            if write_guard and not mutable
                             else publication_lock(path.parent)
                         )
                         with guard:
-                            if (
-                                "previous" in data
-                                and path.read_text(encoding="utf-8") != data["previous"]
-                            ):
+                            deleted = data.get("deleted") is True
+                            if readonly or (deleted and not mutable):
+                                raise PermissionError(f"Cannot change file: {logical}")
+                            if "previous" in data:
+                                conflict = (
+                                    not path.is_file()
+                                    or path.read_text(encoding="utf-8") != data["previous"]
+                                )
+                            elif mutable:
+                                # Only creation can omit the previous contents.
+                                conflict = deleted or path.exists()
+                            else:
+                                # Fixed documents also accept legacy updates without previous.
+                                conflict = not path.is_file()
+                            if conflict:
                                 raise RuntimeError(
                                     f"Document changed outside this session: {logical}"
                                 )
-                            session.workspace.write(logical, str(data["content"]))
+                            if deleted:
+                                session.workspace.delete(logical)
+                            else:
+                                session.workspace.write(logical, data["content"])
+                            data["path"] = str(path)
                     self._emit(name, session, step, on_event, **data)
                 if not completed:
                     raise RuntimeError("Agent runtime ended without a result")
                 if session.cancelled.is_set():
                     result.error = "Agent run cancelled"
+                elif manual_quota and not result.error:
+                    quota.charge_llm_usage(
+                        user_id=session.user_id,
+                        input_tokens=result.input_tokens,
+                        output_tokens=result.output_tokens,
+                        total_tokens=result.total_tokens,
+                        reason=f"agent_run:{session.role}",
+                        ref_key=session_id,
+                    )
         except Exception as exc:
             logging.getLogger(__name__).exception("Agent run failed for %s", session_id)
             try:
@@ -695,6 +720,7 @@ class AgentPlugin(Plugin):
             (AgentEventType.TOOL_CALL, "Tool call issued"),
             (AgentEventType.TOOL_RESULT, "Tool result received"),
             (AgentEventType.FILE, "Authorized file changed"),
+            (AgentEventType.SUBAGENT, "Subagent activity"),
             (AgentEventType.RUN_FINISHED, "Agent run finished"),
             (AgentEventType.ERROR, "Agent error"),
         ]:
@@ -703,13 +729,16 @@ class AgentPlugin(Plugin):
     def teardown(self) -> None:
         ctx = self.ctx
         if self.service is not None:
-            for item in self.service.list_sessions():
+            with self.service._lock:
+                sessions = tuple(self.service._sessions.values())
+            for session in sessions:
                 try:
-                    self.service.close(item["id"])
+                    with user_context(session.user_id):
+                        self.service.close(session.id)
                 except Exception:
                     if ctx is not None:
                         ctx.logger.exception(
-                            "Failed to close agent session %s", item["id"]
+                            "Failed to close agent session %s", session.id
                         )
             with self.service._lock:
                 self.service._logs.clear()

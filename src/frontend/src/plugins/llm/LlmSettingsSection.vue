@@ -202,15 +202,15 @@ const overrideSchema = computed(() =>
     providerSchema.value.properties?.modelOverrides ?? { type: "object", additionalProperties: {} },
   ),
 );
-const extensionsSchema = computed(() => ({
-  ...labelSchema(catalog.value.definition_schema),
-  properties: Object.fromEntries(
-    Object.entries(labelSchema(catalog.value.definition_schema).properties ?? {}).filter(
-      ([key]) => key !== "providers",
-    ),
-  ),
-  required: catalog.value.definition_schema.required?.filter((key) => key !== "providers"),
-}));
+const extensionsSchema = computed(() => {
+  const schema = labelSchema(catalog.value.definition_schema);
+  const { providers: _providers, ...properties } = schema.properties ?? {};
+  return {
+    ...schema,
+    properties,
+    required: catalog.value.definition_schema.required?.filter((key) => key !== "providers"),
+  };
+});
 const providerIds = computed(() => Object.keys(draft.value.models.providers).sort());
 const providerOptions = computed(() => providerIds.value.map((value) => ({ value, label: value })));
 const selectedProvider = computed(() => draft.value.models.providers[modelProvider.value]);
@@ -959,8 +959,12 @@ onUnmounted(() => {
                 @update:model-value="updateRole(role.id, 'level', $event)"
               /></AppFormField
             >
+            <p v-if="role.default_selector">默认引用：<code>{{ role.default_selector }}</code></p>
             <p>生效模型：<code data-llm-resolved-model>{{ resolvedRole(role.id) }}</code></p>
-            <p v-if="draft.roles[role.id] !== catalog.selectors[role.id]" class="muted">
+            <p
+              v-if="(draft.roles[role.id] ?? role.default_selector) !== catalog.selectors[role.id]"
+              class="muted"
+            >
               角色分配尚未保存．
             </p>
             <p v-if="catalog.role_errors[role.id]" role="alert" data-llm-role-error>

@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -118,7 +118,8 @@ class RuntimeClient:
 
     @staticmethod
     def _selector_alias(pattern: str) -> tuple[str | None, str]:
-        target, separator, level = pattern.strip().rpartition(":")
+        pattern = pattern.strip()
+        target, separator, level = pattern.rpartition(":")
         suffix = ""
         if separator and level in (
             "off",
@@ -132,8 +133,6 @@ class RuntimeClient:
         ):
             pattern = target
             suffix = f":{level}"
-        else:
-            pattern = pattern.strip()
         if pattern == "*":
             return "default", suffix
         if pattern.startswith("@"):
@@ -158,46 +157,48 @@ class RuntimeClient:
                     candidates = []
                     for item in value.split(","):
                         _, previous_suffix = self._selector_alias(item)
-                        candidates.append(
-                            (
-                                item.removesuffix(previous_suffix)
-                                if previous_suffix
-                                else item
-                            )
-                            + suffix
-                        )
+                        candidates.append(item.removesuffix(previous_suffix) + suffix)
                     value = ",".join(candidates)
                 patterns.append(value)
             return ",".join(patterns)
 
         return expand("default", set())
 
-    def _role_selectors(self) -> dict[str, str]:
-        saved = self._load_role_selectors()
-        selectors = {role: saved.get(role, "@default") for role in self._roles}
-        self._deferred_role_selectors = {}
-        deferred = {
-            role
-            for role, selector in selectors.items()
-            if any(
-                target is not None and target not in self._roles
-                for part in selector.split(",")
-                for target, _ in (self._selector_alias(part),)
-            )
+    def _affected_roles(
+        self, selectors: dict[str, str], removed: Collection[str] | None = None
+    ) -> set[str]:
+        # Follow aliases back from missing roles at startup or from an unloaded owner.
+        dependents: dict[str, list[str]] = {}
+        affected = set(removed or ())
+        for role, selector in selectors.items():
+            for part in selector.split(","):
+                target, _ = self._selector_alias(part)
+                if target is None:
+                    continue
+                dependents.setdefault(target, []).append(role)
+                if removed is None and target not in self._roles:
+                    affected.add(role)
+        pending = list(affected)
+        while pending:
+            for role in dependents.get(pending.pop(), ()):
+                if role not in affected:
+                    affected.add(role)
+                    pending.append(role)
+        return affected
+
+    @staticmethod
+    def _registered_selectors(
+        roles: Collection[dict[str, Any]], saved: Mapping[str, str]
+    ) -> dict[str, str]:
+        return {
+            role["id"]: saved.get(role["id"], role.get("default_selector", "@default"))
+            for role in roles
         }
-        while True:
-            dependent = {
-                role
-                for role, selector in selectors.items()
-                if any(
-                    self._selector_alias(part)[0] in deferred
-                    for part in selector.split(",")
-                )
-            }
-            if dependent <= deferred:
-                break
-            deferred.update(dependent)
-        for role in deferred:
+
+    def _role_selectors(self, saved: dict[str, str]) -> dict[str, str]:
+        selectors = self._registered_selectors(self._roles.values(), saved)
+        self._deferred_role_selectors = {}
+        for role in self._affected_roles(selectors):
             replacement = (
                 self._default_selector(saved) if role == "default" else "@default"
             )
@@ -224,7 +225,9 @@ class RuntimeClient:
         if self._reader_error is not None:
             raise RuntimeError(self._reader_error)
         with self._roles_lock:
-            selectors = self._role_selectors()
+            selectors = self._role_selectors(
+                self._load_role_selectors() or _DEFAULT_PLATFORM_ROLES
+            )
             roles = self.list_roles()
             self._registry_persistence = True
         try:
@@ -234,8 +237,16 @@ class RuntimeClient:
                 self._registry_persistence = False
 
     def register_role(
-        self, owner: str, role: str, title: str, *, input: tuple[str, ...] = ("text",)
+        self,
+        owner: str,
+        role: str,
+        title: str,
+        *,
+        input: tuple[str, ...] = ("text",),
+        default_selector: str | None = None,
     ) -> None:
+        if default_selector is not None and not default_selector.strip():
+            raise ValueError("Role default selector must not be blank")
         for name, value in (("owner", owner), ("role", role), ("title", title)):
             if not value.strip() or value != value.strip():
                 raise ValueError(f"Role {name} must be a nonempty trimmed string")
@@ -245,7 +256,7 @@ class RuntimeClient:
             or len(set(input)) != len(input)
         ):
             raise ValueError("Role input must contain unique text or image formats")
-        with self._roles_sync_lock:
+        with self._roles_sync_lock, user_context(DEFAULT_USER_ID):
             if self._closed:
                 raise RuntimeError("Agent runtime is closed")
             with self._roles_lock:
@@ -253,6 +264,8 @@ class RuntimeClient:
                     raise ValueError(f"Role {role!r} is already registered")
                 self._load_role_selectors()
                 self._roles[role] = {"id": role, "title": title, "input": list(input)}
+                if default_selector is not None:
+                    self._roles[role]["default_selector"] = default_selector
                 self._role_owners[role] = owner
             try:
                 self._sync_roles()
@@ -263,7 +276,7 @@ class RuntimeClient:
                 raise
 
     def unregister_roles(self, owner: str) -> None:
-        with self._roles_sync_lock:
+        with self._roles_sync_lock, user_context(DEFAULT_USER_ID):
             with self._roles_lock:
                 removed = {
                     role: self._roles[role]
@@ -274,19 +287,7 @@ class RuntimeClient:
                     return
                 saved = self._load_role_selectors()
                 previous = {role: saved[role] for role in removed if role in saved}
-                affected = set(removed)
-                while True:
-                    dependent = {
-                        role
-                        for role, selector in saved.items()
-                        if any(
-                            self._selector_alias(part)[0] in affected
-                            for part in selector.split(",")
-                        )
-                    }
-                    if dependent <= affected:
-                        break
-                    affected.update(dependent)
+                affected = self._affected_roles(saved, removed)
                 default_selector = (
                     self._default_selector(saved) if "default" in affected else None
                 )
@@ -467,14 +468,10 @@ class RuntimeClient:
                 "registered_roles": self.list_roles(),
             }
             effective_roles = {**platform_roles, **saved}
-            if effective_roles:
-                self._saved_role_selectors_by_user[DEFAULT_USER_ID] = dict(
-                    effective_roles
-                )
-                bootstrap["roles"] = {
-                    **effective_roles,
-                    **self._role_selectors(),
-                }
+            selectors = self._role_selectors(effective_roles)
+            if saved or platform_roles != _DEFAULT_PLATFORM_ROLES or self._deferred_role_selectors:
+                self._saved_role_selectors_by_user[DEFAULT_USER_ID] = effective_roles
+                bootstrap["roles"] = {**effective_roles, **selectors}
             self._registry_persistence = True
         if merged_models.get("providers"):
             bootstrap["models"] = merged_models
@@ -511,16 +508,16 @@ class RuntimeClient:
                 if isinstance(raw_models, Mapping) and isinstance(
                     raw_models.get("providers"), Mapping
                 ):
-                    clean_Settings_provs = {
+                    platform_providers = {
                         k: v
                         for k, v in raw_models["providers"].items()
                         if parse_namespaced_provider(k) is None
                     }
                     clean_settings["models"] = {
                         **dict(raw_models),
-                        "providers": clean_Settings_provs,
+                        "providers": platform_providers,
                     }
-                    if clean_Settings_provs:
+                    if platform_providers:
                         self._save_platform_llm(
                             clean_settings["models"],
                             clean_settings.get("roles") or _DEFAULT_PLATFORM_ROLES,
@@ -763,11 +760,8 @@ class RuntimeClient:
             models = deepcopy(platform_models)
             has_custom = False
 
-        registered_ids = [r["id"] for r in self.list_roles()]
-        base_roles = dict(u_roles) if u_roles is not None else dict(platform_roles)
-        selectors = {
-            rid: str(base_roles.get(rid, "@default")) for rid in registered_ids
-        }
+        base_roles = u_roles if u_roles is not None else platform_roles
+        selectors = self._registered_selectors(self.list_roles(), base_roles)
         return models, selectors, has_custom
 
     def _build_user_catalog(self, uid: str) -> dict[str, Any]:
@@ -887,9 +881,7 @@ class RuntimeClient:
             cleaned_roles[str(rkey)] = rsel.strip()
 
         role_defs = self.list_roles()
-        full_selectors = {
-            r["id"]: cleaned_roles.get(r["id"], "@default") for r in role_defs
-        }
+        full_selectors = self._registered_selectors(role_defs, cleaned_roles)
         # Merge visible platform providers (if referenced) with user's providers for validation
         visible_for_resolve = {
             **dict(platform_models.get("providers") or {}),
@@ -934,36 +926,45 @@ class RuntimeClient:
             self._write_user_llm(uid, cleaned_models, cleaned_roles)
         return self._build_user_catalog(uid)
 
-    def _resolve_namespaced_selector_for_execution(
-        self, uid: str, role: str
-    ) -> str | None:
-        if not is_multi_user_uid(uid):
-            return None
+    def _route_execution(
+        self, uid: str, method: IPCMethod, params: dict[str, Any]
+    ) -> None:
         raw_cat = self._raw_call(IPCMethod.CATALOG)
+        provider_ids = {p["id"] for p in raw_cat.get("providers") or ()}
+
+        def namespaced(selector: str) -> str:
+            return rewrite_selector_to_namespaced(
+                uid, selector, namespaced_providers=provider_ids
+            )
+
+        params["user_id"] = uid
+        if params.get("selector"):
+            params["selector"] = namespaced(params["selector"])
+            if method == IPCMethod.GENERATE:
+                return
+
         models, selectors, _ = self._effective_user_definitions(uid, raw_cat)
-        role_defs = self.list_roles()
-        platform_models, _ = self._load_platform_llm()
-        avail_map = {
-            **dict(platform_models.get("providers") or {}),
-            **dict(models.get("providers") or {}),
-        }
-        resolved, err = resolve_user_role_selector(
-            uid, role, selectors, role_defs, avail_map
-        )
-        if err is not None or resolved is None:
-            raise RuntimeError(f"Role {role}: {err}")
-        prov = resolved["provider"]
-        model_id = resolved["model"]
-        thinking = resolved.get("thinkingLevel")
-        raw_prov_ids = {
-            item["id"] for item in (raw_cat.get("providers") or ())
-        }
-        ns_prov = namespace_provider_id(uid, prov)
-        actual_prov = ns_prov if ns_prov in raw_prov_ids else prov
-        sel = f"{actual_prov}/{model_id}"
-        if thinking:
-            sel = f"{sel}:{thinking}"
-        return sel
+        if method == IPCMethod.CREATE_SESSION:
+            # Bun creates children and compacts sessions without another Python request.
+            params["role_selectors"] = {
+                role: namespaced(selector) for role, selector in selectors.items()
+            }
+        if not params.get("selector"):
+            role = str(params.get("role") or "default")
+            platform_models, _ = self._load_platform_llm()
+            providers = {
+                **(platform_models.get("providers") or {}),
+                **(models.get("providers") or {}),
+            }
+            resolved, err = resolve_user_role_selector(
+                uid, role, selectors, self.list_roles(), providers
+            )
+            if err is not None or resolved is None:
+                raise RuntimeError(f"Role {role}: {err}")
+            selector = f"{resolved['provider']}/{resolved['model']}"
+            if thinking := resolved.get("thinkingLevel"):
+                selector += f":{thinking}"
+            params["selector"] = namespaced(selector)
 
     def stream(self, method: IPCMethod, *, on_sent=None, **params):
         uid = str(params.pop("user_id", None) or get_current_user_id() or DEFAULT_USER_ID)
@@ -973,18 +974,7 @@ class RuntimeClient:
 
         # Multi-user BYOK routing & cross-user guard
         if method in (IPCMethod.GENERATE, IPCMethod.CREATE_SESSION):
-            role = str(params.get("role") or "default")
-            if "selector" in params and params["selector"]:
-                raw_cat = self._raw_call(IPCMethod.CATALOG)
-                ns_set = {p["id"] for p in (raw_cat.get("providers") or ())}
-                params["selector"] = rewrite_selector_to_namespaced(
-                    uid, str(params["selector"]), namespaced_providers=ns_set
-                )
-            else:
-                sel = self._resolve_namespaced_selector_for_execution(uid, role)
-                if sel:
-                    params["selector"] = sel
-            params["user_id"] = uid
+            self._route_execution(uid, method, params)
             yield from self._raw_stream(method, on_sent=on_sent, **params)
             return
 

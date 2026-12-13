@@ -1,4 +1,43 @@
-import type { DocEntry } from "../../api/schemas";
+import { requestJson } from "../../api/client";
+import type { ClassDocumentsResponse, DocEntry, DocumentContentResponse } from "../../api/schemas";
+import { appStore } from "../../stores/app";
+
+type ScopeKind = "class" | "course";
+
+export async function fetchDocuments(scopeId: string, scopeKind: ScopeKind = "class") {
+  const query = scopeKind === "course" ? "?scope_kind=course" : "";
+  const result = await requestJson<ClassDocumentsResponse>(
+    "GET",
+    `/api/reader/documents/${encodeURIComponent(scopeId)}${query}`,
+  );
+  return {
+    documents: [...result.published, ...result.chunks, ...result.drafts],
+    visualOnly: Boolean(result.visual_only),
+  };
+}
+export function fetchContent(scopeId: string, doc: DocEntry, scopeKind: ScopeKind = "class") {
+  const params = new URLSearchParams({
+    class_id: scopeId,
+    source_kind: doc.source_kind,
+    phase: doc.phase,
+    path: doc.path,
+  });
+  if (doc.step_id) params.set("step_id", doc.step_id);
+  if (scopeKind === "course") params.set("scope_kind", "course");
+  return requestJson<DocumentContentResponse>("GET", `/api/reader/content?${params}`);
+}
+export function openDocument(classId: string, doc: DocEntry) {
+  appStore.openPage({
+    id: `reader:${classId}:${documentGroupKey(doc)}`,
+    title: documentTitle(doc),
+    kind: "reader",
+    props: { classId: classId, activeKey: doc.key },
+  });
+}
+
+export function preferredDocument(groups: ReturnType<typeof groupDocuments>) {
+  return groups[0]?.documents[0];
+}
 
 const CATEGORIES = [
   ["note_knowledge.md", "知识"],
@@ -12,7 +51,8 @@ export function documentCategory(doc: DocEntry): string {
 }
 
 export function categoryTitle(doc: DocEntry): string {
-  return CATEGORIES.find(([filename]) => filename === documentCategory(doc))?.[1] ?? doc.title;
+  const category = documentCategory(doc);
+  return CATEGORIES.find(([filename]) => filename === category)?.[1] ?? doc.title;
 }
 
 export function documentGroupKey(doc: DocEntry): string {
@@ -83,15 +123,15 @@ export function groupDocuments(documents: readonly DocEntry[]) {
       groups.set(key, group);
     } else group.documents.push(doc);
   }
+  function rank(doc: DocEntry): number {
+    const category = documentCategory(doc);
+    return CATEGORIES.findIndex(([filename]) => filename === category);
+  }
   for (const group of groups.values()) {
-    group.documents.sort((left, right) => {
-      const rank = (doc: DocEntry) =>
-        CATEGORIES.findIndex(([filename]) => filename === documentCategory(doc));
-      return rank(left) - rank(right);
-    });
+    group.documents.sort((left, right) => rank(left) - rank(right));
   }
   return [...groups.values()].sort(
     (left, right) =>
-      left.priority - right.priority || left.start - left.start || right.index - left.index,
+      left.priority - right.priority || right.start - left.start || right.index - left.index,
   );
 }

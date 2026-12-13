@@ -14,8 +14,16 @@ export class ApiError extends Error {
   }
 }
 
-async function parseResponse<T>(path: string, response: Response): Promise<T> {
+let requests = new AbortController();
+
+export function cancelSessionRequests(): void {
+  requests.abort();
+  requests = new AbortController();
+}
+
+async function parseResponse<T>(path: string, response: Response, signal: AbortSignal): Promise<T> {
   const text = await response.text();
+  signal.throwIfAborted();
   let payload: JsonValue = null;
   if (text) {
     try {
@@ -34,8 +42,10 @@ async function parseResponse<T>(path: string, response: Response): Promise<T> {
 }
 
 export async function requestJson<T>(method: string, path: string, body?: object): Promise<T> {
+  const { signal } = requests;
   const init: RequestInit = {
     method,
+    signal,
     credentials: "same-origin",
     headers: { Accept: "application/json" },
   };
@@ -44,15 +54,17 @@ export async function requestJson<T>(method: string, path: string, body?: object
     init.body = JSON.stringify(body);
   }
   const response = await fetch(path, init);
-  return parseResponse<T>(path, response);
+  return parseResponse<T>(path, response, signal);
 }
 
 export async function uploadMultipart<T>(path: string, formData: FormData): Promise<T> {
+  const { signal } = requests;
   const response = await fetch(path, {
     method: "POST",
+    signal,
     credentials: "same-origin",
     headers: { Accept: "application/json" },
     body: formData,
   });
-  return parseResponse<T>(path, response);
+  return parseResponse<T>(path, response, signal);
 }

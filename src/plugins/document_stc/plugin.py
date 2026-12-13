@@ -39,7 +39,7 @@ def check_document(context, *, settings):
             report = {"file": name, "error": str(exc)}
     return {
         "content": [{"type": "text", "text": json.dumps(report, ensure_ascii=False)}],
-        "details": report,
+        "details": {"file": name} if "error" not in report else {},
         "isError": "error" in report,
     }
 
@@ -53,7 +53,7 @@ def require_check(context):
         if not isinstance(result, dict) or result.get("isError"):
             continue
         report = result.get("details")
-        if isinstance(report, dict) and isinstance(report.get("issues"), list):
+        if isinstance(report, dict):
             pending.discard(report.get("file"))
     if pending:
         paths = "、".join(sorted(pending))
@@ -110,42 +110,45 @@ class DocumentSTCPlugin(Plugin):
                 return
             if enabled:
                 registered = {role["id"] for role in self.agent.list_roles()}
-                writers = tuple(
+                roles = tuple(
                     role
                     for role in (
                         "note_chunk",
                         "note_writer",
+                        "note_assistant",
                         "ask_instant",
                         "ask_research",
+                        "note_review",
                     )
                     if role in registered
                 )
-                reviewers = tuple(
-                    role for role in ("note_review",) if role in registered
-                )
-                if writers or reviewers:
+                if roles:
                     self.agent.register_extension(
                         self.id,
                         AgentExtension(
                             id="rules",
-                            roles=(*writers, *reviewers),
+                            roles=roles,
                             prompt=COMMON,
                         ),
                     )
-                for role, prompt in (("note_chunk", CHUNK), ("note_writer", WRITER)):
+                for role, prompt in (
+                    ("note_chunk", CHUNK),
+                    ("note_writer", WRITER),
+                    ("note_assistant", WRITER),
+                ):
                     if role not in registered:
                         continue
                     self.agent.register_extension(
                         self.id, AgentExtension(id=role, roles=(role,), prompt=prompt)
                     )
-                if not reviewers:
+                if "note_review" not in registered:
                     self._enabled = enabled
                     return
                 self.agent.register_extension(
                     self.id,
                     AgentExtension(
                         id="review",
-                        roles=reviewers,
+                        roles=("note_review",),
                         prompt=REVIEW,
                         tools=(
                             AgentExtensionTool(

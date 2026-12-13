@@ -4,7 +4,6 @@ export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
 export type TaskState = "pending" | "running" | "completed";
-export type PipelineNodeState = "pending" | "running" | "completed" | "skipped" | "failed";
 
 export interface ScopeInfo {
   kind: "class" | "course";
@@ -80,24 +79,6 @@ export type SchedulerProgress = PhaseKey & {
     | { target: "initialization" }
   );
 
-export interface PipelineStepIssue {
-  file?: string;
-  location?: string;
-  severity?: string;
-  description: string;
-  fix_instruction?: string;
-}
-
-export interface PipelineNodeStatus {
-  id: string;
-  label: string;
-  state: PipelineNodeState;
-  completed?: number;
-  total?: number | null;
-  detail?: string;
-  summary?: string;
-  issues?: PipelineStepIssue[];
-}
 
 export interface StepMetadata {
   skipped?: boolean;
@@ -107,8 +88,6 @@ export interface StepMetadata {
   agent?: boolean;
   type?: string;
   title?: string;
-  status?: PipelineNodeState;
-  issues?: PipelineStepIssue[];
   detail?: string;
 }
 
@@ -119,7 +98,6 @@ export interface PhaseMetadata {
   error?: string;
   visual_only?: boolean;
   visual_only_reason?: string;
-  pipeline?: PipelineNodeStatus[];
   initialization?: { state: TaskState; stage?: string; progress?: ProgressValue; error?: string };
   progress?: Record<string, ProgressValue>;
 }
@@ -245,10 +223,8 @@ export interface CourseMaterialsResponse {
 
 export interface SemesterReviewStatusResponse {
   course_id: string;
-  generation_state: "not_started" | "generating" | "finished";
-  has_document: boolean;
-  document_path?: string | null;
-  phase?: PhaseDetail | null;
+  has_published: boolean;
+  phase: PhaseDetail | null;
   materials: CourseMaterialItem[];
 }
 
@@ -279,6 +255,7 @@ export interface ClassDocumentsResponse {
 
 export interface DocumentContentResponse {
   markdown: string;
+  graph_versions: Record<string, string>;
   qa_items: QaItem[];
   readonly: boolean;
 }
@@ -429,6 +406,7 @@ export interface LlmProvider {
 }
 
 export interface LlmRoleDefinition {
+  default_selector?: string;
   id: string;
   title: string;
   input: ("text" | "image")[];
@@ -530,18 +508,24 @@ export interface ExecutionAgent {
   id: string;
   name: string;
   role: string;
+  can_message: boolean;
   blocks: ExecutionBlock[];
   metrics: ExecutionMetrics;
 }
-export interface AgentLogResponse {
+export interface AgentLogSession {
+  session_id: string;
+  scope_kind?: ScopeInfo["kind"];
+  class_id: string;
+  phase: string;
   step_id: string;
+}
+export interface AgentLogResponse {
   state: string;
-  agent_session_id: string | null;
-  can_message: boolean;
   agents: Record<string, ExecutionAgent>;
 }
 
 export interface AgentMessageRequest {
+  agent_id: string;
   message: string;
 }
 
@@ -557,6 +541,8 @@ export type WsEventType =
   | "toast";
 
 interface ViewEventPayload {
+  session_id?: string;
+  sessions_changed?: boolean;
   class_id?: string;
   course_id?: string;
   scope_kind?: "class" | "course";

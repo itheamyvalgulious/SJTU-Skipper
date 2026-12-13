@@ -3,16 +3,16 @@ import { ArrowDown, ArrowUp, X } from "@lucide/vue";
 import AppButton from "../../components/AppButton.vue";
 import AppProgress from "../../components/AppProgress.vue";
 import AgentLogButton from "../../components/AgentLogButton.vue";
-import NotePipelineStepper from "../../components/NotePipelineStepper.vue";
 import { computed, ref } from "vue";
 import type {
   PhaseDetail,
   PhaseKey,
   ReorderPhasesRequest,
   SchedulerState,
+  StepDetail,
 } from "../../api/schemas";
 import { requestJson } from "../../api/client";
-import { appStore } from "../../stores/app";
+import { appStore, matchesPhase, phaseId, phaseKind } from "../../stores/app";
 import { useViewUpdates } from "../../core/viewUpdates";
 
 const state = computed(() => appStore.state.schedulerState);
@@ -24,30 +24,14 @@ const stateLabels: Record<string, string> = {
   completed: "已完成",
 };
 
-function scopeKind(item: { scope?: { kind: string }; course_id?: string | null }): "class" | "course" {
-  if (item.scope?.kind === "course" || item.course_id) return "course";
-  return "class";
-}
-
-function scopeId(item: {
-  scope?: { id: string };
-  class_id?: string | null;
-  course_id?: string | null;
-}): string {
-  return item.scope?.id || item.class_id || item.course_id || "";
-}
-
-function matchesKey(phase: PhaseDetail, key: PhaseKey): boolean {
-  return (
-    scopeKind(phase) === scopeKind(key) &&
-    scopeId(phase) === scopeId(key) &&
-    phase.phase === key.phase
-  );
+function stepLabel(step: StepDetail): string {
+  const status = step.meta.skipped ? "已跳过" : stateLabels[step.state] || step.state;
+  return `${step.meta.title || step.id}（${status}）`;
 }
 
 const phases = computed(() =>
   state.value.phase_order
-    .map((key) => state.value.phases.find((phase) => matchesKey(phase, key)))
+    .map((key) => state.value.phases.find((phase) => matchesPhase(phase, key)))
     .filter((phase): phase is PhaseDetail => phase !== undefined)
     .concat(state.value.phases.filter((phase) => phase.state === "completed")),
 );
@@ -61,12 +45,9 @@ async function reorder(index: number, offset: number) {
 }
 
 async function cancel(phase: PhaseDetail) {
-  const kind = scopeKind(phase);
-  const id = scopeId(phase);
-  const query = kind === "course" ? "?scope_kind=course" : "";
   await mutate(
     "POST",
-    `/api/scheduler/phases/${encodeURIComponent(id)}/${encodeURIComponent(phase.phase)}/cancel${query}`,
+    `/api/scheduler/scopes/${phaseKind(phase)}/${encodeURIComponent(phaseId(phase))}/phases/${encodeURIComponent(phase.phase)}/cancel`,
   );
 }
 
@@ -124,14 +105,14 @@ useViewUpdates(
       <p v-if="!phases.length">暂无任务．选择课次或课程后开始处理．</p>
       <article
         v-for="(phase, index) in phases"
-        :key="`${scopeKind(phase)}:${scopeId(phase)}/${phase.phase}`"
+        :key="`${phaseKind(phase)}:${phaseId(phase)}/${phase.phase}`"
         class="phase"
       >
         <header>
           <div>
             <strong>{{ phase.meta.title || phase.phase }}</strong
             ><small
-              >{{ scopeKind(phase) === "course" ? "课程" : "课次" }}：{{ scopeId(phase) }}，状态：{{
+              >{{ phaseKind(phase) === "course" ? "课程" : "课次" }}：{{ phaseId(phase) }}，状态：{{
                 phase.meta.cancelled ? "已取消" : stateLabels[phase.state] || phase.state
               }}</small
             >
@@ -168,37 +149,21 @@ useViewUpdates(
             </AppButton>
           </div>
         </header>
-        <NotePipelineStepper v-if="phase.meta.pipeline?.length" :nodes="phase.meta.pipeline" compact />
         <ul>
           <li v-for="group in phase.groups" :key="group.id">
             <span>{{ group.id }}（{{ stateLabels[group.state] || group.state }}）</span>
             <ul>
               <li v-for="step in group.steps" :key="step.id">
-                <AgentLogButton
-                  :class-id="scopeId(phase)"
-                  :phase="phase.phase"
-                  :step-id="step.id"
-                  v-if="
-                    step.state === 'running' &&
-                    (step.meta.agent === true ||
-                      step.meta.type === 'agent' ||
-                      (phase.phase === 'note' &&
-                        ['write', 'outline', 'draft', 'review', 'edit'].includes(step.id)) ||
-                      (phase.phase === 'semester' && step.id === 'write') ||
-                      step.id === 'live_notes' ||
-                      step.id.startsWith('note_') ||
-                      step.id.startsWith('supplement_') ||
-                      step.id.startsWith('assess_') ||
-                      step.id.startsWith('chunk_note_') ||
-                      step.id.startsWith('ask_'))
-                  "
+                <template
+                  v-for="session in [appStore.logSession(phaseId(phase), phase.phase, step.id, phaseKind(phase))]"
+                  :key="session?.session_id"
                 >
-                  {{ step.meta.title || step.id }}（{{ stateLabels[step.state] || step.state }}）
-                </AgentLogButton><span v-else
-                  >{{ step.meta.title || step.id }}（{{
-                    step.meta.skipped ? "已跳过" : stateLabels[step.state] || step.state
-                  }}）</span
-                ><span v-if="step.error" class="error">{{ step.error }}</span>
+                  <AgentLogButton v-if="session" :session="session">
+                    {{ stepLabel(step) }}
+                  </AgentLogButton>
+                  <span v-else>{{ stepLabel(step) }}</span>
+                </template>
+                <span v-if="step.error" class="error">{{ step.error }}</span>
               </li>
             </ul>
           </li>

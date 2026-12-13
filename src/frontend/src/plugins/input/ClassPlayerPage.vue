@@ -7,16 +7,10 @@ import AppSelect from "../../components/AppSelect.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { requestJson } from "../../api/client";
 import VideoPlayer from "../../components/VideoPlayer.vue";
-import { appStore } from "../../stores/app";
-import PrepareProgress from "./PrepareProgress.vue";
+import { classPanels } from "../../core/pluginRegistry";
 const loading = ref(false);
 const view = ref("main");
 let requestId = 0;
-const prepare = computed(() =>
-  appStore.state.schedulerState.phases.find(
-    (phase) => phase.class_id === props.classId && phase.phase === "prepare",
-  ),
-);
 const props = defineProps<{ classId: string }>();
 interface ClassMedia {
   title: string;
@@ -151,16 +145,12 @@ watch(
         <p v-else>没有可播放的媒体来源．</p>
       </template>
     </AppPanel>
-    <section v-if="prepare">
-      <PrepareProgress :phase="prepare" />
-      <p
-        v-for="step in prepare.groups.flatMap((group) => group.steps).filter((step) => step.error)"
-        :key="step.id"
-        role="alert"
-      >
-        {{ step.id }}：{{ step.error }}
-      </p>
-    </section>
+    <component
+      v-for="panel in classPanels"
+      :key="panel.id"
+      :is="panel.component"
+      :class-id="classId"
+    />
   </main>
 </template>
 <style scoped>

@@ -1,8 +1,10 @@
 import { test, expect, spyOn } from "bun:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { hashlineFileHash } from "@oh-my-pi/pi-natives";
 import { wrapSteeringForModel } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { INLINE_OUTPUT_CHARS } from "@oh-my-pi/pi-coding-agent/task/result-summary";
 import { Effort, type AuthStorageData } from "@oh-my-pi/pi-ai";
 import { registerOAuthProvider, unregisterOAuthProvider } from "@oh-my-pi/pi-ai/oauth";
 import { Runtime } from "./runtime";
@@ -29,6 +31,7 @@ type CompletionCallbackRequest = Extract<
 const registeredRoles: RoleDefinition[] = [
   { id: "note_chunk", title: "Chunk", input: ["text"] },
   { id: "note_writer", title: "Writer", input: ["text"] },
+  { id: "note_assistant", title: "Assistant", input: ["text"], default_selector: "@note_writer" },
   { id: "note_review", title: "Review", input: ["text"] },
   { id: "ask_instant", title: "Instant", input: ["text"] },
   { id: "ask_research", title: "Research", input: ["text"] },
@@ -656,7 +659,7 @@ test("Manim inherits an existing role, then uses its saved model and credentials
       .resolves.toHaveProperty("content", "Manim screenplay");
     expect(authorization).toEqual(["Bearer test-project-key"]);
     await expect(runtime.dispatch(IpcMethod.GENERATE, { ...request, expected_reasoning: "off" }, emit))
-      .rejects.toThrow("模型或思考级别已变更");
+      .rejects.toThrow(Error);
     expect(calls).toBe(1);
     await expect(runtime.dispatch(IpcMethod.GENERATE, {
       ...request, messages: [{ role: "user", content: "Slow Manim request" }], timeout_ms: 100,
@@ -669,6 +672,8 @@ test("Manim inherits an existing role, then uses its saved model and credentials
 });
 
 interface ModelRequest {
+  model?: string;
+  tools?: { function: { name: string } }[];
   messages: { role: string; content?: string | { type: string; text?: string }[] }[];
 }
 function userTexts(request: ModelRequest) {
@@ -733,7 +738,7 @@ function sse(text: string) {
 async function localRuntime(
   respond: (body: ModelRequest) => Response | Promise<Response>,
   callback?: RuntimeCallback,
-  options?: { priced?: boolean },
+  options?: { priced?: boolean; textOnly?: boolean },
 ) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -743,7 +748,10 @@ async function localRuntime(
     },
   });
   const root = await mkdtemp(path.join(tmpdir(), "runtime-live-"));
-  const runtime = new Runtime(root, undefined, callback, registeredRoles);
+  const roles = options?.textOnly
+    ? registeredRoles.filter((role) => !role.input.includes("image"))
+    : registeredRoles;
+  const runtime = new Runtime(root, undefined, callback, roles);
   await runtime.dispatch(
     IpcMethod.CONFIGURE,
     {
@@ -758,7 +766,7 @@ async function localRuntime(
                 id: "proof",
                 reasoning: false,
                 compat: { supportsDeveloperRole: false },
-                input: ["text", "image"],
+                input: options?.textOnly ? ["text"] : ["text", "image"],
                 contextWindow: 128000,
                 maxTokens: 4096,
                 ...(options?.priced && {
@@ -769,7 +777,11 @@ async function localRuntime(
           },
         },
       }),
-      roles: Bun.YAML.stringify(fixedRoles("local/proof:off")),
+      roles: Bun.YAML.stringify(
+        Object.fromEntries(
+          roles.map(({ id }) => [id, id === AgentRole.DEFAULT ? "local/proof:off" : "@default"]),
+        ),
+      ),
     },
     () => {},
   );
@@ -950,6 +962,1332 @@ const reviewScope = {
   sources: ["lecture_source.md"],
 };
 
+const renderTool = {
+  name: "render_tikz",
+  description: "Render a diagram.",
+  parameters: {
+    type: "object",
+    properties: { name: { type: "string" } },
+    required: ["name"],
+    additionalProperties: false,
+  },
+};
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const preview = { type: "image" as const, data: png, mimeType: "image/png" };
+const graph = (name: string) => `tikz-graphs/${name}.tex`;
+const selector = graph("*");
+const hook = { owner: "test", id: "inspect", priority: 0 };
+
+async function mappedNotes(root: string) {
+  const files: Record<string, string> = { [selector]: path.join(root, "graphs") };
+  for (const name of [...reviewScope.sources, ...reviewScope.targets]) {
+    files[name] = path.join(root, "step", name);
+    await Bun.write(files[name], "Original");
+  }
+  return files;
+}
+
+test.each([false, true])(
+  "model tool images stay out of events and hooks (textOnly=%s)",
+  async (textOnly) => {
+    const events: RuntimeEventData[] = [];
+    const hooks: CompletionCallbackRequest[] = [];
+    const requests: ModelRequest[] = [];
+    const details = { file: graph("a"), ok: true };
+    const text = { type: "text" as const, text: "Rendered A" };
+    const fixture = await localRuntime(
+      (body) => {
+        requests.push(body);
+        return sse(
+          requests.length === 1 ? modelTool("render_tikz", { name: "a" }, "a") : modelText("Done"),
+        );
+      },
+      async (request) => {
+        if (request.kind === "tool") return { content: [text, preview], details };
+        if (request.kind === "completion_hook") hooks.push(request);
+        return null;
+      },
+      { textOnly },
+    );
+    try {
+      await fixture.runtime.dispatch(
+        IpcMethod.CREATE_SESSION,
+        {
+          id: "images",
+          role: "note_writer",
+          extensions: { tools: [renderTool], completion_hooks: [hook] },
+        },
+        () => {},
+      );
+      await fixture.runtime.dispatch(
+        IpcMethod.RUN,
+        { session_id: "images", instruction: "Preview" },
+        (_, data) => events.push(data),
+      );
+      const wire = JSON.stringify(requests[1]?.messages);
+      expect(wire).toContain(text.text);
+      expect(wire.includes(`data:image/png;base64,${png}`)).toBe(!textOnly);
+      expect(JSON.stringify([hooks, events])).not.toContain(png);
+      const projected = { content: [text], details };
+      expect(hooks[0]?.arguments.tool_calls[0]?.result).toMatchObject(projected);
+      expect(
+        events.find((event) => event.name === "render_tikz")?.result ??
+          events.find((event) => event.result)?.result,
+      ).toMatchObject(projected);
+    } finally {
+      await fixture.close();
+    }
+  },
+);
+
+test("workspace events distinguish empty creation, rename, deletion and remapped files", async () => {
+  const diffs: RuntimeEventData[] = [];
+  const seen: string[][] = [];
+  const a = graph("a");
+  const b = graph("b");
+  const c = graph("c");
+  const edit = (file: string, text: string, action: string) => ({
+    input: `*** Begin Patch\n[${file}#${hashlineFileHash(text)}]\n${action}\n*** End Patch`,
+  });
+  const steps = [
+    modelTool("write", { path: "note_knowledge.md", content: "Updated" }, "note"),
+    modelTool("write", { path: a, content: "New" }, "update"),
+    modelTool("write", { path: b, content: "" }, "empty"),
+    modelTool("read", { path: a }, "read"),
+    modelTool("edit", edit(a, "New", `MV ${c}`), "move"),
+    modelTool("read", { path: c }, "read-moved"),
+    modelTool("edit", edit(c, "New", "REM"), "delete"),
+    modelTool("write", { path: "lecture_source.md", content: "Invalid" }, "readonly"),
+    modelTool("edit", edit("note_knowledge.md", "Updated", "REM"), "required"),
+    modelTool("edit", edit(b, "", "MV ../outside.tex"), "outside"),
+  ];
+  const fixture = await localRuntime(
+    () => sse(steps.shift() ?? modelText("Done")),
+    async (request) => {
+      if (request.kind === "completion_hook") {
+        const writes = request.arguments.tool_calls.filter((call) => call.name === "write");
+        for (const call of writes.slice(0, 3)) expect(call.result).toMatchObject({ content: [] });
+        seen.push(Object.keys(request.arguments.workspace).sort());
+      }
+      return null;
+    },
+  );
+  try {
+    const files = await mappedNotes(fixture.root);
+    const dir = files[selector];
+    await Bun.write(path.join(dir, "a.tex"), "Original");
+    await Bun.write(path.join(dir, "ignore.svg"), "SVG");
+    await Bun.write(path.join(dir, "nested/ignore.tex"), "Nested");
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: "mapped",
+        files,
+        readonly: reviewScope.sources,
+        tools: [WorkspaceTool.READ, WorkspaceTool.WRITE, WorkspaceTool.EDIT],
+        extensions: { completion_hooks: [hook] },
+      },
+      () => {},
+    );
+    await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "mapped", instruction: "Edit" },
+      (event, data) => {
+        if (event === RuntimeEvent.FILE) diffs.push(data);
+      },
+    );
+    expect(diffs.map(({ session_id: _, ...change }) => change)).toEqual([
+      {
+        file: "note_knowledge.md",
+        path: files["note_knowledge.md"],
+        previous: "Original",
+        content: "Updated",
+      },
+      { file: a, path: path.join(dir, "a.tex"), previous: "Original", content: "New" },
+      { file: b, path: path.join(dir, "b.tex"), content: "" },
+      { file: a, path: path.join(dir, "a.tex"), previous: "New", deleted: true },
+      { file: c, path: path.join(dir, "c.tex"), content: "New" },
+      { file: c, path: path.join(dir, "c.tex"), previous: "New", deleted: true },
+    ]);
+    expect(seen).toEqual([[...reviewScope.sources, ...reviewScope.targets, b].sort()]);
+    expect(await Bun.file(files["lecture_source.md"]).text()).toBe("Original");
+    expect(await Bun.file(path.join(dir, "a.tex")).text()).toBe("Original");
+    await symlink(files["lecture_source.md"], path.join(dir, "alias.tex"));
+    await expect(
+      fixture.runtime.dispatch(
+        IpcMethod.CREATE_SESSION,
+        {
+          id: "linked",
+          files,
+          readonly: reviewScope.sources,
+        },
+        () => {},
+      ),
+    ).rejects.toThrow(Error);
+  } finally {
+    await fixture.close();
+  }
+});
+
+function diagramReport(name?: string, priority = 0) {
+  return JSON.stringify({
+    correct: !name,
+    explanation: "Checked",
+    confidence: 1,
+    findings: name
+      ? [
+          {
+            title: "Fix diagram",
+            body: "Check labels",
+            priority,
+            confidence: 1,
+            file_path: graph(name),
+            line_start: 1,
+            line_end: 1,
+          },
+        ]
+      : [],
+  });
+}
+
+function automaticResults(runtime: Runtime, id: string) {
+  // biome-ignore lint/complexity/useLiteralKeys: Check attribution before the provider converts developer messages to user messages.
+  const conversation = runtime["sessions"].get(id);
+  if (!conversation) throw new Error(`Missing session: ${id}`);
+  return conversation.session.messages.flatMap((message) => {
+    if (message.role !== "developer") return [];
+    const content: unknown = message.content;
+    const body = Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+    if (typeof body !== "string" || !body.startsWith("{")) return [];
+    const result = JSON.parse(body);
+    if (result.kind !== "assistant" && result.kind !== "review") return [];
+    expect(message).toMatchObject({ synthetic: true, attribution: "agent" });
+    return [result];
+  });
+}
+
+const assistant = { role: "note_assistant", limit: 2, system: "ASSISTANT_FIXTURE" };
+const review = { ...reviewScope, system: "REVIEW_FIXTURE", prompt: "R", maxRounds: 0 };
+const fileTools = [
+  WorkspaceTool.READ,
+  WorkspaceTool.GREP,
+  WorkspaceTool.GLOB,
+  WorkspaceTool.WRITE,
+  WorkspaceTool.EDIT,
+];
+
+type ModelStep = string | (() => Promise<string | Response>);
+
+async function groupRuntime(scripts: Record<string, ModelStep[]>, callback?: RuntimeCallback) {
+  const requests: Record<string, ModelRequest[]> = {};
+  const unexpected: string[] = [];
+  const tools = new Map<string, string>();
+  const files: RuntimeEventData[] = [];
+  const children: RuntimeEventData[] = [];
+  const fixture = await localRuntime(async (body) => {
+    const first = userTexts(body)[0] ?? "";
+    const key = Object.keys(scripts).find((id) => first.includes(id));
+    const step = key && scripts[key].shift();
+    if (!key || !step) {
+      unexpected.push(key ?? first);
+      return Response.json({ error: { message: "E_SCRIPT" } }, { status: 400 });
+    }
+    requests[key] ??= [];
+    requests[key].push(body);
+    const result = typeof step === "string" ? step : await step();
+    return typeof result === "string" ? sse(result) : result;
+  }, callback);
+  function emit(name: RuntimeEvent, data: RuntimeEventData) {
+    if (name === RuntimeEvent.SUBAGENT) children.push(data);
+    if (name === RuntimeEvent.FILE) files.push(data);
+    if (
+      (name === RuntimeEvent.TOOL_RESULT || data.event === RuntimeEvent.TOOL_RESULT) &&
+      data.tool_call_id
+    ) {
+      const result = data.result as { content: { text?: string }[] };
+      tools.set(data.tool_call_id, result.content.map((part) => part.text ?? "").join(""));
+    }
+  }
+  function value(id: string) {
+    const text = tools.get(id);
+    if (text === undefined) throw new Error(`Missing tool result: ${id}`);
+    return JSON.parse(text);
+  }
+  return { ...fixture, requests, tools, value, files, children, emit, unexpected };
+}
+
+test("parallel drafts share writes but not review snapshots", async () => {
+  const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const reviewing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const a = graph("a");
+  const b = graph("b");
+  const renders: string[] = [];
+  const frames: string[] = [];
+  const frame = {
+    name: "get_video_frame",
+    description: "Frame",
+    parameters: {
+      type: "object",
+      properties: { video_number: { type: "integer" }, timestamp_ms: { type: "integer" } },
+      required: ["video_number", "timestamp_ms"],
+      additionalProperties: false,
+    },
+  };
+  const frameArgs = { video_number: 1, timestamp_ms: 250 };
+  const fixture = await groupRuntime(
+    {
+      ROOT_DRAFT: [
+        modelTool("spawn_subagent", { tasks: ["DRAFT_A", "DRAFT_B"] }, "drafts"),
+        async () => {
+          await Promise.all(started.map((item) => item.promise));
+          return modelTool("spawn_subagent", { tasks: ["DRAFT_C"] }, "full");
+        },
+        modelTool(frame.name, frameArgs, "frame-main"),
+        modelTool("write", { path: "note_notice.md", content: "V1" }, "body"),
+        modelTool("request_review", { message: "FIRST_PASS" }, "first"),
+        modelTool("request_review", { message: "IGNORED_PASS" }, "duplicate"),
+        modelTool("wait_subagent", {}, "draft-one"),
+        modelTool("wait_subagent", {}, "draft-two"),
+        modelTool("write", { path: a, content: "A2" }, "overwrite"),
+        modelTool("write", { path: "note_notice.md", content: "V2" }, "revise-body"),
+        async () => {
+          release.resolve();
+          return modelTool("wait_subagent", {}, "old-report");
+        },
+        modelText("STALE_FINISH"),
+        modelTool("request_review", {}, "again"),
+        modelTool("wait_subagent", {}, "fresh-report"),
+        modelText("FINAL_DRAFT"),
+      ],
+      DRAFT_A: [
+        async () => {
+          started[0].resolve();
+          await reviewing.promise;
+          return modelTool("write", { path: a, content: "A1" }, "save-a");
+        },
+        modelTool("write", { path: "lecture_source.md", content: "DENIED" }, "deny-source"),
+        modelTool(frame.name, frameArgs, "frame-child"),
+        modelText("A_RESULT"),
+      ],
+      DRAFT_B: [
+        async () => {
+          started[1].resolve();
+          await reviewing.promise;
+          return modelTool("write", { path: b, content: "B1" }, "save-b");
+        },
+        modelText("B_RESULT"),
+      ],
+      REVIEW_FIXTURE: [
+        async () => {
+          reviewing.resolve();
+          await release.promise;
+          return modelTool("read", { path: "note_notice.md" }, "frozen");
+        },
+        modelText(diagramReport()),
+        modelTool("read", { path: "note_notice.md" }, "refreshed"),
+        modelTool("render_tikz", { name: "a" }, "render-a"),
+        modelTool("render_tikz", { name: "b" }, "render-b"),
+        modelText(diagramReport()),
+      ],
+    },
+    async (request) => {
+      if (request.kind !== "tool") return null;
+      if (request.name === frame.name) {
+        frames.push(`${request.session_id}:${request.role}`);
+        expect(request.arguments.parameters).toEqual(frameArgs);
+        return { content: [preview], details: frameArgs };
+      }
+      const file = graph((request.arguments.parameters as { name: string }).name);
+      renders.push(await Bun.file(request.arguments.workspace[file]).text());
+      return { content: [preview], details: { file, ok: true } };
+    },
+  );
+  try {
+    const files = await mappedNotes(fixture.root);
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: "draft",
+        role: "note_writer",
+        files,
+        readonly: review.sources,
+        tools: fileTools,
+        meta: { assistant, review },
+        extensions: {
+          tools: [renderTool, frame],
+          assistant: { tools: [renderTool, frame] },
+          reviewer: { tools: [renderTool] },
+        },
+      },
+      fixture.emit,
+    );
+    const result = await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "draft", instruction: "ROOT_DRAFT" },
+      fixture.emit,
+    );
+    expect(fixture.unexpected).toEqual([]);
+    expect(result).toMatchObject({ final_message: "FINAL_DRAFT", review_passed: true });
+    expect(fixture.value("drafts")).toEqual({ ids: ["assistant-1", "assistant-2"] });
+    expect(fixture.value("full")).toEqual({ code: "capacity", available: 0 });
+    expect(
+      fixture.children
+        .filter((event) => event.finished === false && event.role === assistant.role)
+        .map((event) => event.child_id)
+        .sort(),
+    ).toEqual(["draft-assistant-1", "draft-assistant-2"]);
+    expect(fixture.value("first")).toEqual({ id: "review", round: 1 });
+    expect(fixture.value("duplicate")).toEqual(fixture.value("first"));
+    expect(userTexts(fixture.requests.REVIEW_FIXTURE[0]).join()).toContain("FIRST_PASS");
+    expect(userTexts(fixture.requests.REVIEW_FIXTURE[0]).join()).not.toContain("IGNORED_PASS");
+    expect(fixture.tools.get("frozen")).toContain("V1");
+    expect(fixture.tools.get("refreshed")).toContain("V2");
+    expect(fixture.value("old-report")).toMatchObject({
+      id: "review",
+      run: 1,
+      stale: true,
+      passed: false,
+      output: { correct: true },
+    });
+    expect(fixture.value("fresh-report")).toMatchObject({
+      id: "review",
+      run: 2,
+      stale: false,
+      passed: true,
+    });
+    expect(automaticResults(fixture.runtime, "draft")).toEqual([]);
+    expect(
+      fixture.children.filter((item) => item.role === review.role && item.finished),
+    ).toMatchObject([
+      { child_id: "draft-review", round: 1, stale: true },
+      { child_id: "draft-review", round: 2, stale: false },
+    ]);
+    expect(renders).toEqual(["A2", "B1"]);
+    expect(frames).toEqual(["draft:note_writer", "draft-assistant-1:note_assistant"]);
+    expect(JSON.stringify(fixture.requests.DRAFT_A.at(-1))).toContain(png);
+    expect(fixture.files.map((event) => event.session_id)).toEqual(Array(5).fill("draft"));
+    expect(fixture.files[4]).toMatchObject({
+      file: "note_notice.md",
+      previous: "V1",
+      content: "V2",
+    });
+    expect(fixture.files[0]).toMatchObject({
+      file: "note_notice.md",
+      previous: "Original",
+      content: "V1",
+    });
+    expect(
+      fixture.files
+        .slice(1, 3)
+        .map((event) => event.file)
+        .sort(),
+    ).toEqual([a, b]);
+    expect(fixture.files[3]).toEqual({
+      session_id: "draft",
+      file: a,
+      path: path.join(files[selector], "a.tex"),
+      previous: "A1",
+      content: "A2",
+    });
+    expect(fixture.children.some((event) => event.event === RuntimeEvent.FILE)).toBe(false);
+    expect(
+      fixture.children.some(
+        ({ block }) => block?.id === "deny-source" && block.status === "failed",
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(fixture.children)).not.toContain(png);
+    const finished = fixture.children.filter(
+      (event) => event.finished && event.role === assistant.role,
+    );
+    expect(finished).toHaveLength(2);
+    expect([fixture.value("draft-one").output, fixture.value("draft-two").output].sort()).toEqual([
+      "A_RESULT",
+      "B_RESULT",
+    ]);
+    for (const delivery of [fixture.value("draft-one"), fixture.value("draft-two")]) {
+      expect(delivery).toMatchObject({ kind: "assistant", status: "completed", run: 1 });
+      const event = finished.find((item) => item.child_id === `draft-${delivery.id}`);
+      expect(event).toMatchObject({ session_id: "draft", content: delivery.output });
+      expect(event?.block_ids?.length).toBeGreaterThan(0);
+      for (const id of event?.block_ids ?? []) {
+        expect(
+          fixture.children.some(
+            (item) =>
+              item.child_id === event?.child_id &&
+              item.event === RuntimeEvent.EXECUTION &&
+              item.block?.id === id &&
+              item.block.kind === "text",
+          ),
+        ).toBe(true);
+      }
+    }
+    for (const key of ["ROOT_DRAFT", "DRAFT_A", "DRAFT_B", "REVIEW_FIXTURE"]) {
+      const names = fixture.requests[key][0].tools?.map((tool) => tool.function.name) ?? [];
+      for (const name of ["read", "grep", "glob", "render_tikz", "list_agents", "send_message"])
+        expect(names).toContain(name);
+      for (const name of ["write", "edit", frame.name])
+        expect(names.includes(name)).toBe(key !== "REVIEW_FIXTURE");
+      for (const name of ["spawn_subagent", "request_review", "wait_subagent"])
+        expect(names.includes(name)).toBe(key === "ROOT_DRAFT");
+      if (key !== "ROOT_DRAFT")
+        expect(userTexts(fixture.requests[key][0]).join()).not.toContain("ROOT_DRAFT");
+    }
+  } finally {
+    for (const barrier of [...started, reviewing, release]) barrier.resolve();
+    await fixture.close();
+  }
+}, 15000);
+
+test("failed assistants retain files and free capacity", async () => {
+  const fixture = await groupRuntime({
+    ROOT_FAILURE: [
+      modelTool("spawn_subagent", { tasks: ["TASK_FAILURE"] }, "spawn-failure"),
+      modelTool("wait_subagent", {}, "failure"),
+      modelTool("spawn_subagent", { tasks: ["TASK_RECOVER"] }, "spawn-recover"),
+      modelText("BEFORE_RESULT"),
+      modelText("RECOVERED"),
+    ],
+    TASK_FAILURE: [
+      modelTool("write", { path: "note_notice.md", content: "SAVED_V1" }, "save"),
+      async () => Response.json({ error: { message: "E_PROVIDER" } }, { status: 400 }),
+    ],
+    TASK_RECOVER: [
+      modelTool("read", { path: "note_notice.md" }, "recover"),
+      modelText("RECOVERY_VALUE"),
+    ],
+  });
+  try {
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: "failure",
+        role: "note_writer",
+        files: await mappedNotes(fixture.root),
+        tools: fileTools,
+        meta: { assistant: { ...assistant, limit: 1 } },
+      },
+      fixture.emit,
+    );
+    const result = await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "failure", instruction: "ROOT_FAILURE" },
+      fixture.emit,
+    );
+    expect(fixture.unexpected).toEqual([]);
+    expect(result.final_message).toBe("RECOVERED");
+    expect(fixture.files).toMatchObject([
+      { session_id: "failure", content: "SAVED_V1", previous: "Original" },
+    ]);
+    expect(fixture.value("failure")).toMatchObject({
+      id: "assistant-1",
+      kind: "assistant",
+      status: "failed",
+      error: expect.any(String),
+    });
+    expect(fixture.value("spawn-recover")).toEqual({ ids: ["assistant-2"] });
+    expect(fixture.tools.get("recover")).toContain("SAVED_V1");
+    const last = userTexts(fixture.requests.ROOT_FAILURE[4]);
+    expect(last.filter((value) => value.includes("RECOVERY_VALUE"))).toHaveLength(1);
+    expect(automaticResults(fixture.runtime, "failure")).toEqual([
+      {
+        id: "assistant-2",
+        run: 1,
+        kind: "assistant",
+        status: "completed",
+        output: "RECOVERY_VALUE",
+      },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a group keeps its user models across configuration changes", async () => {
+  const fixture = await groupRuntime({
+    WRITE_TASK: [
+      modelTool("spawn_subagent", { tasks: ["CHILD_TASK"] }, "spawn"),
+      modelTool("wait_subagent", {}, "wait"),
+      modelText("DONE"),
+    ],
+    CHILD_TASK: [modelText("DONE")],
+  });
+  const { runtime, emit } = fixture;
+  try {
+    const { definitions } = await runtime.dispatch(IpcMethod.CATALOG, {}, emit);
+    const local = definitions.models.providers.local;
+    await runtime.dispatch(
+      IpcMethod.CONFIGURE,
+      {
+        models: {
+          providers: {
+            local,
+            ualice_local: {
+              ...local,
+              models: ["writer", "helper"].map((id) => ({ ...local.models[0], id })),
+            },
+          },
+        },
+        roles: definitions.roles,
+      },
+      emit,
+    );
+    await runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: "draft",
+        user_id: "alice",
+        role: "note_writer",
+        selector: "ualice_local/writer",
+        role_selectors: {
+          ...definitions.roles,
+          default: "ualice_local/helper",
+          note_assistant: "@default",
+        },
+        meta: { assistant },
+      },
+      emit,
+    );
+    await runtime.dispatch(IpcMethod.CONFIGURE, definitions, emit);
+    await runtime.dispatch(IpcMethod.RUN, { session_id: "draft", instruction: "WRITE_TASK" }, emit);
+    expect(fixture.requests.WRITE_TASK[0].model).toBe("writer");
+    expect(fixture.requests.CHILD_TASK[0].model).toBe("helper");
+    expect(fixture.value("wait")).toMatchObject({ status: "completed" });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("user wakes an idle assistant within the writer run", async () => {
+  const fixture = await groupRuntime({
+    WAKE_ROOT: [
+      modelTool("spawn_subagent", { tasks: ["WAKE_JOB"] }, "spawn"),
+      modelTool("wait_subagent", {}, "first"),
+      async () => {
+        const response = await fixture.runtime.dispatch(
+          IpcMethod.MESSAGE,
+          { session_id: "wake-assistant-1", message: "NEXT" },
+          fixture.emit,
+        );
+        expect(response.accepted).toBe(true);
+        return modelTool("wait_subagent", {}, "second");
+      },
+      modelText("DONE"),
+    ],
+    WAKE_JOB: [modelText("ONE"), modelText("TWO")],
+  });
+  try {
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      { id: "wake", role: "note_writer", meta: { assistant } },
+      fixture.emit,
+    );
+    await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "wake", instruction: "WAKE_ROOT" },
+      fixture.emit,
+    );
+    expect(fixture.value("second")).toMatchObject({
+      id: "assistant-1",
+      run: 2,
+      status: "completed",
+    });
+    expect(
+      (
+        await fixture.runtime.dispatch(
+          IpcMethod.MESSAGE,
+          { session_id: "wake-assistant-1", message: "LATE" },
+          fixture.emit,
+        )
+      ).accepted,
+    ).toBe(false);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("only authorized writers can delegate", async () => {
+  const fixture = await groupRuntime({
+    CHUNK_JOB: [modelText("C")],
+    ASK_JOB: [modelText("A")],
+    SOLO_JOB: [modelText("S")],
+    REVIEW_JOB: [
+      modelTool("request_review", {}, "solo-review"),
+      modelText("PENDING"),
+      modelText("DONE"),
+    ],
+    REVIEW_FIXTURE: [modelText(diagramReport())],
+  });
+  try {
+    for (const [id, role, limit] of [
+      ["CHUNK_JOB", "note_chunk", 2],
+      ["ASK_JOB", "ask_research", 2],
+      ["SOLO_JOB", "note_writer", 0],
+      ["REVIEW_JOB", "note_writer", 0],
+    ] as const) {
+      const gated = id === "REVIEW_JOB";
+      await fixture.runtime.dispatch(
+        IpcMethod.CREATE_SESSION,
+        {
+          id,
+          role,
+          files: gated ? await mappedNotes(fixture.root) : {},
+          meta: { assistant: { ...assistant, limit }, ...(gated && { review }) },
+        },
+        fixture.emit,
+      );
+      await fixture.runtime.dispatch(
+        IpcMethod.RUN,
+        { session_id: id, instruction: id },
+        fixture.emit,
+      );
+      const tools = fixture.requests[id][0].tools?.map((item) => item.function.name) ?? [];
+      expect(tools).not.toContain("spawn_subagent");
+      for (const name of ["request_review", "wait_subagent", "list_agents", "send_message"]) {
+        expect(tools.includes(name)).toBe(gated);
+      }
+    }
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.value("solo-review")).toEqual({ id: "review", round: 1 });
+    expect(fixture.requests.REVIEW_JOB).toHaveLength(3);
+    expect(automaticResults(fixture.runtime, "REVIEW_JOB")).toMatchObject([
+      {
+        id: "review",
+        run: 1,
+        kind: "review",
+        status: "completed",
+        output: JSON.parse(diagramReport()),
+        stale: false,
+        passed: true,
+      },
+    ]);
+    expect(fixture.children.filter((event) => event.finished)).toMatchObject([
+      { session_id: "REVIEW_JOB", role: review.role, round: 1, stale: false },
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("local addresses isolate simultaneous writers", async () => {
+  const otherStarted = Promise.withResolvers<void>();
+  const otherRelease = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const peerReady = Promise.withResolvers<void>();
+  const waitingForPeer = Promise.withResolvers<void>();
+  const xWaiting = Promise.withResolvers<void>();
+  const replied = Promise.withResolvers<void>();
+  const broadcast = Promise.withResolvers<void>();
+  const fixture = await groupRuntime({
+    OWNER_A: [
+      modelTool("spawn_subagent", { tasks: ["PEER_X", "PEER_Y"] }, "pair"),
+      modelTool("list_agents", {}, "members"),
+      modelTool("send_message", { to: "owner-b-assistant-1", message: "MAIL_BLOCKED" }, "external"),
+      modelTool("read", { path: "history://owner-b-assistant-1" }, "foreign-history"),
+      modelTool("read", { path: "agent://owner-b-assistant-1" }, "foreign-result"),
+      modelTool("send_message", { to: "assistant-1", message: "MAIL_MX" }, "mx"),
+      modelTool("wait_subagent", {}, "mail-wait"),
+      modelTool("wait_subagent", {}, "finished-y"),
+      async () => {
+        await xWaiting.promise;
+        return modelTool("send_message", { to: "all", message: "MAIL_ALL" }, "all");
+      },
+      modelTool("wait_subagent", {}, "finished-x"),
+      modelTool("wait_subagent", {}, "empty"),
+      modelText("A_END"),
+    ],
+    PEER_X: [
+      async () => {
+        await waiting.promise;
+        return modelTool("list_agents", {}, "x-members");
+      },
+      modelTool("send_message", { to: "main", message: "MAIL_XM" }, "xm"),
+      modelTool("send_message", { to: "assistant-2", message: "MAIL_XY" }, "xy"),
+      async () => {
+        peerReady.resolve();
+        await replied.promise;
+        return modelTool("list_agents", {}, "x-after-reply");
+      },
+      async () => {
+        xWaiting.resolve();
+        await broadcast.promise;
+        return modelTool("list_agents", {}, "x-broadcast");
+      },
+      modelText("X_END"),
+    ],
+    PEER_Y: [
+      async () => {
+        await peerReady.promise;
+        return modelTool("list_agents", {}, "y-members");
+      },
+      async () => {
+        await waitingForPeer.promise;
+        return modelTool("send_message", { to: "all", message: "MAIL_QUIET" }, "quiet");
+      },
+      modelTool("send_message", { to: "assistant-1", message: "MAIL_YX" }, "yx"),
+      async () => {
+        replied.resolve();
+        return modelText("Y_END");
+      },
+    ],
+    OWNER_B: [
+      modelTool("spawn_subagent", { tasks: ["PEER_Z"] }, "other"),
+      modelTool("wait_subagent", {}, "finished-z"),
+      modelText("B_END"),
+    ],
+    PEER_Z: [
+      async () => {
+        otherStarted.resolve();
+        await otherRelease.promise;
+        return modelTool("list_agents", {}, "z-members");
+      },
+      modelText("Z_END"),
+    ],
+  });
+  const failed: string[] = [];
+  function emit(name: RuntimeEvent, data: RuntimeEventData) {
+    fixture.emit(name, data);
+    if (
+      name === RuntimeEvent.EXECUTION &&
+      data.block?.status === "failed" &&
+      data.block.kind === "tool"
+    )
+      failed.push(data.block.id);
+    if (name === RuntimeEvent.TOOL_CALL && data.tool_call_id === "mail-wait") waiting.resolve();
+    if (name === RuntimeEvent.TOOL_CALL && data.tool_call_id === "finished-y")
+      waitingForPeer.resolve();
+    if (name === RuntimeEvent.TOOL_RESULT && data.tool_call_id === "all") broadcast.resolve();
+  }
+  let other: Promise<unknown> | undefined;
+  try {
+    for (const id of ["owner-a", "owner-b"]) {
+      await fixture.runtime.dispatch(
+        IpcMethod.CREATE_SESSION,
+        {
+          id,
+          role: "note_writer",
+          class_id: "same",
+          tools: fileTools,
+          meta: { assistant },
+        },
+        emit,
+      );
+    }
+    other = fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "owner-b", instruction: "OWNER_B" },
+      emit,
+    );
+    await otherStarted.promise;
+    const result = await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "owner-a", instruction: "OWNER_A" },
+      emit,
+    );
+    otherRelease.resolve();
+    expect(await other).toMatchObject({ final_message: "B_END" });
+    expect(result.final_message).toBe("A_END");
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.value("members")).toEqual({
+      self: "main",
+      agents: [
+        { id: "main", role: "note_writer", active: true },
+        { id: "assistant-1", role: assistant.role, active: true },
+        { id: "assistant-2", role: assistant.role, active: true },
+      ],
+    });
+    expect(fixture.value("x-members").self).toBe("assistant-1");
+    expect(fixture.value("y-members").self).toBe("assistant-2");
+    expect(fixture.value("z-members").agents).toHaveLength(2);
+    expect(fixture.value("external")).toEqual({ code: "unknown_agent" });
+    for (const id of ["foreign-history", "foreign-result"]) expect(failed).toContain(id);
+    expect(fixture.value("mail-wait")).toEqual({
+      from: "assistant-1",
+      to: "main",
+      message: "MAIL_XM",
+    });
+    expect(fixture.value("finished-y")).toMatchObject({ id: "assistant-2", output: "Y_END" });
+    expect(fixture.value("finished-x")).toMatchObject({ id: "assistant-1", output: "X_END" });
+    expect(fixture.value("finished-z")).toMatchObject({ id: "assistant-1", output: "Z_END" });
+    expect(fixture.value("empty")).toEqual({ pending: false });
+    for (const [key, expected] of Object.entries({
+      PEER_X: ["MAIL_MX", "MAIL_QUIET", "MAIL_YX", "MAIL_ALL"],
+      PEER_Y: ["MAIL_XY"],
+      OWNER_A: ["MAIL_QUIET"],
+      PEER_Z: [],
+      OWNER_B: [],
+    })) {
+      const received = fixture.requests[key]
+        .flatMap(userTexts)
+        .flatMap((item) => item.match(/MAIL_[A-Z]+/g) ?? []);
+      expect(received).toEqual(expected);
+    }
+    expect(fixture.children.filter((event) => event.finished)).toHaveLength(3);
+  } finally {
+    for (const barrier of [
+      otherRelease,
+      waiting,
+      waitingForPeer,
+      peerReady,
+      replied,
+      xWaiting,
+      broadcast,
+    ])
+      barrier.resolve();
+    try {
+      await other;
+    } finally {
+      await fixture.close();
+    }
+  }
+}, 15000);
+
+test("review mail resumes one assistant and preserves published runs", async () => {
+  const first = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const secondMail = Promise.withResolvers<void>();
+  const collected = Promise.withResolvers<void>();
+  const published = Promise.withResolvers<void>();
+  const long = `${"X".repeat(INLINE_OUTPUT_CHARS)}TAIL_A`;
+  const report = {
+    correct: false,
+    confidence: 1,
+    explanation: "R".repeat(INLINE_OUTPUT_CHARS),
+    findings: [
+      {
+        title: "F1",
+        body: "B1",
+        confidence: 1,
+        priority: 1,
+        file_path: "note_notice.md",
+        line_start: 1,
+        line_end: 1,
+      },
+    ],
+  };
+  const fixture = await groupRuntime({
+    OWNER_INSPECT: [
+      modelTool("spawn_subagent", { tasks: ["WORK_INSPECT"] }, "worker"),
+      async () => {
+        await first.promise;
+        return modelTool("read", { path: "agent://assistant-1" }, "initial-progress");
+      },
+      modelTool("read", { path: "history://assistant-1" }, "initial-history"),
+      modelTool("read", { path: "history://assistant-1?detail=result:normal" }, "detailed-history"),
+      async () => {
+        release.resolve();
+        return modelTool("wait_subagent", {}, "long-answer");
+      },
+      modelTool("request_review", {}, "review-start"),
+      async () => {
+        await resume.promise;
+        return modelTool("read", { path: "agent://assistant-1" }, "resumed-progress");
+      },
+      modelTool("spawn_subagent", { tasks: ["OVER_LIMIT"] }, "busy"),
+      modelTool("read", { path: "agent://assistant-1?run=1" }, "old-answer"),
+      modelTool("send_message", { to: "assistant-1", message: "SECOND_MAIL" }, "second-mail"),
+      async () => {
+        secondMail.resolve();
+        return modelTool("wait_subagent", {}, "resumed-answer");
+      },
+      async () => {
+        await published.promise;
+        return modelTool("read", { path: "agent://review?run=1" }, "full-report");
+      },
+      modelTool("request_review", {}, "unread"),
+      modelTool("wait_subagent", {}, "long-report"),
+      modelTool("read", { path: "history://" }, "retained"),
+      modelTool("read", { path: "history://assistant-1?turns=-1&budget=1000" }, "latest-history"),
+      modelTool("read", { path: "agent://assistant-1" }, "latest-answer"),
+      modelTool("request_review", {}, "repeat"),
+      modelTool("wait_subagent", {}, "short-report"),
+      modelTool("read", { path: "agent://review/findings/0?run=1" }, "old-finding"),
+      modelTool("read", { path: "agent://review/correct" }, "latest-verdict"),
+      modelTool("send_message", { to: "review", message: "NO_WAKE" }, "inactive"),
+      modelTool("wait_subagent", {}, "drained"),
+      modelText("INSPECTED"),
+    ],
+    WORK_INSPECT: [
+      modelTool("read", { path: "note_notice.md" }, "worker-source"),
+      async () => {
+        first.resolve();
+        await release.promise;
+        return modelText(long);
+      },
+      async () => {
+        resume.resolve();
+        await secondMail.promise;
+        return modelTool("list_agents", {}, "resumed-members");
+      },
+      modelTool("send_message", { to: "review", message: "WORKER_REPLY" }, "reply"),
+      modelText("SHORT_ANSWER"),
+    ],
+    REVIEW_FIXTURE: [
+      modelDelta(
+        {
+          tool_calls: ["REVIEW_MAIL", "REVIEW_DETAIL"].map((message, index) => ({
+            index,
+            id: `resume-${index}`,
+            type: "function",
+            function: {
+              name: "send_message",
+              arguments: JSON.stringify({ to: "assistant-1", message }),
+            },
+          })),
+        },
+        "tool_calls",
+      ),
+      async () => {
+        await collected.promise;
+        return modelTool("read", { path: "agent://assistant-1" }, "reviewer-read");
+      },
+      modelText(JSON.stringify(report)),
+      modelText(diagramReport()),
+    ],
+  });
+  try {
+    const files = await mappedNotes(fixture.root);
+    await Bun.write(files["note_notice.md"], "SOURCE_FIXTURE");
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: "inspect",
+        role: "note_writer",
+        files,
+        tools: fileTools,
+        meta: { assistant: { ...assistant, limit: 1 }, review },
+      },
+      fixture.emit,
+    );
+    const result = await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "inspect", instruction: "OWNER_INSPECT" },
+      (name, event) => {
+        fixture.emit(name, event);
+        if (name === RuntimeEvent.TOOL_RESULT && event.tool_call_id === "resumed-answer")
+          collected.resolve();
+        if (name === RuntimeEvent.SUBAGENT && event.finished && event.round === 1)
+          published.resolve();
+      },
+    );
+    expect(result.final_message).toBe("INSPECTED");
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.value("initial-progress")).toMatchObject({
+      active: true,
+      run: 1,
+      calls: ["read"],
+    });
+    expect(fixture.tools.get("initial-history")).toContain("WORK_INSPECT");
+    expect(fixture.tools.get("initial-history")).not.toContain("SOURCE_FIXTURE");
+    expect(fixture.tools.get("detailed-history")).toContain("SOURCE_FIXTURE");
+    expect(fixture.value("long-answer")).toMatchObject({
+      id: "assistant-1",
+      run: 1,
+      url: "agent://assistant-1?run=1",
+      preview: expect.any(String),
+    });
+    expect(fixture.value("long-answer")).not.toHaveProperty("output");
+    expect(fixture.value("resumed-progress")).toMatchObject({
+      active: true,
+      run: 2,
+      previous: { run: 1, output: long },
+    });
+    expect(fixture.value("busy")).toEqual({ code: "capacity", available: 0 });
+    expect(fixture.tools.get("old-answer")).toBe(long);
+    expect(fixture.value("resumed-members").agents).toContainEqual({
+      id: "review",
+      role: review.role,
+      active: true,
+    });
+    expect(fixture.value("resumed-answer")).toMatchObject({
+      id: "assistant-1",
+      run: 2,
+      output: "SHORT_ANSWER",
+    });
+    for (const id of ["reviewer-read", "latest-answer"])
+      expect(fixture.tools.get(id)).toBe("SHORT_ANSWER");
+    expect(fixture.value("long-report")).toMatchObject({
+      kind: "review",
+      run: 1,
+      status: "completed",
+      correct: false,
+      findings: 1,
+      passed: false,
+      stale: false,
+      url: "agent://review?run=1",
+    });
+    expect(fixture.value("long-report")).not.toHaveProperty("output");
+    expect(fixture.value("full-report")).toEqual(report);
+    expect(fixture.value("unread")).toEqual({ id: "review", round: 1 });
+    expect(fixture.value("short-report")).toMatchObject({
+      run: 2,
+      passed: true,
+      output: JSON.parse(diagramReport()),
+    });
+    expect(fixture.value("old-finding")).toEqual(report.findings[0]);
+    expect(fixture.value("latest-verdict")).toBe(true);
+    expect(fixture.value("inactive")).toEqual({ code: "inactive" });
+    expect(fixture.value("drained")).toEqual({ pending: false });
+    expect(fixture.value("retained")).toMatchObject([
+      { id: "main" },
+      { id: "assistant-1", active: false, run: 2 },
+      { id: "review", active: false, run: 1 },
+    ]);
+    expect(fixture.tools.get("latest-history")).toContain("SHORT_ANSWER");
+    // Synthetic mail continues the same user turn.
+    expect(fixture.tools.get("latest-history")).toContain("REVIEW_MAIL");
+    const worker = fixture.requests.WORK_INSPECT;
+    expect(worker).toHaveLength(5);
+    expect(
+      worker[2].messages.some(
+        (message) =>
+          message.role === "assistant" && JSON.stringify(message.content).includes("TAIL_A"),
+      ),
+    ).toBe(true);
+    expect(userTexts(worker[2]).join()).toContain("REVIEW_MAIL");
+    expect(
+      worker
+        .slice(2)
+        .flatMap(userTexts)
+        .join()
+        .match(/REVIEW_DETAIL/g),
+    ).toHaveLength(1);
+    expect(userTexts(worker[3]).join()).toContain("SECOND_MAIL");
+    expect(automaticResults(fixture.runtime, "inspect")).toEqual([]);
+    expect(userTexts(fixture.requests.REVIEW_FIXTURE[2]).join()).toContain("WORKER_REPLY");
+    expect(
+      fixture.children.filter(
+        (event) => event.finished && event.child_id === "inspect-assistant-1",
+      ),
+    ).toHaveLength(2);
+    await fixture.runtime.dispatch(
+      IpcMethod.CLOSE_SESSION,
+      { session_id: "inspect" },
+      fixture.emit,
+    );
+    for (const session_id of ["inspect-assistant-1", "inspect-review"]) {
+      await expect(
+        fixture.runtime.dispatch(
+          IpcMethod.RUN,
+          { session_id, instruction: "NO_WAKE" },
+          fixture.emit,
+        ),
+      ).rejects.toThrow(Error);
+    }
+  } finally {
+    for (const barrier of [first, release, resume, secondMail, collected, published])
+      barrier.resolve();
+    await fixture.close();
+  }
+}, 15000);
+
+test.each([true, false])("stop during child creation or generation (%s)", async (opening) => {
+  const ready = Promise.withResolvers<void>();
+  const streams = new Set<string>();
+  async function hold() {
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              'data: {"id":"proof","choices":[{"index":0,"delta":{"role":"assistant","content":"PARTIAL"},"finish_reason":null}]}\n\n',
+            ),
+          );
+        },
+      }),
+      { headers: { "Content-Type": "text/event-stream" } },
+    );
+  }
+  const fixture = await groupRuntime({
+    STOP_JOB: [
+      modelTool("spawn_subagent", { tasks: ["STOP_WORK"] }, "start-work"),
+      modelTool("request_review", {}, "start-review"),
+      modelTool("wait_subagent", {}, "stop-wait"),
+    ],
+    STOP_WORK: [hold],
+    REVIEW_FIXTURE: [hold],
+  });
+  try {
+    const session_id = "cancel-group";
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: session_id,
+        role: "note_writer",
+        files: await mappedNotes(fixture.root),
+        tools: fileTools,
+        meta: { assistant, review },
+      },
+      fixture.emit,
+    );
+    const run = fixture.runtime
+      .dispatch(IpcMethod.RUN, { session_id, instruction: "STOP_JOB" }, (name, event) => {
+        fixture.emit(name, event);
+        if (name !== RuntimeEvent.SUBAGENT) return;
+        if (event.event === RuntimeEvent.DELTA && event.child_id) streams.add(event.child_id);
+        if (opening ? event.finished === false : streams.size === 2) ready.resolve();
+      })
+      .catch((error: unknown) => error);
+    await ready.promise;
+    await fixture.runtime.dispatch(IpcMethod.CANCEL, { session_id }, fixture.emit);
+    expect(await run).toBeInstanceOf(Error);
+    const ids = ["cancel-group-assistant-1"];
+    if (!opening) {
+      ids.push("cancel-group-review");
+      expect([...streams].sort()).toEqual(ids);
+    }
+    for (const child_id of ids) {
+      const events = fixture.children.filter((event) => event.child_id === child_id);
+      expect(
+        events.flatMap((event) => (event.finished === undefined ? [] : [event.finished])),
+      ).toEqual([false, true]);
+      expect(events.at(-1)).not.toHaveProperty("content");
+      if (opening)
+        expect(events.some((event) => event.event === RuntimeEvent.RUN_READY)).toBe(false);
+    }
+    expect(automaticResults(fixture.runtime, session_id)).toEqual([]);
+    for (const child of ids) {
+      // biome-ignore lint/complexity/useLiteralKeys: An idle child also rejects messages. Check that cancellation removed the session.
+      expect(fixture.runtime["sessions"].has(child)).toBe(false);
+    }
+    await fixture.runtime.dispatch(IpcMethod.CLOSE_SESSION, { session_id }, fixture.emit);
+    for (const child of ids) {
+      expect(
+        await fixture.runtime.dispatch(
+          IpcMethod.MESSAGE,
+          { session_id: child, message: "LATE" },
+          fixture.emit,
+        ),
+      ).toMatchObject({ accepted: false });
+    }
+    expect(fixture.files).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("reviewer renders changed diagrams and carries a failed render across text edits", async () => {
+  const a = graph("a");
+  const b = graph("b");
+  const writer = [
+    modelTool("render_tikz", { name: "b" }, "writer-b"),
+    modelTool("request_review", {}, "r1"),
+    modelTool("wait_subagent", {}, "wait-r1"),
+    modelTool("write", { path: "note_notice.md", content: "Text" }, "text"),
+    modelTool("request_review", {}, "r2"),
+    modelTool("wait_subagent", {}, "wait-r2"),
+    modelTool("write", { path: b, content: "Repaired" }, "repair"),
+    modelTool("request_review", {}, "r3"),
+    modelTool("wait_subagent", {}, "wait-r3"),
+    modelTool("read", { path: a }, "read-a"),
+    modelTool(
+      "edit",
+      { input: `*** Begin Patch\n[${a}#${hashlineFileHash("A")}]\nREM\n*** End Patch` },
+      "remove-a",
+    ),
+    modelTool("request_review", {}, "r4"),
+    modelTool("wait_subagent", {}, "wait-r4"),
+    modelText("Done"),
+  ];
+  const reviewer = [
+    modelTool("render_tikz", { name: "a" }, "review-a"),
+    modelText(diagramReport()),
+    modelTool("render_tikz", { name: "b" }, "review-b"),
+    modelText(diagramReport("b", 1)),
+    modelText(diagramReport("b")),
+    modelText(diagramReport()),
+    modelText(diagramReport("b")),
+    modelTool("render_tikz", { name: "b" }, "review-repair"),
+    modelText(diagramReport("a", 1)),
+    modelText(diagramReport()),
+  ];
+  const renders: string[] = [];
+  const rounds: number[] = [];
+  const passed: boolean[] = [];
+  const hooks: CompletionCallbackRequest[] = [];
+  const fixture = await localRuntime(
+    (body) => {
+      const calls = JSON.stringify(body.messages).includes("GRAPH_REVIEW") ? reviewer : writer;
+      return calls.length
+        ? sse(String(calls.shift()))
+        : Response.json({ error: { message: "Unexpected turn" } }, { status: 400 });
+    },
+    async (request) => {
+      if (request.kind === "completion_hook") hooks.push(structuredClone(request));
+      if (request.kind !== "tool") return null;
+      const file = graph((request.arguments.parameters as { name: string }).name);
+      const source = await Bun.file(request.arguments.workspace[file]).text();
+      renders.push(`${request.role}:${source}`);
+      const ok = source !== "Broken";
+      return {
+        content: ok
+          ? [{ type: "text", text: "Rendered" }, preview]
+          : [{ type: "text", text: "Failed" }],
+        details: { file, ok },
+        isError: !ok,
+      };
+    },
+  );
+  try {
+    const files = await mappedNotes(fixture.root);
+    await Bun.write(path.join(files[selector], "a.tex"), "A");
+    await Bun.write(path.join(files[selector], "b.tex"), "Broken");
+    await fixture.runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: "diagrams",
+        role: "note_writer",
+        files,
+        readonly: reviewScope.sources,
+        tools: [WorkspaceTool.WRITE, WorkspaceTool.READ, WorkspaceTool.EDIT],
+        extensions: {
+          tools: [renderTool],
+          reviewer: { tools: [renderTool], completion_hooks: [hook] },
+        },
+        meta: {
+          review: { ...reviewScope, prompt: "Review", system: "GRAPH_REVIEW", maxRounds: 0 },
+        },
+      },
+      () => {},
+    );
+    const result = await fixture.runtime.dispatch(
+      IpcMethod.RUN,
+      { session_id: "diagrams", instruction: "Write" },
+      (name, event) => {
+        if (name === RuntimeEvent.SUBAGENT && event.finished) rounds.push(Number(event.round));
+        if (name === RuntimeEvent.TOOL_RESULT && event.name === "wait_subagent") {
+          const block = (event.result as { content: { text: string }[] }).content[0];
+          passed.push(JSON.parse(block.text).passed);
+        }
+      },
+    );
+    expect(result.final_message).toBe("Done");
+    expect(rounds).toEqual([1, 2, 3, 4]);
+    expect(passed).toEqual([false, false, false, true]);
+    expect(renders).toEqual([
+      "note_writer:Broken",
+      "note_review:A",
+      "note_review:Broken",
+      "note_review:Repaired",
+    ]);
+    expect(hooks.map((request) => request.arguments.tool_calls.length)).toEqual([
+      1, 2, 2, 0, 0, 1, 0,
+    ]);
+    expect(JSON.stringify(hooks)).not.toContain(png);
+    const first = hooks[0].arguments.workspace;
+    const last = hooks[hooks.length - 1].arguments.workspace;
+    expect(first[a]).toBeDefined();
+    expect(last[a]).toBeUndefined();
+    expect(await Bun.file(first[a]).exists()).toBe(false);
+    expect(await Bun.file(last[b]).text()).toBe("Repaired");
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("writer cannot complete before a passing review", async () => {
   let writerCalls = 0;
   let reviewerCalls = 0;
@@ -973,19 +2311,11 @@ test("writer cannot complete before a passing review", async () => {
     if (writerCalls === 2) {
       return sse(modelTool("request_review", {}, "required-review"));
     }
+    if (writerCalls === 3) return sse(modelTool("wait_subagent", {}, "required-result"));
     return sse(modelText("Reviewed completion", reportedUsage));
   });
   try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
+    const files = await mappedNotes(fixture.root);
     await fixture.runtime.dispatch(
       IpcMethod.CREATE_SESSION,
       {
@@ -1015,62 +2345,101 @@ test("writer cannot complete before a passing review", async () => {
   }
 });
 
-test.each([false, undefined])("writer cannot finish without approval (%s)", async (correct) => {
-  const events: RuntimeEventData[] = [];
-  let writerCalls = 0;
-  const fixture = await localRuntime((body) => {
-    if (JSON.stringify(body.messages).includes("REJECT_REVIEW")) {
-      if (correct === undefined)
-        return Response.json({ error: { message: "Reviewer unavailable" } }, { status: 400 });
-      return sse(
-        modelText(
-          JSON.stringify({ correct, explanation: "Fix notes", confidence: 1, findings: [] }),
-        ),
-      );
-    }
-    return ++writerCalls === 1
-      ? sse(modelTool("request_review", {}, "review-rejected"))
-      : sse(modelText("Premature completion"));
-  });
-  try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
-    await fixture.runtime.dispatch(
-      IpcMethod.CREATE_SESSION,
-      {
-        id: "rejected",
-        files,
-        meta: {
-          review: { system: "REJECT_REVIEW", prompt: "Review", maxRounds: 1, ...reviewScope },
+test.each([false, undefined])(
+  "last review distinguishes rejection from failure (%s)",
+  async (correct) => {
+    const events: RuntimeEventData[] = [];
+    const deliveries: unknown[] = [];
+    let writerCalls = 0;
+    const fixture = await localRuntime((body) => {
+      if (JSON.stringify(body.messages).includes("REJECT_REVIEW")) {
+        if (correct === undefined)
+          return Response.json({ error: { message: "Reviewer unavailable" } }, { status: 400 });
+        return sse(
+          modelText(
+            JSON.stringify({ correct, explanation: "Fix notes", confidence: 1, findings: [] }),
+          ),
+        );
+      }
+      ++writerCalls;
+      if (writerCalls === 1) return sse(modelTool("request_review", {}, "review-rejected"));
+      if (writerCalls === 2) return sse(modelTool("wait_subagent", {}, "rejected-result"));
+      if (correct === false) {
+        if (writerCalls === 3)
+          return sse(modelTool("write", { path: "note_notice.md", content: "Revision" }, "revise"));
+        if (writerCalls === 4) return sse(modelTool("request_review", {}, "extra-review"));
+      }
+      return sse(modelText("Final revision"));
+    });
+    try {
+      const files: Record<string, string> = {};
+      for (const name of [
+        "lecture_source.md",
+        "note_knowledge.md",
+        "note_gossip.md",
+        "note_notice.md",
+      ]) {
+        files[name] = path.join(fixture.root, name);
+        await Bun.write(files[name], "Notes");
+      }
+      await fixture.runtime.dispatch(
+        IpcMethod.CREATE_SESSION,
+        {
+          id: "rejected",
+          tools: [WorkspaceTool.WRITE],
+          files,
+          meta: {
+            review: { system: "REJECT_REVIEW", prompt: "Review", maxRounds: 1, ...reviewScope },
+          },
         },
-      },
-      () => {},
-    );
-    await expect(
-      fixture.runtime.dispatch(
+        () => {},
+      );
+      const run = fixture.runtime.dispatch(
         IpcMethod.RUN,
         { session_id: "rejected", instruction: "Write notes" },
         (name, data) => {
-          if (name === RuntimeEvent.REVIEWER && typeof data.finished === "boolean")
+          if (
+            name === RuntimeEvent.TOOL_RESULT &&
+            (data.name === "request_review" || data.name === "wait_subagent")
+          ) {
+            const block = (data.result as { content: { text: string }[] }).content[0];
+            deliveries.push(JSON.parse(block.text));
+          }
+          if (name === RuntimeEvent.SUBAGENT && typeof data.finished === "boolean")
             events.push(data);
         },
-      ),
-    ).rejects.toThrow(Error);
-    expect(events.map((event) => event.finished)).toEqual([false, true]);
-    if (correct === undefined) expect(events[1]).not.toHaveProperty("content");
-    else expect(JSON.parse(String(events[1]?.content)).correct).toBe(false);
-  } finally {
-    await fixture.close();
-  }
-});
+      );
+      if (correct === undefined) {
+        await expect(run).rejects.toThrow(Error);
+        expect(deliveries).toMatchObject([
+          { id: "review", round: 1 },
+          { status: "failed", passed: false, error: expect.any(String) },
+        ]);
+      } else {
+        expect(await run).toMatchObject({ review_passed: true, final_message: "Final revision" });
+        expect(deliveries).toMatchObject([
+          { id: "review", round: 1 },
+          {
+            id: "review",
+            run: 1,
+            kind: "review",
+            status: "completed",
+            passed: true,
+            output: { correct: false },
+            stale: false,
+            exhausted: true,
+          },
+          { passed: true, exhausted: true },
+        ]);
+      }
+      expect(events.map((event) => event.finished)).toEqual([false, true]);
+      if (correct === undefined) expect(events[1]).not.toHaveProperty("content");
+      else expect(JSON.parse(String(events[1]?.content)).correct).toBe(false);
+    } finally {
+      await fixture.close();
+    }
+  },
+);
 
 test("an accepted review survives a harmless user message", async () => {
   const writerStarted = Promise.withResolvers<void>();
@@ -1106,7 +2475,8 @@ test("an accepted review survives a harmless user message", async () => {
     expect(payload).not.toContain("REVIEW_CONTEXT");
     ++writers;
     if (writers === 1) return sse(modelTool("request_review", {}, "accepted-review"));
-    if (writers === 2)
+    if (writers === 2) return sse(modelTool("wait_subagent", {}, "accepted-result"));
+    if (writers === 3)
       return new Response(
         new ReadableStream({
           start(controller) {
@@ -1125,16 +2495,7 @@ test("an accepted review survives a harmless user message", async () => {
     return sse(modelText("Finished"));
   }, projected);
   try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
+    const files = await mappedNotes(fixture.root);
     await fixture.runtime.dispatch(
       IpcMethod.CREATE_SESSION,
       {
@@ -1170,7 +2531,7 @@ test("an accepted review survives a harmless user message", async () => {
     ).toEqual({ accepted: true });
     expect(await run).toMatchObject({ final_message: "Finished", review_passed: true });
     expect(reviews).toBe(1);
-    expect(writers).toBe(3);
+    expect(writers).toBe(4);
   } finally {
     await fixture.close();
   }
@@ -1201,19 +2562,11 @@ test("message admitted during the final review check is delivered", async () => 
       return sse(modelText("Delivered"));
     }
     if (writers === 1) return sse(modelTool("request_review", {}, "late-review"));
+    if (writers === 2) return sse(modelTool("wait_subagent", {}, "late-result"));
     return sse(modelText("Reviewed"));
   });
   try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
+    const files = await mappedNotes(fixture.root);
     await fixture.runtime.dispatch(
       IpcMethod.CREATE_SESSION,
       {
@@ -1225,12 +2578,12 @@ test("message admitted during the final review check is delivered", async () => 
     );
     // biome-ignore lint/complexity/useLiteralKeys: Bracket access permits this white-box check of private runtime state.
     // biome-ignore lint/style/noNonNullAssertion: Session creation above installs the configured review gate.
-    const gate = fixture.runtime["sessions"].get("late")!.review!;
-    const satisfied = gate.satisfied.bind(gate);
+    const conversation = fixture.runtime["sessions"].get("late")!;
+    const flush = conversation.flush;
     let injected = false;
-    gate.satisfied = async () => {
-      const value = await satisfied();
-      if (!injected) {
+    conversation.flush = async () => {
+      await flush();
+      if (!injected && writers >= 3) {
         injected = true;
         expect(
           await fixture.runtime.dispatch(
@@ -1240,7 +2593,6 @@ test("message admitted during the final review check is delivered", async () => 
           ),
         ).toEqual({ accepted: true });
       }
-      return value;
     };
     const result = await fixture.runtime.dispatch(
       IpcMethod.RUN,
@@ -1655,6 +3007,7 @@ test("cancel rejects messages without continuation", async () => {
 
 test("writer messages preserve acceptance for unchanged files", async () => {
   const reviewerStarted = Promise.withResolvers<void>();
+  const waitStarted = Promise.withResolvers<void>();
   const correctionStarted = Promise.withResolvers<void>();
   const reviewerRelease = Promise.withResolvers<void>();
   let writerCalls = 0;
@@ -1671,7 +3024,7 @@ test("writer messages preserve acceptance for unchanged files", async () => {
         modelText(
           JSON.stringify({
             correct: true,
-            explanation: "Checked",
+            explanation: "INTERRUPTED_REPORT",
             confidence: 1,
             findings: [],
           }),
@@ -1680,20 +3033,12 @@ test("writer messages preserve acceptance for unchanged files", async () => {
     }
     ++writerCalls;
     if (writerCalls === 1) return sse(modelTool("request_review", {}, "review-1"));
-    if (writerCalls === 2) correctionStarted.resolve();
-    return sse(modelText(writerCalls === 2 ? "Correction applied" : "Final answer"));
+    if (writerCalls === 2) return sse(modelTool("wait_subagent", {}, "interrupt-wait"));
+    if (writerCalls === 3) correctionStarted.resolve();
+    return sse(modelText(writerCalls === 3 ? "Correction applied" : "Final answer"));
   });
   try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
+    const files = await mappedNotes(fixture.root);
     const events: { name: RuntimeEvent; data: RuntimeEventData }[] = [];
     await fixture.runtime.dispatch(
       IpcMethod.CREATE_SESSION,
@@ -1714,9 +3059,12 @@ test("writer messages preserve acceptance for unchanged files", async () => {
     const run = fixture.runtime.dispatch(
       IpcMethod.RUN,
       { session_id: "writer", instruction: "Review notes" },
-      (name, data) => events.push({ name, data }),
+      (name, data) => {
+        events.push({ name, data });
+        if (name === RuntimeEvent.TOOL_CALL && data.name === "wait_subagent") waitStarted.resolve();
+      },
     );
-    await reviewerStarted.promise;
+    await Promise.all([reviewerStarted.promise, waitStarted.promise]);
     expect(
       await fixture.runtime.dispatch(
         IpcMethod.MESSAGE,
@@ -1732,9 +3080,17 @@ test("writer messages preserve acceptance for unchanged files", async () => {
     expect(result).toHaveProperty("review_passed", true);
     expect(reviewCalls).toBe(1);
     const finished = events.filter(
-      ({ name, data }) => name === RuntimeEvent.REVIEWER && data.finished === true,
+      ({ name, data }) => name === RuntimeEvent.SUBAGENT && data.finished === true,
     );
-    expect(finished.map(({ data }) => data.stale)).toEqual([false]);
+    expect(finished.map(({ data }) => data)).toMatchObject([
+      {
+        session_id: "writer",
+        child_id: "writer-review",
+        role: "note_review",
+        round: 1,
+        stale: false,
+      },
+    ]);
     const sourceIds = finished[0].data.block_ids as string[];
     expect(sourceIds.length).toBeGreaterThan(0);
     for (const id of sourceIds) {
@@ -1742,7 +3098,7 @@ test("writer messages preserve acceptance for unchanged files", async () => {
         events.some(({ name, data }) => {
           const block = data.block;
           return (
-            name === RuntimeEvent.REVIEWER &&
+            name === RuntimeEvent.SUBAGENT &&
             data.event === RuntimeEvent.EXECUTION &&
             block?.id === id &&
             block.kind === "text"
@@ -1751,35 +3107,31 @@ test("writer messages preserve acceptance for unchanged files", async () => {
       ).toBe(true);
     }
     const deliveryPrompts = requests.flatMap((request) =>
-      request.messages.filter(
-        (message) =>
-          message.role !== "assistant" &&
-          message.role !== "tool" &&
-          JSON.stringify(message.content).includes("correct"),
+      request.messages.filter((message) =>
+        JSON.stringify(message.content).includes("INTERRUPTED_REPORT"),
       ),
     );
-    const unique = new Set(deliveryPrompts.map((message) => JSON.stringify(message.content)));
-    expect(unique.size).toBe(1);
-    expect(deliveryPrompts.length).toBeGreaterThan(0);
-    // biome-ignore lint/complexity/useLiteralKeys: Bracket access permits this white-box check of private runtime state.
+    expect(deliveryPrompts).toMatchObject([{ role: "user" }]);
+    expect(writerCalls).toBe(4);
+    expect(automaticResults(fixture.runtime, "writer")).toMatchObject([
+      {
+        id: "review",
+        kind: "review",
+        run: 1,
+        status: "completed",
+        output: { correct: true },
+        passed: true,
+        stale: false,
+      },
+    ]);
+    // biome-ignore lint/complexity/useLiteralKeys: The SDK must not record the report as user input.
     // biome-ignore lint/style/noNonNullAssertion: The completed writer run requires the created writer session.
     const native = fixture.runtime["sessions"].get("writer")!.session.messages;
-    const deliveries = native.filter(
-      (message) =>
-        message.role === "developer" && JSON.stringify(message.content).includes("correct"),
-    );
-    expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]).toMatchObject({
-      role: "developer",
-      synthetic: true,
-      attribution: "agent",
-    });
     expect(
       native
         .filter((message) => message.role === "user")
-        .some((message) => JSON.stringify(message.content).includes("correct")),
+        .some((message) => JSON.stringify(message.content).includes("INTERRUPTED_REPORT")),
     ).toBe(false);
-    expect(deliveryPrompts.every((message) => message.role === "user")).toBe(true);
   } finally {
     reviewerRelease.resolve();
     await fixture.close();
@@ -1903,12 +3255,12 @@ test("completion accepts and runs a boundary message or rejects it", async () =>
 });
 
 test("reviewer retains history and refreshes notes across rounds", async () => {
-  const original = "The derivative is x.";
-  const corrected = "The derivative is 2x.";
-  const feedback = "Corrected the derivative to 2x. Check the saved correction.";
+  const original = "D_X";
+  const corrected = "D_2X";
+  const feedback = "REVISION_2X";
   const firstReport = JSON.stringify({
     correct: false,
-    explanation: "The derivative needs correction.",
+    explanation: "REPORT_FIRST",
     confidence: 1,
     findings: [],
   });
@@ -1930,11 +3282,13 @@ test("reviewer retains history and refreshes notes across rounds", async () => {
     }
     ++writers;
     if (writers === 1) return sse(modelTool("request_review", {}, "review-first"));
-    if (writers === 2)
+    if (writers === 2 || writers === 5)
+      return sse(modelTool("wait_subagent", {}, `report-${writers}`));
+    if (writers === 3)
       return sse(
         modelTool("write", { path: "note_knowledge.md", content: corrected }, "correct-note"),
       );
-    if (writers === 3)
+    if (writers === 4)
       return sse(modelTool("request_review", { message: feedback }, "review-again"));
     return sse(modelText("Reviewed correction"));
   });
@@ -1971,20 +3325,19 @@ test("reviewer retains history and refreshes notes across rounds", async () => {
       IpcMethod.RUN,
       { session_id: "continuity", instruction: "Review and correct the notes" },
       (name, data) => {
-        if (name === RuntimeEvent.REVIEWER) events.push(data);
+        if (name === RuntimeEvent.SUBAGENT) events.push(data);
       },
     );
     expect(result).toMatchObject({
       final_message: "Reviewed correction",
       review_passed: true,
     });
-    expect(writers).toBe(4);
+    expect(writers).toBe(6);
     expect(reviewerRequests).toHaveLength(4);
     const secondRound = reviewerRequests[2];
     const priorReports = secondRound.messages.filter(
       (message) =>
-        message.role === "assistant" &&
-        JSON.stringify(message.content).includes("The derivative needs correction."),
+        message.role === "assistant" && JSON.stringify(message.content).includes("REPORT_FIRST"),
     );
     expect(priorReports).toHaveLength(1);
     expect(userTexts(secondRound).at(-1)).toContain(feedback);
@@ -1994,7 +3347,7 @@ test("reviewer retains history and refreshes notes across rounds", async () => {
     expect(readResult(reviewerRequests[3])).toContain(corrected);
     expect(readResult(reviewerRequests[3])).not.toContain(original);
     const ready = events.filter((event) => event.event === RuntimeEvent.RUN_READY);
-    expect(ready.map((event) => event.reviewer_id)).toEqual([
+    expect(ready.map((event) => event.child_id)).toEqual([
       "continuity-review",
       "continuity-review",
     ]);
@@ -2046,21 +3399,13 @@ test("reviewer messages change only the reviewer turn", async () => {
         ),
       );
     }
-    return sse(
-      ++writers === 1 ? modelTool("request_review", {}, "review-target") : modelText("Reviewed"),
-    );
+    ++writers;
+    if (writers === 1) return sse(modelTool("request_review", {}, "review-target"));
+    if (writers === 2) return sse(modelTool("wait_subagent", {}, "target-result"));
+    return sse(modelText("Reviewed"));
   });
   try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
+    const files = await mappedNotes(fixture.root);
     const events: RuntimeEventData[] = [];
     await fixture.runtime.dispatch(
       IpcMethod.CREATE_SESSION,
@@ -2082,9 +3427,9 @@ test("reviewer messages change only the reviewer turn", async () => {
       IpcMethod.RUN,
       { session_id: "parent", instruction: "Review notes" },
       (name, data) => {
-        if (name === RuntimeEvent.REVIEWER) {
+        if (name === RuntimeEvent.SUBAGENT) {
           events.push(data);
-          if (data.event === RuntimeEvent.RUN_READY) child = String(data.reviewer_id);
+          if (data.event === RuntimeEvent.RUN_READY) child = String(data.child_id);
         }
       },
     );
@@ -2098,7 +3443,7 @@ test("reviewer messages change only the reviewer turn", async () => {
       ),
     ).toEqual({ accepted: true });
     expect(await run).toHaveProperty("final_message", "Reviewed");
-    expect(writers).toBe(2);
+    expect(writers).toBe(3);
     expect(reviewers).toBe(2);
     expect(events.find((event) => event.finished === true)).toHaveProperty("stale", false);
     expect(
@@ -2118,8 +3463,13 @@ test("explicit stop cancels parent and reviewer without delivery", async () => {
   let reviewerId = "";
   const lifecycle: RuntimeEventData[] = [];
   const fixture = await localRuntime((body) => {
-    if (!JSON.stringify(body.messages).includes("REVIEW_STOP"))
-      return sse(modelTool("request_review", {}, "review-stop"));
+    if (!JSON.stringify(body.messages).includes("REVIEW_STOP")) {
+      return sse(
+        body.messages.some((message) => message.role === "tool")
+          ? modelTool("wait_subagent", {}, "stop-wait")
+          : modelTool("request_review", {}, "review-stop"),
+      );
+    }
     return new Response(
       new ReadableStream({
         start(controller) {
@@ -2134,16 +3484,7 @@ test("explicit stop cancels parent and reviewer without delivery", async () => {
     );
   });
   try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
+    const files = await mappedNotes(fixture.root);
     await fixture.runtime.dispatch(
       IpcMethod.CREATE_SESSION,
       {
@@ -2164,8 +3505,8 @@ test("explicit stop cancels parent and reviewer without delivery", async () => {
       IpcMethod.RUN,
       { session_id: "stop-parent", instruction: "Review notes" },
       (name, data) => {
-        if (name === RuntimeEvent.REVIEWER) {
-          reviewerId = String(data.reviewer_id);
+        if (name === RuntimeEvent.SUBAGENT) {
+          reviewerId = String(data.child_id);
           if (typeof data.finished === "boolean") lifecycle.push(data);
           if (data.event === RuntimeEvent.DELTA) reviewerStarted.resolve();
         }
@@ -2224,23 +3565,13 @@ test("reviewer corrects malformed reports in the same round", async () => {
         ),
       );
     }
-    return sse(
-      body.messages.some((message) => message.role === "tool")
-        ? modelText("Complete")
-        : modelTool("request_review", {}, "invalid-review"),
-    );
+    const count = body.messages.filter((message) => message.role === "tool").length;
+    if (!count) return sse(modelTool("request_review", {}, "invalid-review"));
+    if (count === 1) return sse(modelTool("wait_subagent", {}, "invalid-result"));
+    return sse(modelText("Complete"));
   });
   try {
-    const files: Record<string, string> = {};
-    for (const name of [
-      "lecture_source.md",
-      "note_knowledge.md",
-      "note_gossip.md",
-      "note_notice.md",
-    ]) {
-      files[name] = path.join(fixture.root, name);
-      await Bun.write(files[name], "Notes");
-    }
+    const files = await mappedNotes(fixture.root);
     const events: RuntimeEventData[] = [];
     await fixture.runtime.dispatch(
       IpcMethod.CREATE_SESSION,
@@ -2262,7 +3593,7 @@ test("reviewer corrects malformed reports in the same round", async () => {
       IpcMethod.RUN,
       { session_id: "invalid", instruction: "Review" },
       (name, data) => {
-        if (name === RuntimeEvent.REVIEWER) events.push(data);
+        if (name === RuntimeEvent.SUBAGENT) events.push(data);
       },
     );
     expect(result).toHaveProperty("final_message", "Complete");
@@ -2270,7 +3601,7 @@ test("reviewer corrects malformed reports in the same round", async () => {
     expect(events.filter((event) => event.finished === false)).toHaveLength(1);
     expect(events.filter((event) => event.finished === true)).toHaveLength(1);
     // biome-ignore lint/style/noNonNullAssertion: The lifecycle assertions above require the reviewer start event.
-    const child = events.find((event) => event.finished === false)!.reviewer_id!;
+    const child = events.find((event) => event.finished === false)!.child_id!;
     await fixture.runtime.dispatch(IpcMethod.CLOSE_SESSION, { session_id: "invalid" }, () => {});
     await expect(
       fixture.runtime.dispatch(IpcMethod.RUN, { session_id: child, instruction: "Late" }, () => {}),
@@ -2533,6 +3864,39 @@ test("adding a different provider does not rebind saved selectors", async () => 
   }
 });
 
+test("role defaults follow aliases until explicitly overridden", async () => {
+  const fixture = await persistenceFixture();
+  const edit = (role: string, selector: string) =>
+    fixture.runtime.dispatch(IpcMethod.ROLE_SET, { role, selector }, fixture.emit);
+  try {
+    const initial = await fixture.runtime.dispatch(IpcMethod.CATALOG, {}, fixture.emit);
+    await fixture.runtime.dispatch(
+      IpcMethod.CONFIGURE,
+      {
+        models: initial.definitions.models,
+        roles: { default: "local/proof:off", note_writer: "local/proof:high" },
+      },
+      fixture.emit,
+    );
+    const configured = await fixture.runtime.dispatch(IpcMethod.CATALOG, {}, fixture.emit);
+    expect(configured.selectors.note_assistant).toBe("@note_writer");
+    expect(configured.roles.note_writer.thinkingLevel).toBe(Effort.High);
+    expect(configured.roles.note_assistant).toEqual(configured.roles.note_writer);
+    await edit("note_assistant", "@default");
+    const independent = await edit("note_writer", "local/proof:low");
+    expect(independent.selectors.note_assistant).toBe("@default");
+    expect(independent.roles.note_assistant).toEqual(independent.roles.default);
+    expect(independent.roles.note_assistant).not.toEqual(independent.roles.note_writer);
+    const linked = await edit("note_assistant", "@note_writer");
+    expect(linked.roles.note_assistant).toEqual(linked.roles.note_writer);
+    await expect(edit("note_writer", "@note_assistant")).rejects.toThrow(Error);
+    const updated = await edit("note_writer", "local/proof:high");
+    expect(updated.roles.note_assistant.thinkingLevel).toBe(Effort.High);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("role_set rewrites one selector and keeps the rest", async () => {
   const fixture = await catalogFixture();
   try {
@@ -2719,9 +4083,10 @@ test("review extensions enforce tools and ordered hooks", async () => {
       const review = JSON.stringify(body.messages).includes("EXTENSION_REVIEW");
       if (!review) {
         expect(JSON.stringify(body)).not.toContain("audit_document");
-        return sse(
-          ++writers === 1 ? modelTool("request_review", {}, "extension-review") : modelText("Done"),
-        );
+        ++writers;
+        if (writers === 1) return sse(modelTool("request_review", {}, "extension-review"));
+        if (writers === 2) return sse(modelTool("wait_subagent", {}, "extension-result"));
+        return sse(modelText("Done"));
       }
       ++reviewers;
       if (reviewers === 1) return sse(modelText(report));

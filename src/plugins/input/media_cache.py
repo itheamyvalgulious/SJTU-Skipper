@@ -168,9 +168,16 @@ class MediaCache:
             self.condition.notify_all()
         self.progress.finish()
 
+    def _next_available(self, candidates):
+        return next(
+            (i for i in candidates if i not in self.complete and i not in self.active),
+            None,
+        )
+
     def range_worker(self):
         # One client per worker: its connection pool keeps a single keep-alive
         # connection for every block this thread fetches.
+        count = (self.total + BLOCK_SIZE - 1) // BLOCK_SIZE
         client = self.downloader._make_client()
         try:
             while True:
@@ -178,37 +185,24 @@ class MediaCache:
                     if self.done.is_set():
                         return
                     self.check()
-                    count = (self.total + BLOCK_SIZE - 1) // BLOCK_SIZE
-                    candidates = self.demand + list(range(count))
-                    index = next(
-                        (
-                            i
-                            for i in candidates
-                            if i not in self.complete and i not in self.active
-                        ),
-                        None,
-                    )
+                    if len(self.complete) == count:
+                        self.finish()
+                        return
+                    index = self._next_available(self.demand)
+                    demanded = index is not None
                     if index is None:
-                        if len(self.complete) == count:
-                            self.finish()
-                            return
-                        self.condition.wait(0.1)
-                        continue
-                    demanded = index in self.demand
+                        index = self._next_available(range(count))
+                        if index is None:
+                            self.condition.wait(0.1)
+                            continue
+                    else:
+                        self.demand.remove(index)
                     self.active.add(index)
-                    self.demand = [i for i in self.demand if i != index]
                 self.downloader.acquire_connection(self, demanded)
                 try:
                     with self.condition:
-                        urgent = next(
-                            (
-                                i
-                                for i in self.demand
-                                if i not in self.complete and i not in self.active
-                            ),
-                            None,
-                        )
-                        if urgent is not None and not demanded:
+                        urgent = None if demanded else self._next_available(self.demand)
+                        if urgent is not None:
                             self.active.discard(index)
                             index = urgent
                             self.active.add(index)
@@ -309,11 +303,7 @@ class MediaCache:
                         end = min(end, int(match[2])) if match[2] else end
                     else:
                         start = max(0, cache.total - int(match[2]))
-                    if (
-                        start > end
-                        or start >= cache.total
-                        or (not match[1] and int(match[2]) == 0)
-                    ):
+                    if start > end:
                         self.send_error(416)
                         return
                 try:
@@ -341,7 +331,7 @@ class MediaCache:
                         first = b""
                         self.wfile.write(data)
                         start += len(data)
-                except (OSError, ConnectionError) as exc:
+                except OSError as exc:
                     logging.getLogger(__name__).debug(
                         "Cache response interrupted: %s", exc
                     )

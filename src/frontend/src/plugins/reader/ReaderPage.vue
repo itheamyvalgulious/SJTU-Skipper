@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import type { ClassDocumentsResponse, DocEntry, DocumentContentResponse } from "../../api/schemas";
+import type { DocEntry, DocumentContentResponse } from "../../api/schemas";
 import { requestJson } from "../../api/client";
 import { selectionActions } from "../../core/pluginRegistry";
 import MarkdownView from "../../components/MarkdownView.vue";
 import QaThread from "../../components/QaThread.vue";
 import { appStore } from "../../stores/app";
 import { useViewUpdates } from "../../core/viewUpdates";
-import { readerNavigation, type TocEntry } from "./navigation";
+import { activeToc, headingPrefix as prefix, type TocEntry } from "./navigation";
 import AppSelect from "../../components/AppSelect.vue";
 import AppButton from "../../components/AppButton.vue";
 import {
@@ -16,6 +16,9 @@ import {
   documentGroupKey,
   documentTitle,
   groupDocuments,
+  fetchDocuments,
+  fetchContent,
+  preferredDocument,
 } from "./documents";
 const props = defineProps<{ pageId: string; classId?: string; courseId?: string; scopeKind?: "class" | "course"; activeKey?: string }>();
 const currentToc = ref<TocEntry[]>([]);
@@ -35,11 +38,10 @@ const classId = computed(() => (effectiveScopeKind.value === "course" ? props.co
 const visualOnly = ref(false);
 const documents = ref<DocumentItem[]>([]);
 const selectedPath = ref("");
-const content = ref<DocumentContentResponse>({
-  markdown: "",
-  qa_items: [],
-  readonly: false,
-});
+function emptyContent(): DocumentContentResponse {
+  return { markdown: "", graph_versions: {}, qa_items: [], readonly: false };
+}
+const content = ref<DocumentContentResponse>(emptyContent());
 const loading = ref(false);
 const error = ref("");
 const selectedText = ref("");
@@ -48,14 +50,13 @@ const selectedAfter = ref("");
 const selectedDoc = computed(() => documents.value.find((item) => item.key === selectedPath.value));
 const markdown = computed(() => content.value.markdown);
 const qaItems = computed(() => content.value.qa_items);
-const actions = computed(() => selectionActions);
 
 const documentGroups = computed(() => groupDocuments(documents.value));
-const selectedGroup = computed(() =>
-  documentGroups.value.find(
-    (group) => group.key === (selectedDoc.value && documentGroupKey(selectedDoc.value)),
-  ),
-);
+const selectedGroup = computed(() => {
+  if (!selectedDoc.value) return;
+  const key = documentGroupKey(selectedDoc.value);
+  return documentGroups.value.find((group) => group.key === key);
+});
 function selectGroup(key: string): void {
   const group = documentGroups.value.find((item) => item.key === key);
   const category = selectedDoc.value && documentCategory(selectedDoc.value);
@@ -73,60 +74,53 @@ function syncNavigation(): void {
 }
 async function loadDocuments(): Promise<void> {
   const requestedClassId = classId.value;
-  if (!classId.value) {
+  const requestedScope = effectiveScopeKind.value;
+  if (!requestedClassId) {
     documents.value = [];
-    content.value = { markdown: "", qa_items: [], readonly: false };
+    content.value = emptyContent();
     return;
   }
   try {
-    const response = await requestJson<ClassDocumentsResponse>(
-      "GET",
-      `/api/reader/documents/${encodeURIComponent(classId.value)}${effectiveScopeKind.value === "course" ? "?scope_kind=course" : ""}`,
-    );
-    if (requestedClassId !== classId.value) return;
-    documents.value = [...response.published, ...response.chunks, ...response.drafts];
-    visualOnly.value = Boolean(response.visual_only);
-    if (!documents.value.some((item) => item.key === selectedPath.value))
+    const result = await fetchDocuments(requestedClassId, requestedScope);
+    if (requestedClassId !== classId.value || requestedScope !== effectiveScopeKind.value) return;
+    documents.value = result.documents;
+    visualOnly.value = result.visualOnly;
+    if (!selectedDoc.value)
       selectedPath.value =
         documents.value.find((item) => item.key === props.activeKey)?.key ??
-        documentGroups.value[0]?.documents[0]?.key ??
+        preferredDocument(documentGroups.value)?.key ??
         "";
     syncNavigation();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (requestedClassId === classId.value && requestedScope === effectiveScopeKind.value)
+      error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
 async function loadContent(): Promise<void> {
   const doc = selectedDoc.value;
   if (!doc || !classId.value) {
-    content.value = { markdown: "", qa_items: [], readonly: false };
+    content.value = emptyContent();
     return;
   }
-  const requestedKey = `${classId.value}:${doc.key}`;
+  const requestedClassId = classId.value;
+  const requestedScope = effectiveScopeKind.value;
+  const isCurrent = () =>
+    classId.value === requestedClassId &&
+    effectiveScopeKind.value === requestedScope &&
+    selectedDoc.value?.key === doc.key;
   loading.value = true;
   error.value = "";
   try {
-    const params = new URLSearchParams({
-      class_id: classId.value,
-      source_kind: doc.source_kind,
-      phase: doc.phase,
-      path: doc.path,
-    });
-    if (doc.step_id) params.set("step_id", doc.step_id);
-    if (effectiveScopeKind.value === "course") params.set("scope_kind", "course");
-    const result = await requestJson<DocumentContentResponse>(
-      "GET",
-      `/api/reader/content?${params}`,
-    );
-    if (`${classId.value}:${selectedDoc.value?.key}` === requestedKey) content.value = result;
+    const result = await fetchContent(requestedClassId, doc, requestedScope);
+    if (isCurrent()) content.value = result;
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (isCurrent()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    loading.value = false;
+    if (isCurrent()) loading.value = false;
   }
 }
 function captureSelection(): void {
-  if (asking.value || !isActive.value) return;
+  if (asking.value || !isActive.value || effectiveScopeKind.value === "course") return;
   const selection = window.getSelection();
   selectedText.value = "";
   parentQaId.value = undefined;
@@ -215,26 +209,41 @@ async function submitAsk(): Promise<void> {
     submitting.value = false;
   }
 }
-const headingPrefix = computed(
-  () =>
-    `reader-${encodeURIComponent(classId.value)}-${props.activeKey ? "document" : "overview"}-${encodeURIComponent(selectedDoc.value?.key ?? "")}`,
-);
+const headingPrefix = computed(() => prefix(props.pageId, selectedPath.value));
 const baseUrl = computed(() => {
   const doc = selectedDoc.value;
   if (!doc?.phase || doc.source_kind === "draft") return undefined;
   return `/api/files/${encodeURIComponent(classId.value)}/${encodeURIComponent(doc.phase)}/${doc.path.split("/").map(encodeURIComponent).join("/")}${effectiveScopeKind.value === "course" ? "?scope_kind=course" : ""}`;
 });
-function publishToc(): void {
-  if (!isActive.value) return;
-  readerNavigation.pageId = appStore.state.activePageId;
-  readerNavigation.title = selectedDoc.value?.title ?? "笔记";
-  readerNavigation.items = currentToc.value;
-}
-function updateToc(items: TocEntry[]): void {
-  currentToc.value = items;
-  publishToc();
-}
-watch(() => appStore.state.activePageId, publishToc);
+const graphUrls = computed(() => {
+  const doc = selectedDoc.value;
+  if (
+    doc?.phase !== "note" ||
+    !(doc.source_kind === "published" || (doc.source_kind === "draft" && doc.step_id === "write"))
+  )
+    return undefined;
+  const root = `/api/files/${encodeURIComponent(classId.value)}/note/`;
+  const urls: Record<string, string> = {};
+  for (const [path, version] of Object.entries(content.value.graph_versions)) {
+    const params = new URLSearchParams({ v: version });
+    if (doc.source_kind === "draft") params.set("step_id", "write");
+    if (effectiveScopeKind.value === "course") params.set("scope_kind", "course");
+    urls[path] = `${root}${path.split("/").map(encodeURIComponent).join("/")}?${params}`;
+  }
+  return urls;
+});
+watch(
+  [isActive, currentToc, selectedDoc],
+  () => {
+    if (isActive.value)
+      activeToc.value = {
+        pageId: props.pageId,
+        title: selectedDoc.value?.title ?? "笔记",
+        items: selectedDoc.value ? currentToc.value : [],
+      };
+  },
+  { immediate: true },
+);
 async function refresh(): Promise<void> {
   const previous = selectedPath.value;
   if (asking.value) return;
@@ -247,7 +256,7 @@ const { schedule } = useViewUpdates(
     (event.type === "reader.updated" || event.type === "scheduler.updated") &&
     (!event.payload.class_id || event.payload.class_id === classId.value),
 );
-watch(classId, schedule, { immediate: true });
+schedule();
 watch(
   () => props.activeKey,
   (key) => {
@@ -255,7 +264,15 @@ watch(
   },
   { immediate: true },
 );
-watch([selectedPath, classId], () => {
+watch([classId, effectiveScopeKind], () => {
+  documents.value = [];
+  visualOnly.value = false;
+});
+watch([selectedPath, classId, effectiveScopeKind], () => {
+  loading.value = false;
+  error.value = "";
+  currentToc.value = [];
+  content.value = emptyContent();
   selectedText.value = "";
   asking.value = false;
   syncNavigation();
@@ -277,7 +294,7 @@ onUnmounted(() => {
   window.removeEventListener("reader:ask", openAsk);
   document.removeEventListener("selectionchange", captureSelection);
   editorTarget.value?.remove();
-  if (readerNavigation.pageId === appStore.state.activePageId) readerNavigation.items = [];
+  if (activeToc.value?.pageId === props.pageId) activeToc.value = undefined;
 });
 </script>
 
@@ -312,8 +329,9 @@ onUnmounted(() => {
         <MarkdownView
           :source="markdown"
           :base-url="baseUrl"
+          :graph-urls="graphUrls"
           :heading-prefix="headingPrefix"
-          @toc="updateToc"
+          @toc="currentToc = $event"
           :anchors="qaItems.filter((item) => !item.parent_qa_id)"
         >
           <template #anchor="{ id }">
@@ -327,12 +345,12 @@ onUnmounted(() => {
           </template>
         </MarkdownView>
         <div
-          v-if="selectedText && actions.length && !content.readonly && !asking"
+          v-if="selectedText && selectionActions.length && !content.readonly && !asking"
           class="selection-popover"
           role="toolbar"
         >
           <button
-            v-for="action in actions"
+            v-for="action in selectionActions"
             :key="action.id"
             type="button"
             @click="runAction(action)"

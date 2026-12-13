@@ -15,13 +15,14 @@ from integrations.sjtu_canvas import InputError, SJTUCatalog
 from plugins.input import InputPlugin
 from plugins.input.catalog import Catalog
 from plugins.input.plugin import _INPUT_SETTINGS
+from plugins.prepare.plugin import PreparePlugin, PrepareService
 from plugins.settings import SettingsPlugin
 from tests.support import TEST_MASTER_KEY, FakeSettings, seed_authenticated_client
 
 
 @pytest.fixture
 def course_api(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("CANVAS_TOKEN", "test-token")
+    monkeypatch.delenv("CANVAS_TOKEN", raising=False)
     state = SimpleNamespace(
         calls=[],
         courses=[{"id": "42", "name": "Calculus"}, {"id": "99", "name": "Physics"}],
@@ -76,12 +77,12 @@ def course_api(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(SJTUCatalog, "_video_client_for", reject_video_auth)
     runtime = build_runtime(
         AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
-        plugins=[SettingsPlugin(), InputPlugin()],
+        plugins=[SettingsPlugin(), InputPlugin(), PreparePlugin()],
     )
     with TestClient(create_app(runtime)) as client:
         seed_authenticated_client(runtime, client, user_id="u-course", canvas_token="test-token")
         state.client = client
-        state.user_id = "u-course"
+        state.runtime = runtime
         yield state
 
 
@@ -141,6 +142,28 @@ def test_expansion_loads_only_selected_course_and_relevant_lives(course_api, tmp
     assert directory[0] == node
     assert directory[1]["loaded"] is False
     assert directory[1]["children"] == []
+
+
+def test_course_state_is_per_user(course_api):
+    from core.context import user_context
+
+    api = course_api
+    first = _expand(api)
+    media = api.runtime.services.require("input")
+    class_id = first["tree"][0]["children"][0]["id"]
+    meta = {"class_id": class_id, "sources": ["https://media.invalid/a"]}
+    with user_context("u-course"):
+        path = media.cache_path(meta, 0, meta["sources"][0])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"recording")
+        media.save_metadata(meta, user_id="u-course")
+        assert media.recording_path(class_id, 1) == path
+    with user_context("u-other"):
+        assert media.get_classes() == []
+        assert media.cache_path(meta, 0, meta["sources"][0]) != path
+        assert media.get_class(class_id, resolve_media=False) == {"class_id": class_id}
+    assert api.runtime.central_db.owns_scope("u-course", "class", class_id)
+    assert not api.runtime.central_db.owns_scope("u-other", "class", class_id)
 
 
 def test_repeat_expansion_uses_success_cache(course_api):
@@ -306,9 +329,9 @@ def test_auto_note_controls_note_generation(course_api, monkeypatch, auto_note):
         scheduled.append(meta)
         return {"ok": True}
 
-    monkeypatch.setattr(InputPlugin, "_schedule", capture)
+    monkeypatch.setattr(PrepareService, "_schedule", capture)
     response = course_api.client.post(
-        "/api/input/classes/42-20240101-0800/start", json={"auto_note": auto_note}
+        "/api/prepare/classes/42-20240101-0800/start", json={"auto_note": auto_note}
     )
     assert response.status_code == 200
     assert len(scheduled) == 1
@@ -365,7 +388,7 @@ def test_start_publishes_before_blocked_media_work(
     with ThreadPoolExecutor(max_workers=2) as pool:
         start = pool.submit(
             course_api.client.post,
-            f"/api/input/classes/{class_id}/start",
+            f"/api/prepare/classes/{class_id}/start",
             json={"auto_note": False},
         )
         try:
@@ -385,7 +408,7 @@ def test_start_publishes_before_blocked_media_work(
             assert metadata.status_code == 200
             assert metadata.json()["class_id"] == class_id
             duplicate = course_api.client.post(
-                f"/api/input/classes/{class_id}/start", json={"auto_note": False}
+                f"/api/prepare/classes/{class_id}/start", json={"auto_note": False}
             )
             assert duplicate.status_code == 409
             cancel = pool.submit(
@@ -406,7 +429,7 @@ def test_start_publishes_before_blocked_media_work(
 def test_media_parts_preserve_each_view(tmp_path, kind):
     plugin = InputPlugin()
     plugin._settings = FakeSettings(specs=_INPUT_SETTINGS)
-    plugin._catalog = SimpleNamespace(
+    plugin._state().catalog = SimpleNamespace(
         get_live_devices=lambda live_id: [{"url": "live-main"}, {"url": "live-screen"}],
         get_recording_streams=lambda course, video: {
             "1": f"main-{video}",

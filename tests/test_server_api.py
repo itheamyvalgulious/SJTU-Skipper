@@ -24,6 +24,125 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, object]:
     return client, rt
 
 
+def test_agent_session_logs(tmp_path, monkeypatch):
+    from core.agent_types import AgentEventType, IPCMethod
+    from tests.test_agent import ScriptedRuntime, _make_agent_runtime
+
+    class MessagingRuntime(ScriptedRuntime):
+        def call(self, method, **params):
+            result = super().call(method, **params)
+            return {"accepted": True} if method == IPCMethod.MESSAGE else result
+
+    def script(sdk, params):
+        root = params["session_id"]
+        for address, role in (
+            ("main", "note_writer"),
+            ("review", "note_review"),
+            ("assistant-1", "note_assistant"),
+        ):
+            data = {
+                "block": {
+                    "id": "1",
+                    "kind": "text",
+                    "status": "completed",
+                    "text": address,
+                }
+            }
+            name = "agent.execution"
+            if address != "main":
+                data.update(event=name, child_id=f"{root}-{address}", role=role)
+                name = "agent.subagent"
+            yield {"type": "event", "name": name, "data": data}
+            if address != "main":
+                yield {
+                    "type": "event",
+                    "name": name,
+                    "data": {
+                        "child_id": f"{root}-{address}",
+                        "role": role,
+                        "event": "agent.run.ready",
+                    },
+                }
+        yield {
+            "type": "event",
+            "name": "agent.subagent",
+            "data": {
+                "child_id": root + "-assistant-1",
+                "role": "note_assistant",
+                "finished": True,
+            },
+        }
+        yield {"type": "event", "name": "agent.run.ready", "data": {}}
+        yield {"type": "result", "result": {}}
+
+    monkeypatch.setenv("SKIPPER_MASTER_KEY", TEST_MASTER_KEY)
+    runtime, agent, sdk, _ = _make_agent_runtime(
+        tmp_path, script, runtime_type=MessagingRuntime
+    )
+    try:
+        app = create_app(runtime)
+        client = TestClient(app)
+        visitor = TestClient(app)
+        base = "/api/agent/logs"
+        assert client.get(base).status_code == 401
+        uid = seed_authenticated_client(runtime, client, user_id="u-api")
+        seed_authenticated_client(runtime, visitor, user_id="u-visitor", canvas_user_id="10002")
+        meta = {"phase": "note", "step_id": "write"}
+        with user_context(uid):
+            agent.create_session("untracked")
+            root = agent.create_session(
+                "writer", role="note_writer", class_id="A", meta=meta
+            ).id
+            other = agent.create_session(
+                "other", class_id="A", scope_kind="course", meta=meta
+            ).id
+        url = f"{base}/{root}"
+        payload = {"agent_id": root, "message": "m"}
+
+        def observe(event):
+            if event.type == AgentEventType.RUN_READY:
+                assert visitor.get(base).json() == []
+                assert visitor.get(url).status_code == 404
+                assert visitor.post(url + "/message", json=payload).status_code == 404
+                for target in (root, root + "-review", root + "-assistant-1"):
+                    assert client.post(
+                        url + "/message", json={**payload, "agent_id": target}
+                    ).json()["accepted"]
+                assert (
+                    client.post(
+                        url + "/message", json={**payload, "agent_id": other}
+                    ).status_code
+                    == 409
+                )
+
+        with user_context(uid):
+            assert agent.run(root, "x", on_event=observe).error is None
+        assert client.get(base).json() == [
+            {"session_id": other, "class_id": "A", "scope_kind": "course", **meta},
+            {"session_id": root, "class_id": "A", "scope_kind": "class", **meta},
+        ]
+        log = client.get(url).json()
+        assert not any(a["can_message"] for a in log["agents"].values())
+        assert {
+            key: value["blocks"][0]["text"] for key, value in log["agents"].items()
+        } == {
+            root: "main",
+            root + "-review": "review",
+            root + "-assistant-1": "assistant-1",
+        }
+        assert client.post(url + "/message", json=payload).status_code == 409
+        assert [args for method, args in sdk.calls if method == IPCMethod.MESSAGE] == [
+            {"session_id": target, "message": "m"}
+            for target in (root, root + "-review", root + "-assistant-1")
+        ]
+        with user_context(uid):
+            agent.close(root)
+        assert client.get(url).status_code == 404
+        assert client.post(url + "/message", json=payload).status_code == 404
+    finally:
+        runtime.stop()
+
+
 def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -> None:
     client, rt = _make_client(tmp_path)
     try:
@@ -98,10 +217,9 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
                 "notes.chunk_seconds",
                 "notes.overlap_seconds",
                 "notes.chunk_system_prompt",
-                "notes.pipeline_v2_enabled",
                 "notes.generation_mode",
                 "notes.supplement_level",
-                "notes.assess_window_blocks",
+                "notes.max_subagents",
                 "notes.system_prompt",
                 "notes.review_enabled",
                 "notes.review_max_rounds",
@@ -193,6 +311,136 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
         rt.stop()
 
 
+def test_reader_graph_publication_and_draft_invalidation(tmp_path: Path) -> None:
+    import os
+    import threading
+
+    from core.scheduler import PhaseWorkspace, StepGroupSpec, StepSpec
+    from plugins.reader import ReaderPlugin
+
+    runtime = build_runtime(
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        plugins=[ReaderPlugin()],
+    )
+    name = "note_knowledge.md"
+    graph = "tikz-graphs/open set.svg"
+    url = "/api/files/demo/note/tikz-graphs/open%20set.svg"
+    markdown = "![open set](<tikz-graphs/open set.svg>)"
+    published = PhaseWorkspace(tmp_path, "demo", "note", user_id="u-api").resolve(graph)
+    published.parent.mkdir(parents=True)
+    published.write_bytes(b'<svg xmlns="http://www.w3.org/2000/svg" width="10"/>')
+    (published.parent.parent / name).write_text(markdown)
+    (published.parent / "open set.tex").write_text("source")
+    (published.parent / "link.svg").symlink_to(published)
+    (published.parent / "dir.svg").mkdir()
+    (published.parent / "dir.svg" / "nested.svg").write_bytes(published.read_bytes())
+    ready = threading.Event()
+    release = threading.Event()
+
+    def write(ctx):
+        ctx.workspace.path(name).write_text(markdown)
+        ctx.workspace.path(graph).parent.mkdir()
+        ready.set()
+        release.wait(10)
+
+    def check_svg(response, expected):
+        assert response.status_code == 200
+        assert response.content == expected
+        assert response.headers["content-type"] == "image/svg+xml"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["content-security-policy"] == (
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        )
+
+    with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-api")
+        runtime.central_db.register_scope("u-api", "class", "demo")
+
+        def versions(kind, path, **params):
+            response = client.get(
+                "/api/reader/content",
+                params={
+                    "class_id": "demo",
+                    "phase": "note",
+                    "source_kind": kind,
+                    "path": path,
+                    **params,
+                },
+            )
+            assert response.status_code == 200
+            content = response.json()
+            assert content["markdown"] == markdown
+            assert content["readonly"] is (kind == "draft")
+            return content["graph_versions"]
+
+        version = str(published.stat().st_mtime_ns)
+        assert versions("published", name) == {graph: version}
+        check_svg(client.get(url, params={"v": version}), published.read_bytes())
+        assert client.get(url.replace("open%20set", "missing")).status_code == 404
+        source = client.get("/api/files/demo/note/tikz-graphs/open%20set.tex")
+        assert source.text == "source"
+        assert "content-security-policy" not in source.headers
+        runtime.scheduler.create_phase(
+            "demo", "note", [StepGroupSpec("write", (StepSpec("write", write),))], user_id="u-api"
+        )
+        try:
+            assert ready.wait(2)
+            (entry,) = client.get("/api/reader/documents/demo").json()["drafts"]
+            draft_path = entry["path"]
+            draft = (tmp_path / "tmp/u-api/class/demo/note" / draft_path).parent / graph
+            query = {"step_id": "write"}
+            assert versions("draft", draft_path, **query) == {}
+            assert client.get(url, params=query).status_code == 404
+            for width in (20, 30):
+                data = f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}"/>'
+                draft.write_text(data)
+                timestamp = 1_700_000_000_000_000_000 + width * 1_000_000_000
+                os.utime(draft, ns=(timestamp, timestamp))
+                assert versions("draft", draft_path, **query) == {graph: str(timestamp)}
+                response = client.get(url, params={**query, "v": str(timestamp)})
+                check_svg(response, data.encode())
+            draft.unlink()
+            assert versions("draft", draft_path, **query) == {}
+            assert client.get(url, params=query).status_code == 404
+            assert versions("published", name) == {graph: version}
+            check_svg(client.get(url), published.read_bytes())
+        finally:
+            release.set()
+
+
+@pytest.mark.parametrize(
+    ("phase", "kind", "path"),
+    [
+        ("prepare", "published", "note_knowledge.md"),
+        ("note", "chunk", "chunks/0000/note_knowledge.md"),
+        ("note", "draft", "other-12345678/note_knowledge.md"),
+    ],
+)
+def test_reader_excludes_graphs_outside_full_notes(tmp_path, phase, kind, path):
+    from plugins.reader import ReaderPlugin
+
+    runtime = build_runtime(
+        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        plugins=[ReaderPlugin()],
+    )
+    params = {"class_id": "demo", "source_kind": kind, "phase": phase, "path": path}
+    root = tmp_path / "users/u-api/classes/demo/phases"
+    if kind == "draft":
+        root = tmp_path / "tmp/u-api/class/demo"
+        params["step_id"] = "other"
+    with TestClient(create_app(runtime)) as client:
+        seed_authenticated_client(runtime, client, user_id="u-api")
+        runtime.central_db.register_scope("u-api", "class", "demo")
+        note = root / phase / path
+        graphs = note.parent / "tikz-graphs"
+        graphs.mkdir(parents=True)
+        note.write_text("Plain note")
+        (graphs / "unused.svg").write_text("<svg/>")
+        response = client.get("/api/reader/content", params=params)
+        assert response.status_code == 200
+        assert response.json()["graph_versions"] == {}
+
+
 def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) -> None:
     import json
     import threading
@@ -223,7 +471,7 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
             initial = websocket.receive_json()
             assert initial["type"] == "scheduler.updated"
             assert isinstance(initial["payload"]["pools"], list)
-            assert websocket.receive_json()["type"] == "quota.updated" 
+            assert websocket.receive_json()["type"] == "quota.updated"
             thread = threading.Thread(
                 target=lambda: runtime.bus.emit("reader.updated", user_id="u-api", class_id="class")
             )
@@ -232,6 +480,14 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
             assert websocket.receive_json() == {
                 "type": "reader.updated",
                 "payload": {"class_id": "class"},
+            }
+            runtime.bus.emit("agent.log.updated", user_id="u-other", session_id="private")
+            runtime.bus.emit(
+                "agent.log.updated", user_id="u-api", session_id="own", sessions_changed=True
+            )
+            assert websocket.receive_json() == {
+                "type": "agent.log.updated",
+                "payload": {"session_id": "own", "sessions_changed": True},
             }
             state = runtime.scheduler.user_snapshot("u-api").model_dump()
             runtime.bus.emit("scheduler.updated", state=state)

@@ -43,6 +43,48 @@ test("hook failures cannot approve completion", async () => {
   ).rejects.toThrow(Error);
 });
 
+test("diagram checks use the last render of each file and keep unresolved failures", async () => {
+  const a = "tikz-graphs/a.tex";
+  const b = "tikz-graphs/b.tex";
+  const call = (details: object, name = "render_tikz") => ({
+    name,
+    arguments: {},
+    result: { details },
+  });
+  const toolCalls = [call({ ok: false }), call({ file: a, ok: true }, "other")];
+  const check = (text: string) =>
+    completionHooks(text, [a, b], [], async () => null, {
+      changedTargets: [a],
+      failedTargets: [b],
+      toolCalls,
+    });
+  const failed = (priority: number, correct = false) =>
+    JSON.stringify({
+      correct,
+      explanation: "Render failed",
+      confidence: 1,
+      findings: [
+        {
+          title: "Invalid source",
+          body: "Check command",
+          priority,
+          confidence: 1,
+          file_path: b,
+          line_start: 1,
+          line_end: 1,
+        },
+      ],
+    });
+  expect(await check(failed(0))).toHaveLength(1);
+  toolCalls.push(call({ file: a, ok: false }));
+  expect(await check(failed(0))).toHaveLength(1);
+  toolCalls.push(call({ file: a, ok: true }));
+  expect(await check(failed(1))).toHaveLength(1);
+  expect(await check(failed(0, true))).toHaveLength(1);
+  expect(await check(failed(0))).toEqual([]);
+  toolCalls.push(call({ file: b, ok: true }));
+  expect(await check(report)).toEqual([]);
+});
 test("ordinary roles do not require a JSON review report", async () => {
   const reasons = await completionHooks(
     "Plain answer",

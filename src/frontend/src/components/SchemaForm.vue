@@ -122,10 +122,9 @@ const variantOptions = computed(() =>
     const detail = discriminator
       ? `（${String(discriminator[1].const ?? discriminator[1].enum?.[0])}）`
       : "";
-    return {
-      value: index,
-      label: `${index + 1}：${value.title ?? typeOptions.find((option) => option.value === schemaType(value))?.label ?? schemaType(value)}${detail}`,
-    };
+    const type = schemaType(value);
+    const label = value.title ?? typeOptions.find((option) => option.value === type)?.label ?? type;
+    return { value: index, label: `${index + 1}：${label}${detail}` };
   }),
 );
 function update(value: SchemaValue): void {

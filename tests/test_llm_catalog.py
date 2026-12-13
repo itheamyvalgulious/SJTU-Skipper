@@ -12,6 +12,12 @@ REGISTERED_ROLES = [
     {"id": "default", "title": "Default", "input": ["text"]},
     {"id": "compaction", "title": "Compaction", "input": ["text"]},
     {"id": "note_writer", "title": "Writer", "input": ["text"]},
+    {
+        "id": "note_assistant",
+        "title": "Assistant",
+        "input": ["text"],
+        "default_selector": "@note_writer",
+    },
     {"id": "board_recognition", "title": "Vision", "input": ["text", "image"]},
 ]
 
@@ -57,7 +63,10 @@ class ConfigurationRuntime:
             },
         }
         self.selectors = {
-            **{role["id"]: "@default" for role in REGISTERED_ROLES},
+            **{
+                role["id"]: role.get("default_selector", "@default")
+                for role in self.role_definitions
+            },
             "default": "lecture/example:high",
             "note_writer": "lecture/example:medium",
             "board_recognition": "lecture/example:off",
@@ -288,6 +297,17 @@ def test_provider_model_changes_preserve_definition(catalog):
     saved = catalog.named_provider("lecture")
     assert saved["baseUrl"] == "http://changed.test/v1"
     assert saved["models"] == [model]
+
+
+def test_assistant_selection_survives_writer_changes(catalog):
+    initial = catalog.catalog()
+    assert initial["selectors"]["note_assistant"] == "@note_writer"
+    assert initial["roles"]["note_assistant"] == initial["roles"]["note_writer"]
+    catalog.set_role("note_assistant", "lecture/example:off")
+    catalog.set_role("note_writer", "lecture/example:high")
+    edited = catalog.catalog()
+    assert edited["roles"]["note_assistant"]["thinkingLevel"] == "off"
+    assert edited["roles"]["note_writer"]["thinkingLevel"] == "high"
 
 
 def test_role_capabilities_and_credentials(catalog):

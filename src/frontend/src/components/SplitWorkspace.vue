@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { logViewKey } from "../plugins/agent/navigation";
 import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { pages, tabs, type SidebarSide } from "../core/pluginRegistry";
@@ -14,10 +15,10 @@ const rightTabId = ref(localStorage.getItem("lecture-agent.tab.right") ?? "");
 const leftTabs = computed(() => tabs.filter((tab) => tab.side === "left"));
 const rightTabs = computed(() => tabs.filter((tab) => tab.side === "right"));
 const selectedLeft = computed(
-  () => leftTabs.value.find((tab) => tab.id === leftTabId.value)?.id ?? leftTabs.value[0]?.id,
+  () => leftTabs.value.find((tab) => tab.id === leftTabId.value) ?? leftTabs.value[0],
 );
 const selectedRight = computed(
-  () => rightTabs.value.find((tab) => tab.id === rightTabId.value)?.id ?? rightTabs.value[0]?.id,
+  () => rightTabs.value.find((tab) => tab.id === rightTabId.value) ?? rightTabs.value[0],
 );
 const collapsed = ref({
   left: localStorage.getItem("lecture-agent.sidebar.left") === "true",
@@ -28,22 +29,19 @@ const widths = ref({
   left: Number(localStorage.getItem("lecture-agent.sidebar.left.w")) || 280,
   right: Number(localStorage.getItem("lecture-agent.sidebar.right.w")) || 330,
 });
-const activePage = computed(() => appStore.activePage.value);
+const activePage = appStore.activePage;
 function pageComponent(kind: string) {
   return (pages.find((page) => page.id === kind) ?? tabs.find((tab) => tab.id === kind))?.component;
 }
-const selectedLeftComponent = computed(
-  () => leftTabs.value.find((tab) => tab.id === selectedLeft.value)?.component,
-);
-const selectedRightComponent = computed(
-  () => rightTabs.value.find((tab) => tab.id === selectedRight.value)?.component,
-);
-const running = computed(
-  () => appStore.state.schedulerState.phases.filter((phase) => phase.state === "running").length,
-);
-const pending = computed(
-  () => appStore.state.schedulerState.phases.filter((phase) => phase.state === "pending").length,
-);
+const phaseCounts = computed(() => {
+  let running = 0;
+  let pending = 0;
+  for (const phase of appStore.state.schedulerState.phases) {
+    if (phase.state === "running") running++;
+    else if (phase.state === "pending") pending++;
+  }
+  return { running, pending };
+});
 const desktop = window.matchMedia("(min-width: 1024px)");
 const isDesktop = ref(desktop.matches);
 function selectTab(side: SidebarSide, id: string): void {
@@ -152,16 +150,16 @@ onUnmounted(() => {
         </header>
         <TabSidebar
           side="left"
-          :active-id="selectedLeft ?? ''"
+          :active-id="selectedLeft?.id ?? ''"
           @select="selectTab('left', $event)"
         />
         <div class="panel-content">
           <ViewContainer :active="isDesktop ? !collapsed.left : mobilePanel === 'left'">
             <KeepAlive
               ><component
-                :is="selectedLeftComponent"
-                v-if="selectedLeftComponent"
-                :key="selectedLeft"
+                :is="selectedLeft?.component"
+                v-if="selectedLeft?.component"
+                :key="selectedLeft.id"
               /></KeepAlive
             >
           </ViewContainer>
@@ -180,13 +178,20 @@ onUnmounted(() => {
       <main class="main-panel">
         <PageTabs />
         <div class="page-content">
-          <template v-for="page in appStore.state.openPages" :key="page.id">
+          <template
+            v-for="page in appStore.state.openPages"
+            :key="page.kind === 'agent-log' ? logViewKey(page) : page.id"
+          >
             <ViewContainer :active="page.id === appStore.state.activePageId">
               <component
                 :is="pageComponent(page.kind)"
                 v-if="pageComponent(page.kind)"
                 v-show="page.id === appStore.state.activePageId"
-                v-bind="page.kind === 'reader' ? { ...page.props, pageId: page.id } : page.props"
+                v-bind="
+                  page.kind === 'reader' || page.kind === 'agent-log'
+                    ? { ...page.props, pageId: page.id }
+                    : page.props
+                "
               />
             </ViewContainer>
           </template>
@@ -225,16 +230,16 @@ onUnmounted(() => {
         </header>
         <TabSidebar
           side="right"
-          :active-id="selectedRight ?? ''"
+          :active-id="selectedRight?.id ?? ''"
           @select="selectTab('right', $event)"
         />
         <div class="panel-content">
           <ViewContainer :active="isDesktop ? !collapsed.right : mobilePanel === 'right'">
             <KeepAlive
               ><component
-                :is="selectedRightComponent"
-                v-if="selectedRightComponent"
-                :key="selectedRight"
+                :is="selectedRight?.component"
+                v-if="selectedRight?.component"
+                :key="selectedRight.id"
               /></KeepAlive
             >
           </ViewContainer>
@@ -262,7 +267,7 @@ onUnmounted(() => {
     <footer class="statusbar" role="status">
       <span class="connection-dot" :class="{ connected: appStore.state.connected }" />
       <span>{{ appStore.state.connected ? "已连接" : "连接中" }}</span>
-      <span>运行中 {{ running }}</span><span>等待中 {{ pending }}</span>
+      <span>运行中 {{ phaseCounts.running }}</span><span>等待中 {{ phaseCounts.pending }}</span>
       <span v-for="pool in appStore.state.schedulerState.pools" :key="pool.id"
         >{{ pool.title }} {{ pool.used }}/{{ pool.limit }}</span
       >

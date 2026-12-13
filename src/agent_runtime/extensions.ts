@@ -1,3 +1,4 @@
+import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
 import type { ToolDefinition } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import { parseReviewReport } from "./review";
 import type { SessionExtensions } from "./schemas";
@@ -24,7 +25,7 @@ export interface CompletionHookResult {
   continue: string;
 }
 export interface ExtensionToolResult {
-  content: { type: "text"; text: string }[];
+  content: (TextContent | ImageContent)[];
   details: Record<string, unknown>;
   isError?: boolean;
 }
@@ -38,6 +39,44 @@ export interface ToolCallRecord {
   arguments: unknown;
   result: unknown;
 }
+function isImage(part: unknown): boolean {
+  return typeof part === "object" && part !== null && "type" in part && part.type === "image";
+}
+
+export function withoutToolImages(result: unknown): unknown {
+  if (!result || typeof result !== "object" || !("content" in result)) return result;
+  const { content } = result;
+  if (!Array.isArray(content) || !content.some(isImage)) return result;
+  return { ...result, content: content.filter((part) => !isImage(part)) };
+}
+
+interface DiagramReview {
+  changedTargets: readonly string[];
+  failedTargets: readonly string[];
+  toolCalls: readonly ToolCallRecord[];
+}
+
+export function diagramStatus(
+  targets: readonly string[],
+  { failedTargets, toolCalls }: DiagramReview,
+) {
+  const failed = new Set(failedTargets);
+  const attempted = new Set<string>();
+  for (const { name, result } of toolCalls) {
+    if (name !== "render_tikz" || !result || typeof result !== "object" || !("details" in result))
+      continue;
+    const details = result.details;
+    if (!details || typeof details !== "object" || !("file" in details) || !("ok" in details))
+      continue;
+    const { file, ok } = details;
+    if (typeof file !== "string" || typeof ok !== "boolean" || !targets.includes(file)) continue;
+    attempted.add(file);
+    if (ok) failed.delete(file);
+    else failed.add(file);
+  }
+  return { attempted, failed };
+}
+
 interface CompletionHook {
   name: string;
   run: () => Promise<{ continue: string } | null>;
@@ -48,6 +87,7 @@ export async function completionHooks(
   targets: readonly string[] | undefined,
   hooks: NonNullable<SessionExtensions["completion_hooks"]>,
   invoke: (name: string) => Promise<CompletionHookResult | null>,
+  diagramReview?: DiagramReview,
 ): Promise<string[]> {
   const pipeline: CompletionHook[] = [];
   if (targets !== undefined)
@@ -55,7 +95,24 @@ export async function completionHooks(
       name: "review/report",
       run: async () => {
         try {
-          parseReviewReport(text, targets);
+          const report = parseReviewReport(text, targets);
+          if (diagramReview) {
+            const { attempted, failed } = diagramStatus(targets, diagramReview);
+            const missing = diagramReview.changedTargets.filter((file) => !attempted.has(file));
+            if (missing.length)
+              return {
+                continue: `Call render_tikz for each of these files: ${JSON.stringify(missing)}.`,
+              };
+            const unreported = [...failed].filter(
+              (file) =>
+                report.correct ||
+                !report.findings.some((item) => item.file_path === file && item.priority === 0),
+            );
+            if (unreported.length)
+              return {
+                continue: `Set correct to false. Report a priority 0 finding for each failed render: ${JSON.stringify(unreported)}.`,
+              };
+          }
           return null;
         } catch (error) {
           return {

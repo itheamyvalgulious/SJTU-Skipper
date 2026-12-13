@@ -5,7 +5,6 @@ import json
 import threading
 import wave
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx2
 import numpy as np
@@ -20,10 +19,10 @@ from core.plugin import Plugin
 from core.quota import QuotaExceededError
 from core.runtime import build_runtime
 from core.scheduler import CancellationEvent, GroupChannel, StepContext, StepWorkspace
-from plugins.agent.plugin import AgentPlugin
 from plugins.input import InputPlugin
 from plugins.notes import NotesPlugin
-from plugins.notes.prompts import NOTE_HEADERS, VISUAL_ONLY_NOTICE
+from plugins.notes.prompts import NOTE_HEADERS
+from plugins.prepare import PreparePlugin
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin
 from plugins.stt import STTPlugin
@@ -31,6 +30,7 @@ from plugins.stt import providers as stt_providers
 from plugins.stt.client import STTClient
 from plugins.vlm import VLMPlugin
 from tests.support import TEST_MASTER_KEY, FakeLLM, seed_authenticated_client
+from tests.test_note_worker import WritingAgent
 
 
 
@@ -290,13 +290,18 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
         rt.stop()
 
 
-def test_e2e_stt_exhausted_degrades_to_pure_visual_notes_and_switches_prompt(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """End-to-end degradation test: stt balance == 0 -> STT skips without failing prepare -> VLM produces visual.jsonl -> Notes uses pure-visual prompt & publishes notes."""
-    from core.plugin import Plugin
+def test_exhausted_stt_produces_visual_notes(tmp_path: Path, monkeypatch) -> None:
+    from plugins.notes import pipeline
 
-    captured_systems: list[str] = []
+    writer = WritingAgent()
+    modes = []
+    adapt = pipeline.adapt_prompt_for_visual_only
+
+    def capture(prompt, visual_only):
+        modes.append(visual_only)
+        return adapt(prompt, visual_only)
+
+    monkeypatch.setattr(pipeline, "adapt_prompt_for_visual_only", capture)
 
     class PureVisualTestAgent(Plugin):
         id = "agent"
@@ -305,27 +310,7 @@ def test_e2e_stt_exhausted_degrades_to_pure_visual_notes_and_switches_prompt(
 
         def setup(self, ctx):
             ctx.scheduler.register_pool(self.id, "llm", "LLM", default_limit=2)
-            ctx.register_service("agent", SimpleNamespace(create_session=self.create_session, run=self.run, close=self.close, cancel=self.cancel))
-
-        def create_session(self, **kwargs):
-            captured_systems.append(str(kwargs.get("system_prompt") or ""))
-            self._ws = kwargs["workspace"]
-            return SimpleNamespace(id="sess-pv")
-
-        def run(self, session_id, prompt, on_event=None):
-            self._ws.write(
-                "note_knowledge.md",
-                "# 完整笔记：知识\n\n## 柯西序列\n\n由画面板书可得柯西收敛准则．\n",
-            )
-            self._ws.write("note_gossip.md", "# 完整笔记：闲话与分享\n\n")
-            self._ws.write("note_notice.md", "# 完整笔记：通知\n\n")
-            return SimpleNamespace(error=None, review_passed=True)
-
-        def close(self, session_id):
-            pass
-
-        def cancel(self, session_id):
-            pass
+            ctx.register_service("agent", writer)
 
     cfg = AppConfig(
         data_dir=tmp_path,
@@ -354,6 +339,7 @@ def test_e2e_stt_exhausted_degrades_to_pure_visual_notes_and_switches_prompt(
             ReaderPlugin(),
             NotesPlugin(),
             InputPlugin(),
+            PreparePlugin(),
         ],
     )
     rt.start()
@@ -416,7 +402,7 @@ def test_e2e_stt_exhausted_degrades_to_pure_visual_notes_and_switches_prompt(
             rt.services.require("settings").set_many(
                 {"notes.chunks_enabled": False, "notes.review_enabled": False}
             )
-            created = rt.services.require("input").create_manual(
+            created = rt.services.require("prepare").create_manual(
                 "柯西收敛讲义", str(local_mp4), kind="recording", auto_note=True
             )
             class_id = created["class_id"]
@@ -431,14 +417,12 @@ def test_e2e_stt_exhausted_degrades_to_pure_visual_notes_and_switches_prompt(
             body = rt.services.require("reader").get_content(
                 class_id, "published", "note", "note_knowledge.md"
             )["markdown"]
-            assert "柯西" in body
-
-        assert captured_systems, "Note writer agent was not invoked"
-        assert VISUAL_ONLY_NOTICE in captured_systems[-1]
-        assert "课堂语音转写与板书增量" not in captured_systems[-1]
+            assert body.strip()
+            assert rt.central_db.owns_scope(uid, "class", class_id)
+        assert [session.role for session in writer.sessions] == ["note_writer"]
+        assert modes and all(modes)
     finally:
         rt.stop()
-
 
 def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
     cfg = AppConfig(

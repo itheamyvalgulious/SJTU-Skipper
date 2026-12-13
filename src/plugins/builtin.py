@@ -25,6 +25,7 @@ def builtin_plugins(config: AppConfig) -> list[Plugin]:
     from .llm_core.plugin import LLMPlugin
     from .notes import NotesPlugin
     from .preference.plugin import PreferencePlugin
+    from .prepare import PreparePlugin
     from .reader.plugin import ReaderPlugin
     from .semester import SemesterPlugin
     from .settings.plugin import SettingsPlugin
@@ -42,7 +43,7 @@ def builtin_plugins(config: AppConfig) -> list[Plugin]:
         ManimVideoPlugin(),
     ]
     if config.enable_input:
-        plugins.append(InputPlugin())
+        plugins.extend((InputPlugin(), PreparePlugin()))
     if config.enable_stt:
         plugins.append(STTPlugin())
     if config.enable_vlm:

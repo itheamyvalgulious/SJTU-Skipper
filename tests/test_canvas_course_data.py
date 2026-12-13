@@ -20,9 +20,11 @@ from integrations.sjtu_canvas_assistant.path_utils import (
 
 @contextmanager
 def _client(handler):
-    with httpx2.Client(transport=httpx2.MockTransport(handler)) as http:
-        with CanvasClient("https://oc.test", "token", http_client=http) as client:
-            yield client
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(handler)) as http,
+        CanvasClient("https://oc.test", "token", http_client=http) as client,
+    ):
+        yield client
 
 
 def test_course_files_keep_canvas_folder_layout(tmp_path: Path) -> None:

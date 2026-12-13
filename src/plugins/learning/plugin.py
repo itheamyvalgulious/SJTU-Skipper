@@ -14,6 +14,10 @@ from .extensions import register as register_extensions
 from .store import Assessment, LearningError, LearningStore, Level, Record, VectorSpace
 
 
+class _VectorSpaceMismatch(EmbeddingError):
+    pass
+
+
 class LearningService:
     def __init__(self, plugin: LearningPlugin) -> None:
         self._plugin = plugin
@@ -73,9 +77,7 @@ class LearningPlugin(Plugin):
         with self._stores_lock:
             existing = self._stores.get(uid)
             if existing is None:
-                db_path = (
-                    self.ctx.user_dir(uid) / self.id / "assessments.sqlite3"
-                )
+                db_path = self.ctx.user_dir(uid) / self.id / "assessments.sqlite3"
                 existing = LearningStore(db_path)
                 self._stores[uid] = existing
             return existing
@@ -99,13 +101,17 @@ class LearningPlugin(Plugin):
         generation = store.begin_search()
         if generation is None:
             return []
-        config = self._embedding_settings.optional_snapshot()
-        if config is None:
+
+        def keyword_results():
             records = store.all_records(generation)
             scores = _substring_scores(records, query, keywords)
-            indices = [idx for idx, score in enumerate(scores) if score > 0.0]
-            order = sorted(indices, key=lambda idx: (-scores[idx], idx))[:limit]
+            indices = (idx for idx, score in enumerate(scores) if score > 0.0)
+            order = sorted(indices, key=lambda idx: -scores[idx])[:limit]
             return [_result(records[idx], float(scores[idx])) for idx in order]
+
+        config = self._embedding_settings.optional_snapshot()
+        if config is None:
+            return keyword_results()
 
         try:
             query_batch = self._encoder.embed(config, [query])
@@ -123,7 +129,9 @@ class LearningPlugin(Plugin):
                     batch.model != space.response_model
                     or batch.vectors.shape[1] != space.dimensions
                 ):
-                    raise EmbeddingError("搜索失败：向量端点返回的模型或维数不一致．")
+                    raise _VectorSpaceMismatch(
+                        "搜索失败：向量端点返回的模型或维数不一致．"
+                    )
                 store.save_vectors(
                     space,
                     generation,
@@ -137,14 +145,12 @@ class LearningPlugin(Plugin):
                     ),
                 )
                 indexed = store.indexed_records(space, generation)
-        except EmbeddingError as error:
-            if "模型或维数不一致" in str(error) or not keywords:
+        except _VectorSpaceMismatch:
+            raise
+        except EmbeddingError:
+            if not keywords:
                 raise
-            records = store.all_records(generation)
-            scores = _substring_scores(records, query, keywords)
-            indices = [idx for idx, score in enumerate(scores) if score > 0.0]
-            order = sorted(indices, key=lambda idx: (-scores[idx], idx))[:limit]
-            return [_result(records[idx], float(scores[idx])) for idx in order]
+            return keyword_results()
 
         matched = [(record, blob) for record, blob in indexed if blob is not None]
         if not matched:
@@ -156,12 +162,11 @@ class LearningPlugin(Plugin):
         records = [record for record, _ in matched]
         keyword_scores = _substring_scores(records, query, keywords)
         if np.any(keyword_scores > 0.0):
-            dense_order = np.argsort(-dense_scores, kind="stable")
-            dense_rank = np.empty(len(matched), dtype=np.float64)
-            dense_rank[dense_order] = np.arange(len(matched), dtype=np.float64)
-            keyword_order = np.argsort(-keyword_scores, kind="stable")
-            keyword_rank = np.empty(len(matched), dtype=np.float64)
-            keyword_rank[keyword_order] = np.arange(len(matched), dtype=np.float64)
+            ranks = np.arange(len(matched), dtype=np.float64)
+            dense_rank = np.empty_like(ranks)
+            dense_rank[np.argsort(-dense_scores, kind="stable")] = ranks
+            keyword_rank = np.empty_like(ranks)
+            keyword_rank[np.argsort(-keyword_scores, kind="stable")] = ranks
             rrf = 1.0 / (60.0 + dense_rank) + np.where(
                 keyword_scores > 0.0, 1.2 / (60.0 + keyword_rank), 0.0
             )
@@ -177,18 +182,15 @@ class LearningPlugin(Plugin):
 
 
 def _assessment(topic: str, level: str | Level, evidence: str) -> Assessment:
-    if (
-        not isinstance(topic, str)
-        or not topic.strip()
-        or not isinstance(evidence, str)
-        or not evidence.strip()
-    ):
+    topic = topic.strip() if isinstance(topic, str) else ""
+    evidence = evidence.strip() if isinstance(evidence, str) else ""
+    if not topic or not evidence:
         raise LearningError("知识点和判断依据不能为空．")
     try:
-        parsed_level = level if isinstance(level, Level) else Level(level)
+        parsed_level = Level(level)
     except ValueError:
         raise LearningError("掌握程度无效．") from None
-    return Assessment(topic.strip(), parsed_level, evidence.strip())
+    return Assessment(topic, parsed_level, evidence)
 
 
 def _result(record: Record, score: float) -> dict[str, Any]:
@@ -204,10 +206,8 @@ def _result(record: Record, score: float) -> dict[str, Any]:
 def _substring_scores(
     records: Sequence[Record], query: str, keywords: Sequence[str]
 ) -> np.ndarray:
-    needles = list(
-        dict.fromkeys(
-            text.strip().casefold() for text in (query, *keywords) if text.strip()
-        )
+    needles = dict.fromkeys(
+        stripped.casefold() for text in (query, *keywords) if (stripped := text.strip())
     )
     scores = np.zeros(len(records), dtype=np.float64)
     for index, record in enumerate(records):
@@ -217,7 +217,7 @@ def _substring_scores(
             if needle == topic:
                 scores[index] += 3.0
             elif needle in topic:
-                scores[index] += 2.0 + 0.5 * min(1.0, len(needle) / max(len(topic), 1))
+                scores[index] += 2.0 + 0.5 * (len(needle) / len(topic))
             elif len(topic) >= 2 and topic in needle:
                 scores[index] += 1.6
             if needle in evidence:

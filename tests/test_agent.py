@@ -19,6 +19,7 @@ from core.agent_types import (
     AgentTool,
     IPCMethod,
 )
+from core.context import require_user_id, user_context
 from core.plugin import Plugin
 from core.runtime import build_runtime
 from core.workspace import FileWorkspace
@@ -225,15 +226,16 @@ def test_sequential_runs_and_events(tmp_path):
         {"finished": True},
     ],
 )
-def test_reviewer_events_preserve_run(tmp_path, payload):
+def test_subagent_events_preserve_run(tmp_path, payload):
     def script(sdk, params):
         yield {
             "type": "event",
-            "name": "agent.reviewer",
+            "name": "agent.subagent",
             "data": {
                 "role": "note_review",
                 **payload,
-                "reviewer_id": "writer-review",
+                "child_id": params["session_id"] + "-review",
+                "step": 9,
                 "text": "Review text",
             },
         }
@@ -246,10 +248,11 @@ def test_reviewer_events_preserve_run(tmp_path, payload):
         result = agent.run(session.id, "Write notes", on_event=observed.append)
         assert result.error is None
         assert result.final_message == "Notes complete"
-        forwarded = next(item for item in observed if item.type == "agent.reviewer")
+        forwarded = next(item for item in observed if item.type == "agent.subagent")
         for name, value in payload.items():
             assert forwarded.data[name] is value
-        assert forwarded.data["reviewer_id"] == "writer-review"
+        assert forwarded.data["child_id"] == session.id + "-review"
+        assert forwarded.step == 9
     finally:
         runtime.stop()
 
@@ -265,7 +268,7 @@ def test_file_published_before_callback(tmp_path, monkeypatch):
         }
         yield {"type": "result", "result": {"final_message": "Saved", "steps": 2}}
 
-    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, script)
+    runtime, agent, _, _ = _make_agent_runtime(tmp_path, script)
     try:
         from contextlib import contextmanager
 
@@ -308,6 +311,171 @@ def test_file_published_before_callback(tmp_path, monkeypatch):
         runtime.stop()
 
 
+def test_workspace_selectors(tmp_path):
+    root = tmp_path / "draft"
+    key, name = "graphs/*.tex", "graphs/My figure.2.tex"
+    fixed = tmp_path / "note.md"
+    fixed.write_text("old")
+    workspace = FileWorkspace({key: root, "note.md": fixed})
+    assert workspace.resolve(name) == (root / "My figure.2.tex", False, True)
+    assert workspace.resolve("note.md") == (fixed, False, False)
+    assert name in workspace and workspace.names == ("note.md",)
+    for invalid in (
+        key,
+        "graphs/a.svg",
+        "graphs/sub/a.tex",
+        "graphs/../a.tex",
+        "graphs/./a.tex",
+        "graphs//a.tex",
+        "/graphs/a.tex",
+        r"graphs\a.tex",
+    ):
+        assert invalid not in workspace
+    for invalid in ("**/*.tex", "graphs/a*.tex", "graphs/*.*", "graphs/*", name):
+        with pytest.raises(ValueError):
+            workspace.register(invalid, root)
+    with pytest.raises(ValueError):
+        FileWorkspace({name: root / "My figure.2.tex", key: root})
+    with pytest.raises(PermissionError):
+        workspace.delete("note.md")
+    workspace.write(name, "source")
+    (root / "sub").mkdir()
+    (root / "sub/a.tex").write_text("nested")
+    (root / "a.svg").write_text("preview")
+    (root / "link.tex").symlink_to(fixed)
+    assert set(workspace.names) == {name, "note.md"}
+    assert "graphs/link.tex" not in workspace
+    with pytest.raises(ValueError):
+        workspace.write("graphs/link.tex", "bad")
+    assert fixed.read_text() == "old"
+    readonly = FileWorkspace({key: root}, readonly=[key]).copy()
+    assert readonly.readonly == (key,)
+    assert readonly.to_dict() == {key: root}
+    assert readonly.resolve(name) == (workspace.path(name), True, False)
+    assert readonly.text(name) == "source"
+    with pytest.raises(PermissionError):
+        readonly.write(name, "bad")
+    with pytest.raises(PermissionError):
+        readonly.delete(name)
+    workspace.delete(name)
+    assert name in readonly and not readonly.names
+
+
+def test_publish_workspace_changes(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from core.file_access import publication_lock
+    from plugins.notes.prompts import NOTE_HEADERS
+
+    root = tmp_path / "graphs"
+    root.mkdir()
+    source = tmp_path / "source.md"
+    source.write_text("lecture")
+    files = {"source.md": source, "tikz-graphs/*.tex": root}
+    for name, text in NOTE_HEADERS.items():
+        files[name] = tmp_path / name
+        files[name].write_text(text)
+    note = next(iter(NOTE_HEADERS))
+    first = "tikz-graphs/a.tex"
+    second = "tikz-graphs/b.tex"
+    (root / "a.tex").write_text("old")
+    workspace = FileWorkspace(files, readonly=["source.md"])
+    operations = [
+        (note, {"previous": NOTE_HEADERS[note], "content": "new note"}),
+        (first, {"previous": "old", "content": "new"}),
+        (second, {"content": ""}),
+        (second, {"previous": "", "deleted": True}),
+        (first, {"previous": "new", "deleted": True}),
+        (second, {"content": "new"}),
+        (second, {"previous": "new", "deleted": True}),
+    ]
+    seen = []
+    guarded = []
+
+    @contextmanager
+    def guard(target):
+        assert target == files[note]
+        guarded.append(target)
+        yield
+
+    @contextmanager
+    def lock(directory):
+        assert directory == root
+        with publication_lock(directory):
+            guarded.append(directory)
+            yield
+
+    monkeypatch.setattr("plugins.agent.plugin.publication_lock", lock)
+
+    def script(sdk, params):
+        for logical, delta in operations:
+            yield {
+                "type": "event",
+                "name": "agent.file",
+                "data": {"file": logical, "path": str(source), **delta},
+            }
+        yield {"type": "result", "result": {"steps": 1}}
+
+    def observe(event):
+        if event.type == AgentEventType.FILE:
+            logical = event.data["file"]
+            target = workspace.path(logical)
+            assert event.data["path"] == str(target)
+            seen.append((logical, target.read_text() if target.exists() else None))
+
+    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, script)
+    try:
+        writer = agent.create_session("writer", workspace=workspace)
+        assert sdk.sessions[writer.id]["files"]["tikz-graphs/*.tex"] == str(root)
+        result = agent.run(writer.id, "Edit", write_guard=guard, on_event=observe)
+        assert not result.error
+        assert seen == [(name, delta.get("content")) for name, delta in operations]
+        assert guarded == [files[note], *([root] * (len(operations) - 1))]
+        assert source.read_text() == "lecture"
+        assert set(workspace.names) == {*NOTE_HEADERS, "source.md"}
+    finally:
+        runtime.stop()
+
+
+@pytest.mark.parametrize(
+    "logical,existing,delta",
+    [
+        ("g/a.tex", "external", {"content": "new"}),
+        ("g/a.tex", "external", {"previous": "old", "deleted": True}),
+        ("g/a.tex", None, {"previous": "", "content": "new"}),
+        ("g/a.tex", None, {"previous": "old", "deleted": True}),
+        ("g/a.tex", "old", {"deleted": True}),
+        ("g/sub/a.tex", None, {"content": "new"}),
+        ("g/a.svg", None, {"content": "new"}),
+        ("note.md", "old", {"previous": "old", "deleted": True}),
+    ],
+)
+def test_reject_invalid_file_delta(tmp_path, logical, existing, delta):
+    root = tmp_path / "g"
+    root.mkdir()
+    target = tmp_path / logical
+    if existing is not None:
+        target.write_text(existing)
+
+    def script(sdk, params):
+        yield {
+            "type": "event",
+            "name": "agent.file",
+            "data": {"file": logical, **delta},
+        }
+        yield {"type": "result", "result": {}}
+
+    runtime, agent, _, _ = _make_agent_runtime(tmp_path, script)
+    try:
+        session = agent.create_session(
+            "writer", files={"g/*.tex": root, "note.md": tmp_path / "note.md"}
+        )
+        assert agent.run(session.id, "Write").error
+        assert (target.read_text() if target.exists() else None) == existing
+    finally:
+        runtime.stop()
+
+
 def test_external_change_is_preserved(tmp_path):
     path = tmp_path / "notes.md"
     path.write_text("original")
@@ -324,7 +492,7 @@ def test_external_change_is_preserved(tmp_path):
             },
         }
 
-    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, script)
+    runtime, agent, _, _ = _make_agent_runtime(tmp_path, script)
     try:
         session = agent.create_session("writer", files={"notes.md": path})
         result = agent.run(session.id, "Edit")
@@ -493,7 +661,7 @@ def test_runtime_json_survives_restart(tmp_path):
         replacement.close()
 
 
-def test_runtime_replaces_directory_after_child_exit(tmp_path):
+def test_runtime_clears_workspaces_after_child_exit(tmp_path):
     from agent_runtime.client import RuntimeClient
 
     if shutil.which("bun") is None:
@@ -538,7 +706,7 @@ def test_execution_updates_session_model(tmp_path):
         }
         yield {"type": "result", "result": {"final_message": "Answer"}}
 
-    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, script)
+    runtime, agent, _, _ = _make_agent_runtime(tmp_path, script)
     try:
         session = agent.create_session("chat")
         result = agent.run(session.id, "Question")
@@ -591,7 +759,9 @@ def test_message_bypasses_run_lock(tmp_path):
             for event in observed
         )
         assert not sdk.cancelled[session.id].is_set()
-        assert agent.message("bun-owned-reviewer", "review detail")["accepted"]
+        assert agent.message(session.id + "-review", "review detail")["accepted"]
+        assert messages[-1]["session_id"] == session.id + "-review"
+        assert not agent.message("unknown-review", "review detail")["accepted"]
     finally:
         release.set()
         thread.join(3)
@@ -601,7 +771,7 @@ def test_message_bypasses_run_lock(tmp_path):
 def test_message_rejects_invalid_or_closed(tmp_path, monkeypatch):
     from agent_runtime.client import RuntimeClient
 
-    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path)
+    runtime, agent, _, _ = _make_agent_runtime(tmp_path)
     try:
         assert not agent.message("unknown", "hello")["accepted"]
         assert not agent.message("unknown", " \n ")["accepted"]
@@ -609,8 +779,10 @@ def test_message_rejects_invalid_or_closed(tmp_path, monkeypatch):
         monkeypatch.setattr(
             client, "_start", lambda: pytest.fail("Message started a process")
         )
-        agent._runtime = client
-        result = agent.message("completed", "hello")
+        session = agent.create_session("completed")
+        with monkeypatch.context() as patch:
+            patch.setattr(agent, "_runtime", client)
+            result = agent.message(session.id, "hello")
         assert not result["accepted"]
         assert client._process is None
     finally:
@@ -635,6 +807,174 @@ def _custom_tool(name="lookup", handler=None):
             }
         ),
     )
+
+
+def test_note_tool_permissions(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from core.scheduler import GroupChannel, StepContext, StepWorkspace
+    from core.scheduler.models import CancellationEvent
+    from plugins.notes import diagrams, frames
+    from plugins.notes.pipeline import NotesPipeline
+    from tests.support import plugin_context
+
+    runtime, agent, sdk, settings = _make_agent_runtime(
+        tmp_path, runtime_type=CallbackRuntime
+    )
+    requests = []
+
+    def recording_path(class_id, number):
+        requests.append((class_id, number))
+        return tmp_path / "video"
+
+    ctx = plugin_context(
+        tmp_path,
+        "notes",
+        services={
+            "agent": agent,
+            "settings": settings,
+            "input": SimpleNamespace(recording_path=recording_path),
+        },
+        llm=sdk,
+    )
+    pipeline = NotesPipeline()
+    pipeline.setup(ctx)
+    monkeypatch.setattr(frames, "nearest_frame", lambda path, ms: (ms, b"png"))
+    monkeypatch.setattr(diagrams, "render_graph", lambda source, **kw: b"svg:" + source)
+    monkeypatch.setattr(diagrams, "preview_png", lambda svg, **kw: svg)
+    try:
+        with StepWorkspace(tmp_path, "demo", "note", "write") as workspace:
+            state = diagrams.Diagrams(
+                StepContext(
+                    "demo",
+                    "note",
+                    "write",
+                    "write",
+                    workspace,
+                    GroupChannel(),
+                    CancellationEvent(),
+                ),
+                lambda: None,
+            )
+            writer = agent.create_session(
+                "writer",
+                role="note_writer",
+                class_id="demo",
+                files={"tikz-graphs/*.tex": state.root},
+                meta={
+                    "review": {"role": "note_review", "targets": [], "sources": []},
+                    "assistant": {"role": "note_assistant", "limit": 1, "system": "a"},
+                },
+            )
+            pipeline._diagrams[writer.id] = state
+            chunk = agent.create_session("chunk", role="note_chunk", class_id="demo")
+            logical = "tikz-graphs/example.tex"
+            live = state.root / "example.tex"
+            live.write_bytes(b"current")
+            snapshot = tmp_path / "snapshot.tex"
+            snapshot.write_bytes(b"frozen")
+
+            def call(role, name, files=None):
+                session_id = {
+                    "note_writer": writer.id,
+                    "note_review": writer.id + "-review",
+                    "note_assistant": writer.id + "-assistant-1",
+                    "note_chunk": chunk.id,
+                }[role]
+                return sdk.callback_handler(
+                    {
+                        "session_id": session_id,
+                        "role": role,
+                        "kind": "tool",
+                        "name": name,
+                        "arguments": {
+                            "owner_session_id": "untrusted",
+                            "class_id": "untrusted",
+                            "workspace": files or {},
+                            "parameters": {"name": "example"}
+                            if name == "render_tikz"
+                            else {"video_number": 2, "timestamp_ms": 42},
+                        },
+                    }
+                )
+
+            for role in ("note_review", "note_chunk"):
+                with pytest.raises(PermissionError):
+                    call(role, "get_video_frame")
+            with pytest.raises(PermissionError):
+                call("note_chunk", "render_tikz")
+            assert not requests
+            assert (
+                call("note_writer", "get_video_frame")["details"]["timestamp_ms"] == 42
+            )
+            call("note_assistant", "get_video_frame")
+            assert requests == [("demo", 2)] * 2
+            call("note_assistant", "render_tikz", {logical: str(live)})
+            assert live.with_suffix(".svg").read_bytes() == b"svg:current"
+            current = call("note_writer", "render_tikz", {logical: str(live)})
+            assert current["details"] == {"file": logical, "ok": True}
+            assert live.with_suffix(".svg").read_bytes() == b"svg:current"
+            live.unlink()
+            state.changed(logical)
+            review = call("note_review", "render_tikz", {logical: str(snapshot)})
+            assert review["details"] == {"file": logical, "ok": True}
+            assert review["content"] != current["content"]
+            assert not live.with_suffix(".svg").exists()
+            with pytest.raises(PermissionError):
+                call("note_review", "render_tikz", {"outside.tex": str(snapshot)})
+            state.close()
+    finally:
+        pipeline.teardown()
+        runtime.stop()
+
+
+def test_assistant_callbacks(tmp_path):
+    runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
+    try:
+        agent.register_extension(
+            "notes",
+            AgentExtension(
+                id="ctx", roles=("note_assistant",), context=lambda role: f"{role}:{require_user_id()}"
+            ),
+        )
+        config = {"role": "note_assistant", "limit": 1, "system": "a"}
+        with user_context("writer-owner"):
+            writer = agent.create_session(
+                "w", role="note_writer", meta={"assistant": config}
+            )
+        disabled = agent.create_session("d", role="note_writer")
+        assert "assistant" not in sdk.sessions[disabled.id]["extensions"]
+        assert sdk.sessions[writer.id]["extensions"]["assistant"]["context"]
+        agent.unregister_extensions("notes")
+
+        def context(child, role="note_assistant"):
+            return sdk.callback_handler(
+                {
+                    "session_id": child,
+                    "role": role,
+                    "kind": "context",
+                    "name": "context",
+                    "arguments": {},
+                }
+            )
+
+        child = writer.id + "-assistant-2"
+        with user_context("other"):
+            assert context(child) == "note_assistant:writer-owner"
+            assert require_user_id() == "other"
+        with pytest.raises(PermissionError):
+            context(child, "note_writer")
+        with pytest.raises(PermissionError):
+            context(disabled.id + "-assistant-1")
+        for index in ("0", "01", "-1", "1x"):
+            with pytest.raises(KeyError):
+                context(writer.id + "-assistant-" + index)
+        with user_context("writer-owner"):
+            agent.close(writer.id)
+        with pytest.raises(KeyError):
+            context(child)
+    finally:
+        runtime.stop()
 
 
 def test_extensions_are_role_scoped(tmp_path):
@@ -678,6 +1018,8 @@ def test_extensions_are_role_scoped(tmp_path):
         assert seen == [
             {
                 "session_id": research.id,
+                "owner_session_id": research.id,
+                "class_id": None,
                 "role": "ask_research",
                 "workspace": {},
                 "parameters": {"query": "formula"},
@@ -685,7 +1027,7 @@ def test_extensions_are_role_scoped(tmp_path):
         ]
         with pytest.raises(PermissionError):
             sdk.callback_handler({**request, "role": "default"})
-        with pytest.raises(KeyError):
+        with pytest.raises(PermissionError):
             sdk.callback_handler({**request, "session_id": plain.id, "role": "default"})
     finally:
         runtime.stop()
@@ -812,7 +1154,18 @@ def test_extensions_reject_tool_collisions(tmp_path):
                     id="second", roles=("default",), tools=(_custom_tool(),)
                 ),
             )
-        for reserved in ("read", "grep", "glob", "edit", "write", "request_review"):
+        for reserved in (
+            "read",
+            "grep",
+            "glob",
+            "edit",
+            "write",
+            "request_review",
+            "spawn_subagent",
+            "wait_subagent",
+            "list_agents",
+            "send_message",
+        ):
             with pytest.raises(ValueError):
                 agent.register_extension(
                     "reserved",
@@ -885,6 +1238,7 @@ def test_hook_order_and_reviewer_snapshot(tmp_path):
         writer = agent.create_session(
             "writer",
             role="note_writer",
+            class_id="review-class",
             files={"extra.md": extra},
             meta={
                 "review": {
@@ -927,6 +1281,8 @@ def test_hook_order_and_reviewer_snapshot(tmp_path):
             context
             == {
                 "session_id": writer.id + "-review",
+                "owner_session_id": writer.id,
+                "class_id": "review-class",
                 "role": "note_review",
                 "workspace": {"extra.md": str(extra)},
                 "text": "report",

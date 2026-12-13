@@ -203,6 +203,7 @@ class ClassDocumentsResponse(APIModel):
 
 class DocumentContentResponse(APIModel):
     markdown: str = ""
+    graph_versions: dict[str, str] = Field(default_factory=dict)
     qa_items: list[QAItem] = Field(default_factory=list)
     readonly: bool = False
 
@@ -445,19 +446,26 @@ class ExecutionAgent(APIModel):
     id: str
     name: str
     role: str
+    can_message: bool
     blocks: list[ExecutionBlock] = Field(default_factory=list)
     metrics: dict[str, Any] = Field(default_factory=dict)
 
 
-class AgentLogResponse(APIModel):
+class AgentLogSession(APIModel):
+    session_id: str
+    scope_kind: Literal["class", "course"] = "class"
+    class_id: str
+    phase: str
     step_id: str
+
+
+class AgentLogResponse(APIModel):
     state: str
-    agent_session_id: str | None
-    can_message: bool
     agents: dict[str, ExecutionAgent] = Field(default_factory=dict)
 
 
 class AgentMessageRequest(APIModel):
+    agent_id: str
     message: str
 
 

@@ -13,7 +13,6 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Mapping
-from contextlib import nullcontext
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -117,12 +116,9 @@ class EventBus:
                 once=once,
                 seq=self._seq,
             )
-            if name == "*":
-                self._any.append(sub)
-                self._any.sort(key=lambda s: (-s.priority, s.seq))
-            else:
-                self._handlers.setdefault(name, []).append(sub)
-                self._handlers[name].sort(key=lambda s: (-s.priority, s.seq))
+            handlers = self._any if name == "*" else self._handlers.setdefault(name, [])
+            handlers.append(sub)
+            handlers.sort(key=lambda s: (-s.priority, s.seq))
             return sub
 
     def once(
@@ -144,29 +140,27 @@ class EventBus:
         with self._lock:
             self._purge_locked(lambda sub: sub.plugin_id == plugin_id)
 
-    def _purge_locked(self, predicate: Callable[[Subscription], bool]) -> int:
-        removed = 0
+    def _purge_locked(self, predicate: Callable[[Subscription], bool]) -> None:
+        """Remove matching subscriptions from the dispatch lists.
+
+        Deactivating alone leaked a reference (and the closure it captured) for
+        the lifetime of the bus, which matters because plugins are unloaded and
+        hot-reloaded at runtime.
+        """
+
+        def keep(sub: Subscription) -> bool:
+            if predicate(sub):
+                sub.active = False
+                return False
+            return True
+
         for name in list(self._handlers):
-            kept: list[Subscription] = []
-            for sub in self._handlers[name]:
-                if predicate(sub):
-                    sub.active = False
-                    removed += 1
-                else:
-                    kept.append(sub)
+            kept = [sub for sub in self._handlers[name] if keep(sub)]
             if kept:
                 self._handlers[name] = kept
             else:
-                self._handlers.pop(name, None)
-        kept_any: list[Subscription] = []
-        for sub in self._any:
-            if predicate(sub):
-                sub.active = False
-                removed += 1
-            else:
-                kept_any.append(sub)
-        self._any[:] = kept_any
-        return removed
+                del self._handlers[name]
+        self._any[:] = [sub for sub in self._any if keep(sub)]
 
     def handler_count(self, event_type: str | None = None) -> int:
         with self._lock:
@@ -180,16 +174,15 @@ class EventBus:
 
     def emit(self, event_type: str | EventType, **payload: Any) -> Event:
         name = str(event_type)
-        data = dict(payload)
-        if name not in (CLOCK_TICK, EVENT_ERROR) and "user_id" not in data:
+        if name not in (CLOCK_TICK, EVENT_ERROR) and "user_id" not in payload:
             uid = get_current_user_id(default=None)
             if uid is not None:
-                data["user_id"] = uid
+                payload["user_id"] = uid
         with self._lock:
             self._event_id += 1
             event = Event(
                 type=name,
-                payload=MappingProxyType(data),
+                payload=MappingProxyType(payload),
                 ts=time.time(),
                 event_id=self._event_id,
             )
@@ -263,22 +256,12 @@ class EventBus:
 
     def _dispatch(self, event: Event) -> None:
         uid = event.payload.get("user_id")
-        ctx_mgr = (
-            user_context(str(uid))
-            if isinstance(uid, str) and uid
-            else nullcontext()
-        )
         try:
             with self._lock:
-                specific = list(self._handlers.get(event.type, ()))
-                wildcard = list(self._any)
-            merged = sorted(specific + wildcard, key=lambda s: (-s.priority, s.seq))
-            seen: set[int] = set()
-            with ctx_mgr:
+                merged = [*self._handlers.get(event.type, ()), *self._any]
+            merged.sort(key=lambda s: (-s.priority, s.seq))
+            with user_context(uid if isinstance(uid, str) and uid else None):
                 for sub in merged:
-                    if id(sub) in seen:
-                        continue
-                    seen.add(id(sub))
                     if not sub.active:
                         continue
                     if sub.once:

@@ -7,6 +7,7 @@ import pytest
 
 from agent_runtime.client import RuntimeClient
 from core.agent_types import IPCMethod
+from core.context import DEFAULT_USER_ID, user_settings_path
 from plugins.settings.store import SettingsStore
 
 TRANSPORT_SCRIPT = """
@@ -69,7 +70,7 @@ def call_callback(client):
     def call():
         try:
             result.put(client.call(IPCMethod.INFO, callback=True))
-        except Exception as exc:
+        except RuntimeError as exc:
             result.put(exc)
 
     thread = threading.Thread(target=call, daemon=True)
@@ -148,8 +149,103 @@ def test_close_unblocks_pending_callback(client):
             assert not worker.is_alive()
 
 
+def test_role_default_without_settings(tmp_path):
+    runtime = RuntimeClient(tmp_path)
+    runtime.register_role("notes", "note_writer", "Writer")
+    runtime.register_role(
+        "notes", "note_assistant", "Assistant", default_selector="@note_writer"
+    )
+    bootstrap = runtime._bootstrap()
+    assert "roles" not in bootstrap
+    definitions = {role["id"]: role for role in bootstrap["registered_roles"]}
+    assert "default_selector" not in definitions["note_writer"]
+    assert definitions["note_assistant"]["default_selector"] == "@note_writer"
+
+
+@pytest.mark.parametrize("selector", [None, "@default", "lecture/other"])
+def test_role_default_with_settings(tmp_path, selector):
+    saved = {"default": "lecture/model", "note_writer": "lecture/proof:high"}
+    if selector is not None:
+        saved["note_assistant"] = selector
+    SettingsStore(user_settings_path(tmp_path, DEFAULT_USER_ID)).update({"llm.roles": saved})
+    runtime = RuntimeClient(tmp_path)
+    runtime.register_role("notes", "note_writer", "Writer")
+    runtime.register_role(
+        "notes", "note_assistant", "Assistant", default_selector="@note_writer"
+    )
+    assert runtime._bootstrap()["roles"]["note_assistant"] == (
+        selector or "@note_writer"
+    )
+
+
+@pytest.mark.parametrize("override", [None, "@default", "lecture/other"])
+def test_user_group_selectors(tmp_path, monkeypatch, override):
+    runtime = RuntimeClient(tmp_path)
+    runtime.register_role("notes", "note_writer", "Writer")
+    runtime.register_role(
+        "notes", "note_assistant", "Assistant", default_selector="@note_writer"
+    )
+    runtime.register_role("notes", "note_review", "Review")
+    roles = {
+        "default": "lecture/model",
+        "note_writer": "lecture/proof:high",
+        "note_review": "lecture/other",
+    }
+    if override is not None:
+        roles["note_assistant"] = override
+    models = {
+        "providers": {
+            "lecture": {"models": [{"id": name} for name in ("model", "proof", "other")]}
+        }
+    }
+    catalog = {"providers": [{"id": "ualice_lecture"}, {"id": "ubob_lecture"}]}
+    monkeypatch.setattr(runtime, "_raw_call", lambda method, **params: catalog)
+    result = runtime.call(IPCMethod.CONFIGURE, user_id="alice", models=models, roles=roles)
+    expected = {None: "proof", "@default": "model", "lecture/other": "other"}[override]
+    assert result["roles"]["note_assistant"]["model"] == expected
+    assert runtime.call(IPCMethod.CATALOG, user_id="alice")["selectors"][
+        "note_assistant"
+    ] == (override or "@note_writer")
+    session = {"role": "note_writer"}
+    runtime._route_execution("alice", IPCMethod.CREATE_SESSION, session)
+    assert session["selector"] == "ualice_lecture/proof:high"
+    assert session["role_selectors"] == {
+        "default": "ualice_lecture/model",
+        "compaction": "@default",
+        "note_writer": "ualice_lecture/proof:high",
+        "note_assistant": "ualice_lecture/other" if override == "lecture/other" else override or "@note_writer",
+        "note_review": "ualice_lecture/other",
+    }
+    generation = {"role": "note_assistant"}
+    runtime._route_execution("alice", IPCMethod.GENERATE, generation)
+    suffix = ":high" if override is None else ""
+    assert generation["selector"] == f"ualice_lecture/{expected}{suffix}"
+
+
+def test_bootstrap_defers_missing_writer(tmp_path):
+    runtime = RuntimeClient(tmp_path)
+    runtime.register_role(
+        "notes", "note_assistant", "Assistant", default_selector="@note_writer"
+    )
+    roles = runtime._bootstrap()["roles"]
+    assert roles["note_assistant"] == "@default"
+    runtime._persist({"settings": {"roles": roles}})
+    runtime.register_role("notes", "note_writer", "Writer")
+    assert runtime._bootstrap()["roles"]["note_assistant"] == "@note_writer"
+
+def test_role_default_restored_after_late_registration(client):
+    client._saved_role_selectors = {"default": "lecture/model"}
+    path = user_settings_path(client.data_dir, DEFAULT_USER_ID)
+    client.register_role(
+        "notes", "note_assistant", "Assistant", default_selector="@note_writer"
+    )
+    assert SettingsStore(path).get("llm.roles")["note_assistant"] == "@default"
+    client.register_role("notes", "note_writer", "Writer")
+    assert SettingsStore(path).get("llm.roles")["note_assistant"] == "@note_writer"
+
+
 def test_role_bootstrap_preserves_saved_selectors(tmp_path):
-    store = SettingsStore(tmp_path / "users" / "default" / "settings.json")
+    store = SettingsStore(user_settings_path(tmp_path, DEFAULT_USER_ID))
     saved = {
         "default": "lecture/model",
         "first": "lecture/first",
@@ -172,7 +268,7 @@ def test_role_bootstrap_preserves_saved_selectors(tmp_path):
     runtime._persist({"settings": {"roles": normalized}})
     runtime.register_role("two", "second", "Second", input=("text", "image"))
     assert runtime._bootstrap()["roles"]["second"] == "lecture/second"
-    assert "obsolete" not in SettingsStore(tmp_path / "users" / "default" / "settings.json").get("llm.roles")
+    assert "obsolete" not in SettingsStore(user_settings_path(tmp_path, DEFAULT_USER_ID)).get("llm.roles")
 
 
 def test_role_sync_without_deadlock(client):
@@ -182,7 +278,7 @@ def test_role_sync_without_deadlock(client):
         try:
             client.register_role("plugin", "custom", "Custom")
             result.put(True)
-        except Exception as exc:
+        except RuntimeError as exc:
             result.put(exc)
 
     worker = threading.Thread(target=register, daemon=True)
@@ -191,11 +287,11 @@ def test_role_sync_without_deadlock(client):
     worker.join(3)
     assert not worker.is_alive()
     assert (
-        SettingsStore(client.data_dir / "users" / "default" / "settings.json").get("llm.roles")["custom"]
+        SettingsStore(user_settings_path(client.data_dir, DEFAULT_USER_ID)).get("llm.roles")["custom"]
         == "@default"
     )
     client.unregister_roles("plugin")
-    assert "custom" not in SettingsStore(client.data_dir / "users" / "default" / "settings.json").get(
+    assert "custom" not in SettingsStore(user_settings_path(client.data_dir, DEFAULT_USER_ID)).get(
         "llm.roles"
     )
 
@@ -209,7 +305,7 @@ def test_role_sync_restores_later_registration(client):
     client.register_role("one", "first", "First")
     assert client._saved_role_selectors["first"] == "@second"
     client.register_role("two", "second", "Second")
-    persisted = SettingsStore(client.data_dir / "users" / "default" / "settings.json").get("llm.roles")
+    persisted = SettingsStore(user_settings_path(client.data_dir, DEFAULT_USER_ID)).get("llm.roles")
     assert persisted["first"] == "@second"
     assert persisted["second"] == "lecture/second"
     client._persist({"settings": {"roles": {**persisted, "first": "lecture/updated"}}})
@@ -319,7 +415,7 @@ def test_user_update_replaces_deferred_selector(client):
     )
     client.register_role("two", "second", "Second")
     assert (
-        SettingsStore(client.data_dir / "users" / "default" / "settings.json").get("llm.roles")["first"]
+        SettingsStore(user_settings_path(client.data_dir, DEFAULT_USER_ID)).get("llm.roles")["first"]
         == "lecture/updated"
     )
 

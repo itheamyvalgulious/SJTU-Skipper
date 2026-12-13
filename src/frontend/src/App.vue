@@ -22,10 +22,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 function onUnauthorized(): void {
   ready.value = false;
-  appStore.disconnectWebSocket();
-  appStore.disposeNavigation();
-  appStore.state.authenticated = false;
-  appStore.state.authRequired = true;
+  appStore.clearSession();
 }
 
 onUnmounted(() => {

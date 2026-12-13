@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from applog import LogLevel, parse_log_level, setup_logging
-from config import SHUTDOWN_TIMEOUT, load_config
+from config import load_config
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -51,23 +51,14 @@ def _open_quota(cfg):
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    import uvicorn
-
-    from app import build_default_runtime, create_app
+    from app import build_default_runtime, run_server
 
     cfg = _config_from_args(args)
     runtime = build_default_runtime(cfg)
     for spec in args.plugin:
         # Register the spec string so the plugin stays reloadable at runtime.
         runtime.add_plugin(spec)
-    app = create_app(runtime)
-    uvicorn.run(
-        app,
-        host=cfg.host,
-        port=cfg.port,
-        log_level=cfg.log_level.lower(),
-        timeout_graceful_shutdown=SHUTDOWN_TIMEOUT,
-    )
+    run_server(config=cfg, runtime=runtime)
     return 0
 
 

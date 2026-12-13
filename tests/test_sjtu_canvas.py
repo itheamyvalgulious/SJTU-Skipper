@@ -27,9 +27,11 @@ def test_external_workflow_state_is_open() -> None:
             200, json=[{"id": 1, "workflow_state": "external-state"}]
         )
 
-    with httpx2.Client(transport=httpx2.MockTransport(handler)) as http:
-        with CanvasClient("https://canvas.test", "token", http_client=http) as client:
-            courses = client.list_courses()
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(handler)) as http,
+        CanvasClient("https://canvas.test", "token", http_client=http) as client,
+    ):
+        courses = client.list_courses()
 
     assert [(course.id, course.workflow_state) for course in courses] == [
         (1, "external-state")
