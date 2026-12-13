@@ -11,11 +11,11 @@ from config import AppConfig
 from core.context import user_context
 from core.runtime import build_runtime
 from plugins.builtin import builtin_plugins
-from tests.support import TEST_MASTER_KEY, seed_authenticated_client
+from tests.support import seed_authenticated_client
 
 
 def _make_client(tmp_path: Path) -> tuple[TestClient, object]:
-    cfg = AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False)
+    cfg = AppConfig(data_dir=tmp_path, cookie_secure=False)
     rt = build_runtime(cfg, plugins=builtin_plugins(cfg))
     rt.start()
     app = create_app(rt)
@@ -24,7 +24,7 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, object]:
     return client, rt
 
 
-def test_agent_session_logs(tmp_path, monkeypatch):
+def test_agent_session_logs(tmp_path):
     from core.agent_types import AgentEventType, IPCMethod
     from tests.test_agent import ScriptedRuntime, _make_agent_runtime
 
@@ -75,7 +75,6 @@ def test_agent_session_logs(tmp_path, monkeypatch):
         yield {"type": "event", "name": "agent.run.ready", "data": {}}
         yield {"type": "result", "result": {}}
 
-    monkeypatch.setenv("SKIPPER_MASTER_KEY", TEST_MASTER_KEY)
     runtime, agent, sdk, _ = _make_agent_runtime(
         tmp_path, script, runtime_type=MessagingRuntime
     )
@@ -321,7 +320,7 @@ def test_reader_graph_publication_and_draft_invalidation(tmp_path: Path) -> None
     from plugins.reader import ReaderPlugin
 
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[ReaderPlugin()],
     )
     name = "note_knowledge.md"
@@ -425,7 +424,7 @@ def test_reader_excludes_graphs_outside_full_notes(tmp_path, phase, kind, path):
     from plugins.reader import ReaderPlugin
 
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[ReaderPlugin()],
     )
     params = {"class_id": "demo", "source_kind": kind, "phase": phase, "path": path}
@@ -456,7 +455,7 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
 
     monkeypatch.setenv("CANVAS_TOKEN", "")
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[SettingsPlugin(), ReaderPlugin(), InputPlugin()],
     )
     media = tmp_path / "lecture.mp4"
@@ -510,9 +509,7 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
 
 
 def test_invalid_scheduler_order_returns_client_error(tmp_path: Path) -> None:
-    runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False)
-    )
+    runtime = build_runtime(AppConfig(data_dir=tmp_path, cookie_secure=False))
     with TestClient(create_app(runtime)) as client:
         seed_authenticated_client(runtime, client, user_id="u-api")
         response = client.post(
@@ -541,7 +538,7 @@ def test_canvas_auth_failure_does_not_block_bootstrap_or_settings(
 
     monkeypatch.setattr(Catalog, "list_courses", reject_auth)
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[SettingsPlugin(), InputPlugin()],
     )
     with TestClient(create_app(runtime)) as client:
@@ -560,9 +557,7 @@ def test_canvas_auth_failure_does_not_block_bootstrap_or_settings(
 def test_unschedulable_queue_emits_one_error_toast(tmp_path: Path):
     from core.scheduler import StepGroupSpec, StepSpec
 
-    runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False)
-    )
+    runtime = build_runtime(AppConfig(data_dir=tmp_path, cookie_secure=False))
     runtime.scheduler.register_pool("test", "resource", "Resource", default_limit=1)
     with TestClient(create_app(runtime)) as client:
         seed_authenticated_client(runtime, client, user_id="u-api")
@@ -607,7 +602,7 @@ def _llm_api_runtime(tmp_path: Path):
     from plugins.settings import SettingsPlugin
 
     return build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[SettingsPlugin(), LLMPlugin()],
     )
 
@@ -770,9 +765,7 @@ def test_scheduler_progress_websocket_and_reconnect_snapshot(tmp_path):
         entered.set()
         assert release.wait(2)
 
-    runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False)
-    )
+    runtime = build_runtime(AppConfig(data_dir=tmp_path, cookie_secure=False))
     runtime.scheduler.create_phase(
         "class",
         "prepare",

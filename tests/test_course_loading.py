@@ -17,7 +17,7 @@ from plugins.input.catalog import Catalog
 from plugins.input.plugin import _INPUT_SETTINGS
 from plugins.prepare.plugin import PreparePlugin, PrepareService
 from plugins.settings import SettingsPlugin
-from tests.support import TEST_MASTER_KEY, FakeSettings, seed_authenticated_client
+from tests.support import FakeSettings, seed_authenticated_client
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def course_api(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(Catalog, "list_lives", lives)
     monkeypatch.setattr(SJTUCatalog, "_video_client_for", reject_video_auth)
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[SettingsPlugin(), InputPlugin(), PreparePlugin()],
     )
     with TestClient(create_app(runtime)) as client:
@@ -276,7 +276,7 @@ def test_class_navigation_after_restart(course_api, tmp_path, monkeypatch):
     ).exists()
     api.calls.clear()
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[SettingsPlugin(), InputPlugin()],
     )
     with TestClient(create_app(runtime)) as client:

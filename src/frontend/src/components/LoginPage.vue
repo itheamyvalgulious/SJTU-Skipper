@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { KeyRound, ShieldCheck } from "@lucide/vue";
+import { KeyRound, Info } from "@lucide/vue";
 import { ref } from "vue";
 import AppButton from "./AppButton.vue";
 import AppFormField from "./AppFormField.vue";
@@ -73,8 +73,8 @@ async function submit(): Promise<void> {
         </AppFormField>
 
         <div class="security-hint">
-          <ShieldCheck :size="16" aria-hidden="true" />
-          <span>令牌采用服务端主密钥对称加密存储，仅用于为您拉取课表与课堂录播。</span>
+          <Info :size="16" aria-hidden="true" />
+          <span>服务器以明文保存 Canvas 令牌，用于获取课表和录像．</span>
         </div>
 
         <AppButton

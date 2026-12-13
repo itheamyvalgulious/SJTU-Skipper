@@ -22,7 +22,7 @@ from plugins.prepare import PreparePlugin
 from plugins.reader import ReaderPlugin
 from plugins.semester import SemesterPlugin
 from plugins.settings import SettingsPlugin
-from tests.support import TEST_MASTER_KEY, seed_authenticated_client
+from tests.support import seed_authenticated_client
 
 _RECALL_RESULT = "recall-result-7a2f"
 
@@ -184,7 +184,6 @@ def test_semester_review_materials_auto_prepare_await_hash_cache_and_recall_suba
     agent_bridge = _SemesterAgentBridge()
     cfg = AppConfig(
         data_dir=tmp_path,
-        master_key=TEST_MASTER_KEY,
         cookie_secure=False,
         initial_llm_credits=10_000,
     )

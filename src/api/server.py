@@ -171,18 +171,9 @@ def _service(runtime: Runtime, name: str) -> Any:
         ) from exc
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    if request.client and request.client.host:
-        return request.client.host
-    return "127.0.0.1"
-
-
 def _assert_scope(runtime: Runtime, scope_kind: str, scope_id: str) -> str:
     uid = require_user_id(allow_default=False)
-    auth = runtime.require_auth()
+    auth = runtime.auth
     try:
         auth.assert_scope_access(uid, scope_kind, scope_id)
     except ScopeForbiddenError as exc:
@@ -198,7 +189,7 @@ def _require_admin(request: Request) -> dict[str, Any]:
 
 
 def create_app(runtime: Runtime) -> FastAPI:
-    auth = runtime.require_auth()
+    auth = runtime.auth
     clients: dict[WebSocket, str] = {}
     lock = threading.Lock()
     event_loop: asyncio.AbstractEventLoop | None = None
@@ -303,12 +294,11 @@ def create_app(runtime: Runtime) -> FastAPI:
     # ----------------------------------------------------------- Auth & Quota
 
     @app.post("/api/auth/login", response_model=AuthSessionResponse)
-    def auth_login(req: AuthLoginRequest, request: Request, response: Response) -> Any:
+    def auth_login(req: AuthLoginRequest, response: Response) -> Any:
         try:
             raw_session, data = auth.login(
                 req.canvas_token,
                 canvas_base_url=req.canvas_base_url,
-                client_ip=_client_ip(request),
             )
         except AuthError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

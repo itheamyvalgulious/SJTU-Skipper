@@ -42,9 +42,9 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at REAL NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS user_secrets (
+CREATE TABLE IF NOT EXISTS canvas_credentials (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    encrypted_canvas_token TEXT NOT NULL,
+    canvas_token TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
 
@@ -155,7 +155,7 @@ class CentralDB:
         *,
         login_id: str = "",
         display_name: str = "",
-        encrypted_token: str = "",
+        canvas_token: str = "",
         initial_stt: int = DEFAULT_INITIAL_STT_SECONDS,
         initial_llm: int = DEFAULT_INITIAL_LLM_CREDITS,
         is_admin: bool | None = None,
@@ -235,16 +235,16 @@ class CentralDB:
                         (next_login, next_name, admin_flag, now, uid),
                     )
 
-                if encrypted_token:
+                if canvas_token:
                     self._conn.execute(
                         """
-                        INSERT INTO user_secrets (user_id, encrypted_canvas_token, updated_at)
+                        INSERT INTO canvas_credentials (user_id, canvas_token, updated_at)
                         VALUES (?, ?, ?)
                         ON CONFLICT(user_id) DO UPDATE SET
-                            encrypted_canvas_token = excluded.encrypted_canvas_token,
+                            canvas_token = excluded.canvas_token,
                             updated_at = excluded.updated_at
                         """,
-                        (uid, encrypted_token, now),
+                        (uid, canvas_token, now),
                     )
                 user_row = self._conn.execute(
                     "SELECT * FROM users WHERE id = ?", (uid,)
@@ -334,13 +334,13 @@ class CentralDB:
         assert row is not None
         return self._row_to_user(row)
 
-    def get_encrypted_canvas_token(self, user_id: str) -> str | None:
+    def get_canvas_token(self, user_id: str) -> str | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT encrypted_canvas_token FROM user_secrets WHERE user_id = ?",
+                "SELECT canvas_token FROM canvas_credentials WHERE user_id = ?",
                 (str(user_id),),
             ).fetchone()
-        return str(row["encrypted_canvas_token"]) if row is not None else None
+        return str(row["canvas_token"]) if row is not None else None
 
     # --------------------------------------------------------------- sessions
 

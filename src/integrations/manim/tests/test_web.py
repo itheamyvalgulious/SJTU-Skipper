@@ -17,7 +17,7 @@ from integrations.manim.lecture_video.llm import (
 )
 from integrations.manim.lecture_video.progress import report_stage
 from integrations.manim.model import MANIM_ROLE, configured_model
-from tests.support import TEST_MASTER_KEY, seed_authenticated_client
+from tests.support import seed_authenticated_client
 
 
 def catalog(inputs=("text", "image")):
@@ -106,7 +106,7 @@ def test_published_notes_api_uses_saved_model_and_publishes_subtitles(
             ctx.register_service("llm", llm)
 
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[MockLLMPlugin(), web.ManimVideoPlugin()],
     )
     with TestClient(create_app(runtime)) as client:

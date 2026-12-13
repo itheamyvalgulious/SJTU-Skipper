@@ -42,7 +42,6 @@ class AppConfig:
     enable_notes: bool = True
     enable_semester: bool = True
     config_file: Path | None = None
-    master_key: str = ""
     cookie_secure: bool = True
     session_ttl_seconds: float = 7 * 86400.0
     initial_stt_credits: int = 36000
@@ -159,11 +158,6 @@ def load_config(
     cfg.log_level = parse_log_level(
         os.environ.get("LECTURE_AGENT_LOG_LEVEL", cfg.log_level)
     )
-    cfg.master_key = (
-        os.environ.get("SKIPPER_MASTER_KEY")
-        or os.environ.get("LECTURE_AGENT_MASTER_KEY")
-        or cfg.master_key
-    ).strip()
     if "SKIPPER_COOKIE_SECURE" in os.environ:
         cfg.cookie_secure = _coerce_bool(
             os.environ["SKIPPER_COOKIE_SECURE"], cfg.cookie_secure

@@ -29,7 +29,7 @@ from plugins.stt import STTPlugin
 from plugins.stt import providers as stt_providers
 from plugins.stt.client import STTClient
 from plugins.vlm import VLMPlugin
-from tests.support import TEST_MASTER_KEY, FakeLLM, seed_authenticated_client
+from tests.support import FakeLLM, seed_authenticated_client
 from tests.test_note_worker import WritingAgent
 
 
@@ -103,7 +103,6 @@ def test_stt_and_llm_quota_accounting_failure_exemption_and_byok_exemption(
 ) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
-        master_key=TEST_MASTER_KEY,
         initial_stt_credits=100,
         initial_llm_credits=500,
     )
@@ -321,7 +320,6 @@ def test_exhausted_stt_produces_visual_notes(tmp_path: Path, monkeypatch) -> Non
 
     cfg = AppConfig(
         data_dir=tmp_path,
-        master_key=TEST_MASTER_KEY,
         initial_stt_credits=0,
         initial_llm_credits=100_000,
     )
@@ -437,7 +435,6 @@ def test_exhausted_stt_produces_visual_notes(tmp_path: Path, monkeypatch) -> Non
 def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
-        master_key=TEST_MASTER_KEY,
         cookie_secure=False,
         initial_stt_credits=36000,
         initial_llm_credits=1000,

@@ -12,7 +12,7 @@ from typing import Any
 from config import AppConfig
 
 from .agent_types import IPCMethod
-from .auth import AuthService, CanvasVerifier, SecretBox, resolve_master_key
+from .auth import AuthService, CanvasVerifier
 from .context import get_current_user_id
 from .db import CentralDB
 from .events import Clock, EventBus
@@ -99,7 +99,7 @@ class Runtime:
         scheduler: Any,
         central_db: CentralDB,
         quota: QuotaService,
-        auth: AuthService | None = None,
+        auth: AuthService,
     ) -> None:
         self.config = config
         self.bus = bus
@@ -123,26 +123,6 @@ class Runtime:
     @property
     def started(self) -> bool:
         return self._started
-
-    def require_auth(self, *, verifier: CanvasVerifier | None = None) -> AuthService:
-        """Enforce master key presence at server startup and return :class:`AuthService`."""
-        with self._lock:
-            if self.auth is None:
-                key = resolve_master_key(self.config.master_key or None, required=True)
-                self.config.master_key = key
-                self.auth = AuthService(
-                    self.central_db,
-                    SecretBox(key),
-                    verifier=verifier,
-                    session_ttl_seconds=self.config.session_ttl_seconds,
-                    initial_stt_credits=self.config.initial_stt_credits,
-                    initial_llm_credits=self.config.initial_llm_credits,
-                    default_canvas_base_url=self.config.canvas_base_url,
-                )
-                self.services.register("auth", self.auth, plugin_id="<injected>")
-            elif verifier is not None:
-                self.auth.set_verifier(verifier)
-            return self.auth
 
     def start(self) -> None:
         with self._lock:
@@ -245,20 +225,15 @@ def build_runtime(
     services.register("central_db", central_db, plugin_id="<injected>")
     services.register("quota", quota, plugin_id="<injected>")
 
-    auth: AuthService | None = None
-    raw_key = resolve_master_key(config.master_key or None, required=False)
-    if raw_key:
-        config.master_key = raw_key
-        auth = AuthService(
-            central_db,
-            SecretBox(raw_key),
-            verifier=canvas_verifier,
-            session_ttl_seconds=config.session_ttl_seconds,
-            initial_stt_credits=config.initial_stt_credits,
-            initial_llm_credits=config.initial_llm_credits,
-            default_canvas_base_url=config.canvas_base_url,
-        )
-        services.register("auth", auth, plugin_id="<injected>")
+    auth = AuthService(
+        central_db,
+        verifier=canvas_verifier,
+        session_ttl_seconds=config.session_ttl_seconds,
+        initial_stt_credits=config.initial_stt_credits,
+        initial_llm_credits=config.initial_llm_credits,
+        default_canvas_base_url=config.canvas_base_url,
+    )
+    services.register("auth", auth, plugin_id="<injected>")
 
     def _runtime_meta() -> dict[str, Any]:
         now = datetime.now().astimezone()

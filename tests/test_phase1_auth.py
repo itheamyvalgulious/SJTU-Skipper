@@ -13,12 +13,9 @@ from config import AppConfig
 from core.auth import (
     SESSION_COOKIE_NAME,
     CanvasIdentity,
-    MasterKeyError,
     verify_canvas_token_http,
 )
 from core.runtime import build_runtime
-
-TEST_MASTER_KEY = "phase1-test-master-secret-key-32bytes!"
 
 
 def _verifier(token: str, _base_url: str) -> CanvasIdentity:
@@ -43,22 +40,8 @@ def _verifier(token: str, _base_url: str) -> CanvasIdentity:
     return mapping[token]
 
 
-def test_startup_rejects_missing_master_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("SKIPPER_MASTER_KEY", raising=False)
-    monkeypatch.delenv("LECTURE_AGENT_MASTER_KEY", raising=False)
-    cfg = AppConfig(data_dir=tmp_path, master_key="")
-    runtime = build_runtime(cfg, plugins=[])
-    try:
-        with pytest.raises(MasterKeyError):
-            create_app(runtime)
-    finally:
-        runtime.stop()
-
-
 def test_unauthenticated_api_and_ws_return_401(tmp_path: Path) -> None:
-    cfg = AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY)
+    cfg = AppConfig(data_dir=tmp_path)
     runtime = build_runtime(cfg, plugins=[], canvas_verifier=_verifier)
     app = create_app(runtime)
     with TestClient(app, base_url="https://testserver") as client:
@@ -89,12 +72,11 @@ def test_unauthenticated_api_and_ws_return_401(tmp_path: Path) -> None:
         assert exc_info.value.status_code == 401
 
 
-def test_canvas_login_cookie_encrypted_storage_initial_credits_and_logout(
+def test_canvas_login_cookie_storage_initial_credits_and_logout(
     tmp_path: Path,
 ) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
-        master_key=TEST_MASTER_KEY,
         cookie_secure=True,
         initial_stt_credits=36000,
         initial_llm_credits=500000,
@@ -122,27 +104,23 @@ def test_canvas_login_cookie_encrypted_storage_initial_credits_and_logout(
         assert body["credits"] == {"stt": 36000, "llm": 500000}
         uid = body["user"]["id"]
 
-        # Raw session token and raw Canvas token MUST NOT appear in plaintext in SQLite
         raw_session_cookie = client.cookies.get(SESSION_COOKIE_NAME)
         assert raw_session_cookie
         db_bytes = (tmp_path / "central.sqlite3").read_bytes()
         wal_path = tmp_path / "central.sqlite3-wal"
         wal_bytes = wal_path.read_bytes() if wal_path.exists() else b""
         combined_disk = db_bytes + wal_bytes
-        assert raw_canvas_token.encode("utf-8") not in combined_disk
         assert raw_session_cookie.encode("utf-8") not in combined_disk
 
-        # Verify SQLite schema & encrypted ciphertext format directly
         with sqlite3.connect(tmp_path / "central.sqlite3") as conn:
             journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
             assert journal_mode.lower() == "wal"
             secret_row = conn.execute(
-                "SELECT encrypted_canvas_token FROM user_secrets WHERE user_id = ?",
+                "SELECT canvas_token FROM canvas_credentials WHERE user_id = ?",
                 (uid,),
             ).fetchone()
             assert secret_row is not None
-            assert secret_row[0].startswith("enc:v1:")
-            assert raw_canvas_token not in secret_row[0]
+            assert secret_row[0] == raw_canvas_token
 
             ledger_rows = conn.execute(
                 "SELECT bucket, delta, reason FROM credit_ledger WHERE user_id = ? ORDER BY bucket",
@@ -153,10 +131,7 @@ def test_canvas_login_cookie_encrypted_storage_initial_credits_and_logout(
                 ("stt", 36000, "initial_grant"),
             ]
 
-        # Decryption through AuthService yields exact original Canvas token
-        assert (
-            runtime.require_auth().get_decrypted_canvas_token(uid) == raw_canvas_token
-        )
+        assert runtime.auth.get_canvas_token(uid) == raw_canvas_token
 
         # Authenticated endpoints and WebSocket succeed
         me = client.get("/api/auth/me")
@@ -177,19 +152,16 @@ def test_canvas_login_cookie_encrypted_storage_initial_credits_and_logout(
         assert client.get("/api/auth/me").status_code == 401
 
 
-def test_login_ip_rate_limiting_and_scope_403(tmp_path: Path) -> None:
-    cfg = AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY)
+def test_scope_forbidden(tmp_path: Path) -> None:
+    cfg = AppConfig(data_dir=tmp_path)
     runtime = build_runtime(cfg, plugins=[], canvas_verifier=_verifier)
     runtime.start()
-    auth = runtime.require_auth()
-    auth.rate_limiter.max_attempts = 3
     app = create_app(runtime)
 
     with TestClient(app, base_url="https://testserver") as alice_client:
         alice = alice_client.post(
             "/api/auth/login",
             json={"canvas_token": "canvas-tok-alice-secret"},
-            headers={"X-Forwarded-For": "10.0.0.1"},
         ).json()["user"]
         runtime.central_db.register_scope(alice["id"], "class", "private-cls-alice")
 
@@ -200,7 +172,6 @@ def test_login_ip_rate_limiting_and_scope_403(tmp_path: Path) -> None:
         bob_resp = bob_client.post(
             "/api/auth/login",
             json={"canvas_token": "canvas-tok-bob-secret"},
-            headers={"X-Forwarded-For": "10.0.0.2"},
         )
         assert bob_resp.status_code == 200
         # Bob accessing Alice's owned class returns 403 Forbidden
@@ -209,21 +180,6 @@ def test_login_ip_rate_limiting_and_scope_403(tmp_path: Path) -> None:
         )
         assert forbidden.status_code == 403
 
-    # Exceeding login rate limit from one IP returns 429
-    with TestClient(app, base_url="https://testserver") as attacker:
-        for _ in range(3):
-            r = attacker.post(
-                "/api/auth/login",
-                json={"canvas_token": "bad"},
-                headers={"X-Forwarded-For": "10.9.9.9"},
-            )
-            assert r.status_code == 401
-        blocked = attacker.post(
-            "/api/auth/login",
-            json={"canvas_token": "canvas-tok-alice-secret"},
-            headers={"X-Forwarded-For": "10.9.9.9"},
-        )
-        assert blocked.status_code == 429
     runtime.stop()
 
 

@@ -9,7 +9,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from core.auth import SecretDecryptionError
 from core.context import require_user_id, user_classes_dir, user_context
 from core.lecture import source_id
 from core.media import SourceKind
@@ -94,18 +93,6 @@ class InputPlugin(Plugin):
         ctx.events.on("settings.changed", self._settings_changed)
         ctx.register_service("input", InputService(self))
 
-    def _resolve_user_token(self, uid: str) -> str:
-        auth = self._ctx.service("auth")
-        if auth is None:
-            return ""
-        try:
-            return auth.get_decrypted_canvas_token(uid)
-        except SecretDecryptionError:
-            self._ctx.logger.debug(
-                "Cannot read the Canvas token for %s", uid, exc_info=True
-            )
-            return ""
-
     def _register_scope(self, uid, kind, scope_id, meta):
         db = self._ctx.service("central_db")
         if db is not None:
@@ -118,7 +105,9 @@ class InputPlugin(Plugin):
             if state is None:
                 catalog = Catalog(
                     settings=self._settings,
-                    token_getter=lambda: self._resolve_user_token(uid),
+                    token_getter=lambda: self._ctx.require("auth").get_canvas_token(
+                        uid
+                    ),
                 )
                 state = _UserInputState(catalog=catalog)
                 self._user_states[uid] = state

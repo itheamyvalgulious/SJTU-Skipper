@@ -14,7 +14,7 @@ from plugins.agent.plugin import AgentPlugin
 from plugins.llm_core.plugin import LLMPlugin
 from plugins.settings import SettingsPlugin
 from plugins.telemetry import TelemetryPlugin
-from tests.support import TEST_MASTER_KEY, seed_authenticated_client
+from tests.support import seed_authenticated_client
 
 
 def _start_mock_openai_server():
@@ -110,7 +110,6 @@ def test_byok_namespace_merging_0700_runtime_cross_user_403_and_inflight_session
     server, base_url, _, alice_entered, hold_alice = _start_mock_openai_server()
     cfg = AppConfig(
         data_dir=tmp_path,
-        master_key=TEST_MASTER_KEY,
         cookie_secure=False,
         initial_llm_credits=1000,
     )

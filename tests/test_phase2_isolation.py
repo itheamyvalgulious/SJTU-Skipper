@@ -11,7 +11,7 @@ from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace
 from core.settings_spec import SECRET_MASK, SettingsSpec, SettingType
 from plugins.builtin import builtin_plugins
-from tests.support import TEST_MASTER_KEY, seed_authenticated_client
+from tests.support import seed_authenticated_client
 
 
 def test_multi_user_storage_settings_learning_preferences_and_403_isolation(
@@ -19,7 +19,6 @@ def test_multi_user_storage_settings_learning_preferences_and_403_isolation(
 ) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
-        master_key=TEST_MASTER_KEY,
         cookie_secure=False,
     )
     rt = build_runtime(cfg, plugins=builtin_plugins(cfg))
@@ -221,7 +220,6 @@ def test_multi_user_storage_settings_learning_preferences_and_403_isolation(
 def test_websocket_events_isolated_per_user(tmp_path: Path) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
-        master_key=TEST_MASTER_KEY,
         cookie_secure=False,
     )
     rt = build_runtime(cfg)

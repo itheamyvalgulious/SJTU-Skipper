@@ -172,9 +172,6 @@ def plugin_context(tmp_path, plugin_id, *, services=None, llm=None):
     )
 
 
-TEST_MASTER_KEY = "skipper-test-master-key-32-bytes!!"
-
-
 def seed_authenticated_client(
     runtime: Any,
     client: Any,
@@ -191,17 +188,12 @@ def seed_authenticated_client(
 
     from core.auth import SESSION_COOKIE_NAME, hash_session_token
 
-    auth = runtime.require_auth()
-    encrypted = (
-        auth.secret_box.encrypt(canvas_token, aad=f"canvas:{canvas_user_id}")
-        if canvas_token
-        else ""
-    )
+    auth = runtime.auth
     user = runtime.central_db.upsert_canvas_user(
         canvas_user_id,
         login_id=login_id,
         display_name=display_name,
-        encrypted_token=encrypted,
+        canvas_token=canvas_token,
         initial_stt=runtime.config.initial_stt_credits,
         initial_llm=runtime.config.initial_llm_credits,
         is_admin=is_admin,

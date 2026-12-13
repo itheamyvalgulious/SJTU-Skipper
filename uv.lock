@@ -1203,7 +1203,6 @@ source = { editable = "." }
 dependencies = [
     { name = "av" },
     { name = "beautifulsoup4" },
-    { name = "cryptography" },
     { name = "fastapi" },
     { name = "google-auth" },
     { name = "httpx2" },
@@ -1235,7 +1234,6 @@ ui-test = [
 requires-dist = [
     { name = "av" },
     { name = "beautifulsoup4", specifier = ">=4.12,<5.0" },
-    { name = "cryptography", specifier = ">=43.0,<60.0" },
     { name = "fastapi", specifier = ">=0.115,<1.0" },
     { name = "google-auth", specifier = ">=2.20,<3.0" },
     { name = "httpx2", specifier = ">=2.16.2,<3.0" },

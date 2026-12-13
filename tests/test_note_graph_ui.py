@@ -22,7 +22,7 @@ from plugins.llm_core import plugin as llm_plugin
 from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
 from plugins.settings import SettingsPlugin
-from tests.support import TEST_MASTER_KEY, FakeLLM, seed_authenticated_client
+from tests.support import FakeLLM, seed_authenticated_client
 from tests.test_integration import AgentFixture
 from tests.test_llm_catalog import ConfigurationRuntime
 from tests.test_note_worker import WritingAgent
@@ -134,7 +134,7 @@ def draft(tmp_path, reader_page):
     writer = GraphWriter()
     agent.agent = writer
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         llm=FakeLLM(),
         plugins=[SettingsPlugin(), agent, ReaderPlugin(), NotesPlugin()],
     )
@@ -335,7 +335,7 @@ def logs(tmp_path, reader_page):
         {"main": "ask_research", "review": "note_review"},
     )
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         llm=FakeLLM(),
         plugins=[SettingsPlugin(), plugin, ReaderPlugin(), NotesPlugin()],
     )
@@ -574,7 +574,7 @@ def test_assistant_role(reader_page, tmp_path, monkeypatch):
     page = reader_page
     monkeypatch.setattr(llm_plugin, "RuntimeClient", ConfigurationRuntime)
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, master_key=TEST_MASTER_KEY, cookie_secure=False),
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
         plugins=[SettingsPlugin(), llm_plugin.LLMPlugin()],
     )
     with _serve(runtime, reader_page) as url:

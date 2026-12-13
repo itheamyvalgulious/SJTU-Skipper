@@ -1,12 +1,9 @@
-"""Authentication service: Canvas Token verification, encrypted storage, sessions, and rate limits."""
+"""Authentication service: Canvas Token verification, token storage, and sessions."""
 
 from __future__ import annotations
 
-import collections
 import hashlib
 import secrets
-import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -20,8 +17,6 @@ from core.db.central import (
 )
 from integrations.sjtu_canvas_assistant.config import _clean_base_url
 
-from .crypto import SecretBox
-
 SESSION_COOKIE_NAME = "skipper_session"
 DEFAULT_CANVAS_BASE_URL = "https://oc.sjtu.edu.cn"
 
@@ -32,13 +27,6 @@ class AuthError(RuntimeError):
     def __init__(self, message: str, *, status_code: int = 401) -> None:
         super().__init__(message)
         self.status_code = status_code
-
-
-class RateLimitError(AuthError):
-    """Raised when login attempts from a client IP exceed the sliding window limit."""
-
-    def __init__(self, message: str = "登录请求过于频繁，请稍后再试。") -> None:
-        super().__init__(message, status_code=429)
 
 
 class ScopeForbiddenError(AuthError):
@@ -122,60 +110,27 @@ def verify_canvas_token_http(
     )
 
 
-class LoginRateLimiter:
-    """Thread-safe per-IP sliding window rate limiter for ``/api/auth/login``."""
-
-    def __init__(self, *, max_attempts: int = 10, window_seconds: float = 60.0) -> None:
-        self.max_attempts = max(1, int(max_attempts))
-        self.window_seconds = max(1.0, float(window_seconds))
-        self._lock = threading.Lock()
-        self._attempts: dict[str, collections.deque[float]] = {}
-
-    def check_and_record(self, ip: str, *, now: float | None = None) -> None:
-        ts = time.monotonic() if now is None else float(now)
-        key = ip or "unknown"
-        cutoff = ts - self.window_seconds
-        with self._lock:
-            dq = self._attempts.setdefault(key, collections.deque())
-            while dq and dq[0] <= cutoff:
-                dq.popleft()
-            if len(dq) >= self.max_attempts:
-                raise RateLimitError()
-            dq.append(ts)
-
-    def reset(self, ip: str | None = None) -> None:
-        with self._lock:
-            if ip is None:
-                self._attempts.clear()
-            else:
-                self._attempts.pop(ip, None)
-
-
 def hash_session_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
 class AuthService:
-    """Coordinates Canvas authentication, secret encryption, sessions, and ownership checks."""
+    """Coordinates Canvas authentication, sessions, and ownership checks."""
 
     def __init__(
         self,
         db: CentralDB,
-        secret_box: SecretBox,
         *,
         verifier: CanvasVerifier | None = None,
-        rate_limiter: LoginRateLimiter | None = None,
         session_ttl_seconds: float = 7 * 86400.0,
         initial_stt_credits: int = DEFAULT_INITIAL_STT_SECONDS,
         initial_llm_credits: int = DEFAULT_INITIAL_LLM_CREDITS,
         default_canvas_base_url: str = DEFAULT_CANVAS_BASE_URL,
     ) -> None:
         self.db = db
-        self.secret_box = secret_box
         self._verifier = verifier or (
             lambda token, base_url: verify_canvas_token_http(token, base_url)
         )
-        self.rate_limiter = rate_limiter or LoginRateLimiter()
         self.session_ttl_seconds = float(session_ttl_seconds)
         self.initial_stt_credits = int(initial_stt_credits)
         self.initial_llm_credits = int(initial_llm_credits)
@@ -183,30 +138,22 @@ class AuthService:
             default_canvas_base_url or DEFAULT_CANVAS_BASE_URL
         )
 
-    def set_verifier(self, verifier: CanvasVerifier) -> None:
-        self._verifier = verifier
-
     def login(
         self,
         canvas_token: str,
         *,
         canvas_base_url: str = "",
-        client_ip: str = "127.0.0.1",
     ) -> tuple[str, dict[str, Any]]:
-        self.rate_limiter.check_and_record(client_ip)
         token = (canvas_token or "").strip()
         if not token:
             raise AuthError("请填写 Canvas Token。", status_code=400)
         base_url = _clean_base_url(canvas_base_url or self.default_canvas_base_url)
         identity = self._verifier(token, base_url)
-        encrypted = self.secret_box.encrypt(
-            token, aad=f"canvas:{identity.canvas_user_id}"
-        )
         user = self.db.upsert_canvas_user(
             identity.canvas_user_id,
             login_id=identity.login_id,
             display_name=identity.display_name,
-            encrypted_token=encrypted,
+            canvas_token=token,
             initial_stt=self.initial_stt_credits,
             initial_llm=self.initial_llm_credits,
         )
@@ -235,16 +182,8 @@ class AuthService:
             return False
         return self.db.delete_session(hash_session_token(raw_token))
 
-    def get_decrypted_canvas_token(self, user_id: str) -> str:
-        user = self.db.get_user(user_id)
-        if user is None:
-            return ""
-        encrypted = self.db.get_encrypted_canvas_token(user_id)
-        if not encrypted:
-            return ""
-        return self.secret_box.decrypt(
-            encrypted, aad=f"canvas:{user['canvas_user_id']}"
-        )
+    def get_canvas_token(self, user_id: str) -> str:
+        return self.db.get_canvas_token(user_id) or ""
 
     def get_user_status(self, user_id: str) -> dict[str, Any]:
         user = self.db.get_user(user_id)
@@ -267,8 +206,6 @@ __all__ = [
     "AuthService",
     "CanvasIdentity",
     "CanvasVerifier",
-    "LoginRateLimiter",
-    "RateLimitError",
     "ScopeForbiddenError",
     "hash_session_token",
     "verify_canvas_token_http",
