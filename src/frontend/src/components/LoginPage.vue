@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { KeyRound, Mail, Send, ShieldCheck } from "@lucide/vue";
+import { KeyRound, Mail, Send } from "@lucide/vue";
 import { computed, onUnmounted, ref } from "vue";
 import { appStore } from "../stores/app";
 import AppButton from "./AppButton.vue";
@@ -196,11 +196,6 @@ onUnmounted(() => {
             :disabled="busy"
           >
         </AppFormField>
-
-        <div class="security-hint">
-          <ShieldCheck :size="16" aria-hidden="true" />
-          <span>令牌采用服务端主密钥对称加密存储，仅用于为您拉取课表与课堂录播。</span>
-        </div>
 
         <AppButton
           type="submit"

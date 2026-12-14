@@ -344,9 +344,7 @@ class SettingsService:
         with self._lock:
             return self._specs.get(key)
 
-    def _all_keys(
-        self, *, scope: Literal["user", "server"] | None = None
-    ) -> list[str]:
+    def _all_keys(self, *, scope: Literal["user", "server"] | None = None) -> list[str]:
         with self._lock:
             all_specs = dict(self._specs)
         declared = [
@@ -375,9 +373,7 @@ class SettingsService:
             ]
             return list(dict.fromkeys([*declared, *extra]))
         extra_server = (
-            self._server_store.keys()
-            if self._server_store is not self._store
-            else []
+            self._server_store.keys() if self._server_store is not self._store else []
         )
         return list(dict.fromkeys([*declared, *self._store.keys(), *extra_server]))
 
@@ -570,7 +566,11 @@ class SettingsService:
                 if key in specs and _values_equal(value, specs[key].default)
             }
             self._store.update(
-                {key: value for key, value in pending_user.items() if key not in defaults_user},
+                {
+                    key: value
+                    for key, value in pending_user.items()
+                    if key not in defaults_user
+                },
                 delete_keys=defaults_user,
             )
         if pending_server:

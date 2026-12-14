@@ -18,7 +18,7 @@ def test_config_yaml_server_panel_scope_separation_and_platform_llm(
     cfg_file.write_text(
         f"""
 server:
-  data_dir: "{tmp_path / 'data'}"
+  data_dir: "{tmp_path / "data"}"
   enable_stt: true
   enable_vlm: false
   enable_notes: false
@@ -70,14 +70,14 @@ user_defaults:
         ):
             # Student logs in via Canvas
             assert (
-                stu_client.post("/api/auth/login", json={"canvas_token": "tok"}).status_code
+                stu_client.post(
+                    "/api/auth/login", json={"canvas_token": "tok"}
+                ).status_code
                 == 200
             )
             user_settings = stu_client.get("/api/settings").json()
             user_keys = {
-                item["key"]
-                for g in user_settings["groups"]
-                for item in g["items"]
+                item["key"] for g in user_settings["groups"] for item in g["items"]
             }
             assert user_settings["values"]["stt.language"] == "English"
             # Server-scoped settings must not leak into user settings
@@ -140,9 +140,7 @@ user_defaults:
             assert srv_put.status_code == 200
             assert srv_put.json()["values"]["pool.llm"] == 24
             assert srv_put.json()["values"]["prepare.video_fps"] == 2.5
-            llm_pool = next(
-                p for p in rt.scheduler.list_pools() if p["id"] == "llm"
-            )
+            llm_pool = next(p for p in rt.scheduler.list_pools() if p["id"] == "llm")
             assert llm_pool["limit"] == 24
 
             # Platform LLM loaded from config.yaml (models.sjtu.edu.cn)

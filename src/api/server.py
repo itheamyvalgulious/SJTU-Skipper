@@ -896,7 +896,9 @@ def create_app(runtime: Runtime) -> FastAPI:
     @app.put("/api/settings", response_model=SettingsResponse)
     def settings_put(req: SettingsUpdateRequest) -> Any:
         try:
-            _call(_service(runtime, "settings"), "update_values", req.values, scope="user")
+            _call(
+                _service(runtime, "settings"), "update_values", req.values, scope="user"
+            )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         return settings_get()

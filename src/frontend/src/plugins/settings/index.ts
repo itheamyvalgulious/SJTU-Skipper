@@ -8,17 +8,18 @@ const plugin: FrontendPlugin = {
   setup(context) {
     context.registerPage({
       id: "settings",
-      title: "设置",
+      title: "应用设置",
       icon: Settings,
       component: SettingsPage,
-      menu: "personalize",
+      menu: "settings",
     });
     context.registerCommand({
       id: "settings.open",
-      title: "打开设置",
+      title: "打开应用设置",
       icon: Settings,
       description: "配置媒体来源、模型和处理选项．",
-      run: () => appStore.openPage({ id: "settings", title: "设置", kind: "settings", props: {} }),
+      run: () =>
+        appStore.openPage({ id: "settings", title: "应用设置", kind: "settings", props: {} }),
     });
   },
 };

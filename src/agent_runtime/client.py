@@ -343,7 +343,9 @@ class RuntimeClient:
         path = self._auth_json_path()
         if path.is_file():
             try:
-                return dict((json.loads(path.read_text("utf-8")) or {}).get("llm") or {})
+                return dict(
+                    (json.loads(path.read_text("utf-8")) or {}).get("llm") or {}
+                )
             except (OSError, ValueError):
                 return {}
         return {}
@@ -353,13 +355,19 @@ class RuntimeClient:
     ) -> tuple[dict[str, Any], dict[str, str], str]:
         pid = str(cfg.get("provider_id") or "platform").strip() or "platform"
         base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
-        api = str(cfg.get("api") or "openai-completions").strip() or "openai-completions"
+        api = (
+            str(cfg.get("api") or "openai-completions").strip() or "openai-completions"
+        )
         api_key = str(cfg.get("api_key") or "").strip()
         raw_models = cfg.get("models")
         models_list = deepcopy(list(raw_models)) if isinstance(raw_models, list) else []
         raw_roles = cfg.get("roles")
         roles = (
-            {str(k): str(v) for k, v in raw_roles.items() if str(k).strip() and str(v).strip()}
+            {
+                str(k): str(v)
+                for k, v in raw_roles.items()
+                if str(k).strip() and str(v).strip()
+            }
             if isinstance(raw_roles, Mapping)
             else {}
         )
@@ -447,9 +455,7 @@ class RuntimeClient:
             prev_pid = str(self._platform_llm_config.get("provider_id") or "").strip()
         providers = dict(models.get("providers") or {})
         resolved_pid = (
-            (provider_id or "").strip()
-            or prev_pid
-            or next(iter(providers), "platform")
+            (provider_id or "").strip() or prev_pid or next(iter(providers), "platform")
         )
         resolved_key = prev_key if api_key is None else str(api_key).strip()
         pfile.write_text(
@@ -474,7 +480,8 @@ class RuntimeClient:
         pdef = dict(providers.get(pid) or {})
         creds = self._load_saved_credentials()
         has_cred = bool(rec.get("api_key")) or bool(
-            isinstance(creds.get(pid), Mapping) and str(creds[pid].get("key") or "").strip()
+            isinstance(creds.get(pid), Mapping)
+            and str(creds[pid].get("key") or "").strip()
         )
         return {
             "provider_id": pid,
@@ -488,19 +495,30 @@ class RuntimeClient:
     def update_platform_llm(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         rec = self._load_platform_llm_record()
         providers = deepcopy(dict((rec["models"] or {}).get("providers") or {}))
-        pid = str(payload.get("provider_id") or rec.get("provider_id") or "platform").strip() or "platform"
+        pid = (
+            str(
+                payload.get("provider_id") or rec.get("provider_id") or "platform"
+            ).strip()
+            or "platform"
+        )
         current_pdef = dict(providers.get(pid) or {})
         raw_models = payload.get("models")
-        if isinstance(raw_models, Mapping) and isinstance(raw_models.get("providers"), Mapping):
+        if isinstance(raw_models, Mapping) and isinstance(
+            raw_models.get("providers"), Mapping
+        ):
             next_models = deepcopy(dict(raw_models))
         else:
             next_pdef = {
                 **current_pdef,
                 "baseUrl": str(
                     payload.get("base_url") or current_pdef.get("baseUrl") or ""
-                ).strip().rstrip("/"),
+                )
+                .strip()
+                .rstrip("/"),
                 "api": str(
-                    payload.get("api") or current_pdef.get("api") or "openai-completions"
+                    payload.get("api")
+                    or current_pdef.get("api")
+                    or "openai-completions"
                 ).strip(),
                 "auth": str(current_pdef.get("auth") or "apiKey"),
                 "models": deepcopy(
@@ -517,7 +535,11 @@ class RuntimeClient:
             next_models = {"providers": providers}
         raw_roles = payload.get("roles")
         next_roles = (
-            {str(k): str(v) for k, v in raw_roles.items() if str(k).strip() and str(v).strip()}
+            {
+                str(k): str(v)
+                for k, v in raw_roles.items()
+                if str(k).strip() and str(v).strip()
+            }
             if isinstance(raw_roles, Mapping)
             else dict(rec["roles"])
         )

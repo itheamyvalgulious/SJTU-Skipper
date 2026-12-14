@@ -165,10 +165,16 @@ async function fetchFeed(classId: string, kind: "stt" | "vlm"): Promise<void> {
   feedLoading.value.add(fKey);
   try {
     if (kind === "stt") {
-      const res = await requestJson<SttFeedResponse>("GET", `/api/stt/${encodeURIComponent(classId)}`);
+      const res = await requestJson<SttFeedResponse>(
+        "GET",
+        `/api/stt/${encodeURIComponent(classId)}`,
+      );
       sttFeeds.value[classId] = res.entries ?? res.items ?? [];
     } else {
-      const res = await requestJson<VlmFeedResponse>("GET", `/api/vlm/${encodeURIComponent(classId)}`);
+      const res = await requestJson<VlmFeedResponse>(
+        "GET",
+        `/api/vlm/${encodeURIComponent(classId)}`,
+      );
       vlmFeeds.value[classId] = res.entries ?? res.items ?? [];
     }
   } catch {
@@ -195,7 +201,8 @@ function stepOutputEntries(
   step: StepDetail,
 ): { start: number; end: number; text: string }[] {
   if (bucketId !== "stt" && bucketId !== "vlm") return [];
-  const entries = bucketId === "stt" ? sttFeeds.value[classId] ?? [] : vlmFeeds.value[classId] ?? [];
+  const entries =
+    bucketId === "stt" ? (sttFeeds.value[classId] ?? []) : (vlmFeeds.value[classId] ?? []);
   if (!entries.length) return [];
   if (bucketId === "vlm") {
     const byStep = (entries as BoardEntry[]).filter((entry) => entry.step_id === step.id);
@@ -309,11 +316,7 @@ useViewUpdates(
     <section aria-label="任务阶段" class="phases">
       <h2>阶段</h2>
       <p v-if="!phases.length">暂无任务．选择课次或课程后开始处理．</p>
-      <article
-        v-for="(phase, index) in phases"
-        :key="phaseDomKey(phase)"
-        class="phase"
-      >
+      <article v-for="(phase, index) in phases" :key="phaseDomKey(phase)" class="phase">
         <header>
           <div>
             <strong>{{ phase.meta.title || phase.phase }}</strong
@@ -419,7 +422,10 @@ useViewUpdates(
                 </div>
                 <p v-if="step.error" class="error">{{ step.error }}</p>
                 <div
-                  v-if="(bucket.id === 'stt' || bucket.id === 'vlm') && stepOutputEntries(phaseId(phase), bucket.id, step).length"
+                  v-if="
+                    (bucket.id === 'stt' || bucket.id === 'vlm') &&
+                    stepOutputEntries(phaseId(phase), bucket.id, step).length
+                  "
                   class="step-feed-output"
                   data-testid="step-feed-output"
                 >
@@ -428,15 +434,23 @@ useViewUpdates(
                     :key="`${step.id}:${eIdx}`"
                     class="feed-line"
                   >
-                    <span class="feed-ts">[{{ formatClock(entry.start) }}–{{ formatClock(entry.end) }}]</span>
+                    <span class="feed-ts"
+                      >[{{ formatClock(entry.start) }}–{{ formatClock(entry.end) }}]</span
+                    >
                     <span class="feed-text">{{ entry.text }}</span>
                   </div>
                 </div>
                 <p
-                  v-else-if="(bucket.id === 'stt' || bucket.id === 'vlm') && step.state === 'completed'"
+                  v-else-if="
+                    (bucket.id === 'stt' || bucket.id === 'vlm') && step.state === 'completed'
+                  "
                   class="step-feed-empty"
                 >
-                  {{ feedLoading.has(`${bucket.id}:${phaseId(phase)}`) ? "正在加载识别文字…" : "暂无识别文字输出．" }}
+                  {{
+                    feedLoading.has(`${bucket.id}:${phaseId(phase)}`)
+                      ? "正在加载识别文字…"
+                      : "暂无识别文字输出．"
+                  }}
                 </p>
               </li>
             </ul>

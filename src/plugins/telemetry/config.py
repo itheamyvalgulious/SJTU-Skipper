@@ -81,13 +81,10 @@ class TelemetryConfig:
         endpoint = str(section.get("endpoint") or "http://127.0.0.1:4318").strip()
         enabled = _parse_bool(section.get("enabled"), False)
         service_name = (
-            str(section.get("service_name") or "sjtu-skipper").strip()
-            or "sjtu-skipper"
+            str(section.get("service_name") or "sjtu-skipper").strip() or "sjtu-skipper"
         )
         headers = parse_headers(section.get("headers") or {})
-        traces = _parse_bool(
-            section.get("traces", section.get("traces_enabled")), True
-        )
+        traces = _parse_bool(section.get("traces", section.get("traces_enabled")), True)
         metrics = _parse_bool(
             section.get("metrics", section.get("metrics_enabled")), True
         )

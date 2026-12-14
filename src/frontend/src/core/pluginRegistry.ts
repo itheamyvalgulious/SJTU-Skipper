@@ -20,7 +20,7 @@ export interface PageRegistration {
   title: string;
   icon: Component;
   component: Component;
-  menu?: "course" | "view" | "personalize" | "debug";
+  menu?: "course" | "view" | "settings" | "debug";
 }
 
 export interface CommandRegistration {

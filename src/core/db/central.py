@@ -150,7 +150,9 @@ class CentralDB:
             }
             if "auth_mode" not in columns:
                 conn.execute(
-                    text("ALTER TABLE users ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'canvas'")
+                    text(
+                        "ALTER TABLE users ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'canvas'"
+                    )
                 )
             if "canvas_base_url" not in columns:
                 conn.execute(
@@ -333,7 +335,9 @@ class CentralDB:
                     )
             else:
                 user.login_id = normalized
-                user.display_name = display_name.strip() or user.display_name or default_name
+                user.display_name = (
+                    display_name.strip() or user.display_name or default_name
+                )
                 user.auth_mode = "email"
                 if is_admin is not None:
                     user.is_admin = bool(is_admin)
@@ -402,6 +406,7 @@ class CentralDB:
                 delete(_EmailVerification).where(_EmailVerification.email == normalized)
             )
             return res.rowcount > 0
+
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with transaction(self._engine) as session:
             user = session.get(_User, str(user_id))

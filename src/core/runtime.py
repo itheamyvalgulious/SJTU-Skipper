@@ -12,7 +12,13 @@ from typing import Any
 from config import AppConfig
 
 from .agent_types import IPCMethod
-from .auth import AuthService, CanvasVerifier, EmailSender, SmtpConfig, build_smtp_sender
+from .auth import (
+    AuthService,
+    CanvasVerifier,
+    EmailSender,
+    SmtpConfig,
+    build_smtp_sender,
+)
 from .context import get_current_user_id
 from .db import CentralDB
 from .events import Clock, EventBus

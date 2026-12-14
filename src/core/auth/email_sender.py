@@ -86,7 +86,9 @@ def build_smtp_sender(config: SmtpConfig) -> EmailSender:
                     smtp.send_message(msg)
         except (OSError, smtplib.SMTPException) as exc:
             logger.exception("Failed to send verification email to %s", to_email)
-            raise AuthError("验证码邮件发送失败，请稍后重试。", status_code=502) from exc
+            raise AuthError(
+                "验证码邮件发送失败，请稍后重试。", status_code=502
+            ) from exc
 
     return _send
 

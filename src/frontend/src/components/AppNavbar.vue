@@ -42,7 +42,7 @@ const themeOptions = [
 const menuGroups = [
   { id: "course", title: "课程" },
   { id: "view", title: "视图" },
-  { id: "personalize", title: "个性化" },
+  { id: "settings", title: "设置" },
   { id: "debug", title: "调试" },
 ] as const;
 

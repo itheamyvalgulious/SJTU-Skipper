@@ -13,6 +13,7 @@ from core.runtime import build_runtime
 from plugins.builtin import builtin_plugins
 from plugins.input.plugin import InputPlugin
 
+
 def _make_email_app(
     tmp_path: Path,
     *,
@@ -79,7 +80,10 @@ def test_email_domain_validation_and_code_login_flow(tmp_path: Path) -> None:
             # Wrong code fails with 401
             wrong_login = client.post(
                 "/api/auth/email/login",
-                json={"email": "alice.zhang@sjtu.edu.cn", "code": "000000" if code != "000000" else "111111"},
+                json={
+                    "email": "alice.zhang@sjtu.edu.cn",
+                    "code": "000000" if code != "000000" else "111111",
+                },
             )
             assert wrong_login.status_code == 401
 
@@ -143,7 +147,9 @@ def test_email_code_attempt_lockout(tmp_path: Path) -> None:
         rt.stop()
 
 
-def test_smtp_sender_unconfigured_and_dev_mode(caplog: pytest.LogCaptureFixture) -> None:
+def test_smtp_sender_unconfigured_and_dev_mode(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     from core.auth import AuthError
 
     strict_sender = build_smtp_sender(SmtpConfig(host="", dev_mode=False))
@@ -262,7 +268,9 @@ def test_email_mode_default_course_upload_manual_and_delete(
             tree4 = client.get("/api/input/tree").json()
             assert len(tree4["tree"]) == 1
             assert tree4["tree"][0]["course_id"] == default_cid
-            assert [c["id"] for c in tree4["tree"][0]["children"]] == [up2.json()["class_id"]]
+            assert [c["id"] for c in tree4["tree"][0]["children"]] == [
+                up2.json()["class_id"]
+            ]
     finally:
         rt.stop()
 
@@ -400,7 +408,9 @@ def test_legacy_users_table_migrates_canvas_base_url(tmp_path: Path) -> None:
         assert email_user["login_id"] == "alice@sjtu.edu.cn"
 
         verify_conn = sqlite3.connect(db_path)
-        cols = [r[1] for r in verify_conn.execute("PRAGMA table_info(users)").fetchall()]
+        cols = [
+            r[1] for r in verify_conn.execute("PRAGMA table_info(users)").fetchall()
+        ]
         assert "canvas_base_url" in cols
         assert "auth_mode" in cols
         row = verify_conn.execute(

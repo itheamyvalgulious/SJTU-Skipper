@@ -21,7 +21,13 @@ import {
   fetchContent,
   preferredDocument,
 } from "./documents";
-const props = defineProps<{ pageId: string; classId?: string; courseId?: string; scopeKind?: "class" | "course"; activeKey?: string }>();
+const props = defineProps<{
+  pageId: string;
+  classId?: string;
+  courseId?: string;
+  scopeKind?: "class" | "course";
+  activeKey?: string;
+}>();
 const currentToc = ref<TocEntry[]>([]);
 const isActive = computed(() => appStore.state.activePageId === props.pageId);
 const isFullscreen = ref(false);
@@ -47,8 +53,14 @@ const selectedBlock = shallowRef<Element | null>(null);
 const editorTarget = shallowRef<HTMLElement | null>(null);
 
 type DocumentItem = DocEntry;
-const effectiveScopeKind = computed<"class" | "course">(() => props.scopeKind === "course" || (!props.classId && Boolean(props.courseId)) ? "course" : "class");
-const classId = computed(() => (effectiveScopeKind.value === "course" ? props.courseId || props.classId || "" : props.classId ?? appStore.state.selectedClassId));
+const effectiveScopeKind = computed<"class" | "course">(() =>
+  props.scopeKind === "course" || (!props.classId && Boolean(props.courseId)) ? "course" : "class",
+);
+const classId = computed(() =>
+  effectiveScopeKind.value === "course"
+    ? props.courseId || props.classId || ""
+    : (props.classId ?? appStore.state.selectedClassId),
+);
 const visualOnly = ref(false);
 const documents = ref<DocumentItem[]>([]);
 const selectedPath = ref("");
@@ -342,7 +354,9 @@ onUnmounted(() => {
         :disabled="!selectedGroup"
         aria-label="选择笔记类别"
       />
-      <span v-if="visualOnly" class="visual-only-chip" data-testid="reader-visual-only">仅画面（STT 额度不足/未启用）</span>
+      <span v-if="visualOnly" class="visual-only-chip" data-testid="reader-visual-only"
+        >仅画面（STT 额度不足/未启用）</span
+      >
       <AppButton
         type="button"
         variant="text"

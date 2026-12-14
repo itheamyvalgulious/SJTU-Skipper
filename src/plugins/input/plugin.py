@@ -154,9 +154,7 @@ class InputPlugin(Plugin):
         user = db.get_user(uid)
         if not user:
             return None
-        name = str(
-            user.get("display_name") or user.get("login_id") or uid
-        ).strip()
+        name = str(user.get("display_name") or user.get("login_id") or uid).strip()
         return f"default-{uid}", f"用户{name}的课程"
 
     def _default_course_state_path(self, uid: str) -> Path:
@@ -592,9 +590,7 @@ class InputPlugin(Plugin):
             db.delete_scope(uid, "course", cid_str)
         self._set_default_course_deleted(uid, True)
         with st.lock:
-            st.tree = [
-                node for node in st.tree if node.get("course_id") != cid_str
-            ]
+            st.tree = [node for node in st.tree if node.get("course_id") != cid_str]
         return {
             "ok": True,
             "course_id": cid_str,
