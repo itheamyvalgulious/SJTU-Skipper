@@ -10,14 +10,15 @@ from fastapi.testclient import TestClient
 from api.server import create_app
 from config import load_config
 from core.runtime import build_runtime
+from plugins.builtin import builtin_plugins
 from tests.support import FakeLLM, seed_authenticated_client
 
 
 @pytest.fixture
 def client(tmp_path):
-    cfg = load_config(data_dir=tmp_path)
+    cfg = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
     cfg.cookie_secure = False
-    runtime = build_runtime(cfg, plugins=[], llm=FakeLLM())
+    runtime = build_runtime(cfg, plugins=builtin_plugins(cfg), llm=FakeLLM())
     with TestClient(create_app(runtime)) as test_client:
         seed_authenticated_client(runtime, test_client)
         yield test_client, cfg
@@ -40,9 +41,9 @@ def test_media_relay_rejects_foreign_hosts(client) -> None:
 
 
 def test_media_relay_forwards_range(tmp_path: Path) -> None:
-    cfg = load_config(data_dir=tmp_path)
+    cfg = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
     cfg.cookie_secure = False
-    runtime = build_runtime(cfg, plugins=[], llm=FakeLLM())
+    runtime = build_runtime(cfg, plugins=builtin_plugins(cfg), llm=FakeLLM())
     app = create_app(runtime)
     seen: dict[str, Any] = {}
 

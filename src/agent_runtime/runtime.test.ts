@@ -820,6 +820,26 @@ async function localRuntime(
   };
 }
 
+test("session usage excludes prior runs", async () => {
+  const fixture = await localRuntime(() => sse(modelText("OK", reportedUsage)));
+  const emit = () => {};
+  try {
+    await fixture.runtime.dispatch(IpcMethod.CREATE_SESSION, { id: "usage" }, emit);
+    const run = () =>
+      fixture.runtime.dispatch(IpcMethod.RUN, { session_id: "usage", instruction: "next" }, emit);
+    const first = await run();
+    expect(first.total_tokens).toBeGreaterThan(0);
+    expect(await run()).toMatchObject({
+      total_tokens: first.total_tokens,
+      input_tokens: first.input_tokens,
+      output_tokens: first.output_tokens,
+      cache_read_tokens: first.cache_read_tokens,
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("configured instructions remain ordered user messages", async () => {
   const requests: ModelRequest[] = [];
   const fixture = await localRuntime((body) => {
@@ -1574,6 +1594,11 @@ test("a group keeps its user models across configuration changes", async () => {
       emit,
     );
     await runtime.dispatch(IpcMethod.CONFIGURE, definitions, emit);
+    await runtime.dispatch(
+      IpcMethod.ROLES_SYNC,
+      { roles: [], selectors: { default: definitions.roles.default } },
+      emit,
+    );
     await runtime.dispatch(IpcMethod.RUN, { session_id: "draft", instruction: "WRITE_TASK" }, emit);
     expect(fixture.requests.WRITE_TASK[0].model).toBe("writer");
     expect(fixture.requests.CHILD_TASK[0].model).toBe("helper");

@@ -6,7 +6,8 @@ import PrepareProgress from "./PrepareProgress.vue";
 const props = defineProps<{ classId: string }>();
 const prepare = computed(() =>
   appStore.state.schedulerState.phases.find(
-    (phase) => phase.class_id === props.classId && phase.phase === "prepare",
+    (phase) =>
+      phase.scope.kind === "class" && phase.scope.id === props.classId && phase.phase === "prepare",
   ),
 );
 </script>

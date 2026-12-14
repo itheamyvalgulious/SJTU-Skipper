@@ -1,5 +1,6 @@
 import pytest
 
+from core.context import user_context
 from core.scheduler import PhaseDep
 from plugins.notes.pipeline import NotesPipeline
 from plugins.settings import SettingsService, SettingsStore
@@ -20,12 +21,18 @@ def test_notes_settings_save_and_validate_modes(tmp_path):
             "notes.chunks_enabled": False,
             "notes.generation_mode": "abstract",
             "notes.supplement_level": "none",
-            "notes.review_max_rounds": 3,
+            "notes.review_max_rounds": 2,
             "notes.system_prompt": "Writer instructions",
         }
         settings.update_values(values)
         saved = SettingsStore(tmp_path / "settings.json")
-        assert {key: saved.get(key) for key in values} == values
+        assert {key: settings.get(key) for key in values} == values
+        assert saved.to_dict() == {
+            key: value
+            for key, value in values.items()
+            if settings.get_spec(key).scope == "user"
+            and value != settings.get_spec(key).default
+        }
         for key, value in [
             ("notes.generation_mode", "detailed"),
             ("notes.supplement_level", "mentioned"),
@@ -66,6 +73,7 @@ def test_note_settings_hide_disabled_subsettings(tmp_path):
         pipeline.teardown()
 
 
+@user_context("student")
 def test_note_plan_declares_prepare_output_ownership(note_env):
     pipeline, ctx, _, _ = note_env
     prepare = ctx.scheduler.create_phase("lecture", "prepare", ())

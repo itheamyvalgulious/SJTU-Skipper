@@ -110,14 +110,17 @@ class VLMPlugin(Plugin):
         data, features, name = prepared
         if ctx.is_cancelled():
             return None
-        workspace = PhaseWorkspace(self._ctx.data_dir, ctx.class_id, "prepare")
-        hints = read_log(workspace.resolve("transcript.jsonl"))
-        if not hints:
+        workspace = PhaseWorkspace(
+            self._ctx.data_dir, ctx.class_id, "prepare", user_id=ctx.user_id
+        )
+        transcript = workspace.resolve("transcript.jsonl")
+        hints = read_log(transcript)
+        if not transcript.is_file():
             for filename in workspace.resolve("stt").glob("*.jsonl"):
                 hints.extend(read_log(filename))
         hints.sort(key=lambda row: float(row.get("start") or 0))
         hint = "\n".join(
-            row["text"]
+            str(row.get("text") or "")
             for row in hints
             if start - 60 <= float(row.get("start") or 0) < start
         )[-500:]
@@ -140,9 +143,11 @@ class VLMPlugin(Plugin):
         manual_quota = quota is not None and not getattr(
             self._llm, "_handles_quota", False
         )
-        if manual_quota:
-            quota.precheck_llm(user_id=ctx.user_id)
         try:
+            if manual_quota:
+                quota.precheck_llm(user_id=ctx.user_id)
+            if ctx.is_cancelled():
+                return None
             response = self._llm.call(
                 IPCMethod.GENERATE,
                 role="board_recognition",
@@ -378,8 +383,9 @@ class VLMPlugin(Plugin):
 
     def get_feed(self, class_id: str) -> dict[str, Any]:
         workspace = PhaseWorkspace(self._ctx.data_dir, class_id, "prepare")
-        records = read_log(workspace.resolve("visual.jsonl"))
-        if not records:
+        visual = workspace.resolve("visual.jsonl")
+        records = read_log(visual)
+        if not visual.is_file():
             for name in workspace.list_files():
                 if name.startswith("vlm/") and name.endswith(".jsonl"):
                     records.extend(read_log(workspace.resolve(name)))

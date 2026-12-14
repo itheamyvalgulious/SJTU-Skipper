@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from api.server import create_app
 from config import AppConfig
+from core.context import user_context
 from core.runtime import build_runtime
 from integrations.sjtu_canvas import InputError, SJTUCatalog
 from plugins.input import InputPlugin
@@ -147,7 +148,6 @@ def test_expansion_loads_only_selected_course_and_relevant_lives(course_api, tmp
 
 
 def test_course_state_is_per_user(course_api):
-    from core.context import user_context
 
     api = course_api
     first = _expand(api)
@@ -435,6 +435,7 @@ def test_start_publishes_before_blocked_media_work(
 
 
 @pytest.mark.parametrize("kind", ["live", "recording", "local", "empty"])
+@user_context("student")
 def test_media_parts_preserve_each_view(tmp_path, kind):
     plugin = InputPlugin()
     plugin._settings = FakeSettings(specs=_INPUT_SETTINGS)

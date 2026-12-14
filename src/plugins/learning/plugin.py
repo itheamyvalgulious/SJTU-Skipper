@@ -104,6 +104,8 @@ class LearningPlugin(Plugin):
         keywords: Sequence[str] = (),
         limit: int = 5,
     ) -> list[dict[str, Any]]:
+        if type(limit) is not int or limit < 1:
+            raise LearningError("搜索结果数量必须是正整数．")
         store = self.store
         generation = store.begin_search()
         if generation is None:
@@ -117,7 +119,7 @@ class LearningPlugin(Plugin):
             return [_result(records[idx], float(scores[idx])) for idx in order]
 
         config = self._embedding_settings.optional_snapshot()
-        if config is None:
+        if config is None or not query.strip():
             return keyword_results()
 
         try:

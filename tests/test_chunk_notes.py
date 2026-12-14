@@ -1,6 +1,7 @@
 import json
 
 from core.class_material import render
+from core.context import user_context
 from core.scheduler import (
     FileSpec,
     GroupChannel,
@@ -12,6 +13,7 @@ from core.scheduler.models import CancellationEvent
 from plugins.notes.prompts import NOTE_HEADERS
 
 
+@user_context("student")
 def test_chunk_publishes_separate_files_with_bounded_sources(
     note_env, tmp_path, monkeypatch
 ):
@@ -79,6 +81,7 @@ def test_chunk_publishes_separate_files_with_bounded_sources(
         )
 
 
+@user_context("student")
 def test_empty_chunk_does_not_call_agent(note_env, tmp_path):
     pipeline, _, agent, _ = note_env
     group = pipeline.chunk_group(0, 0, 60, 0, (), ())
@@ -103,6 +106,7 @@ def test_empty_chunk_does_not_call_agent(note_env, tmp_path):
             assert workspace.path(f"chunks/0000/{name}").read_text() == header
 
 
+@user_context("student")
 def test_crossing_transcript_is_context_not_duplicate_core(
     note_env, tmp_path, monkeypatch
 ):
@@ -149,6 +153,7 @@ def test_crossing_transcript_is_context_not_duplicate_core(
     assert [row["start"] for row in rendered[2]] == [55]
 
 
+@user_context("student")
 def test_recognition_gap_is_visible_in_note_source(note_env, tmp_path, monkeypatch):
     pipeline, _, _, _ = note_env
     rendered = []

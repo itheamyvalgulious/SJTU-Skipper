@@ -28,6 +28,7 @@ const levelLabels: Record<string, string> = {
   proficient: "能独立运用",
 };
 async function run(action: () => Promise<void>): Promise<void> {
+  if (busy.value) return;
   busy.value = true;
   error.value = "";
   try {
@@ -45,15 +46,20 @@ async function rebuild(): Promise<void> {
     await search();
   });
 }
+let searchRequest = 0;
 async function search(): Promise<void> {
   if (!appStore.can("learning.record.read")) return;
+  const current = ++searchRequest;
   try {
-    rows.value = await requestJson<Assessment[]>(
+    const result = await requestJson<Assessment[]>(
       "GET",
       `/api/learning?q=${encodeURIComponent(query.value)}`,
     );
+    if (current !== searchRequest) return;
+    rows.value = result;
     error.value = "";
   } catch (e) {
+    if (current !== searchRequest) return;
     error.value = e instanceof Error ? e.message : String(e);
   }
 }

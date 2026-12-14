@@ -13,14 +13,14 @@ from typing import Any
 from agent_runtime.client import RuntimeClient
 from core.agent_types import IPCMethod, RuntimeFrameType
 from core.byok import (
+    USE_PERSONAL_LLM,
     assert_provider_id_allowed,
     assert_selector_allowed,
-    namespace_provider_id,
-    split_selector_thinking,
 )
 from core.context import require_user_id
 from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
+from core.settings_spec import SettingsSpec, SettingType
 from integrations.opencode_go import (
     OpenCodeGoError,
     poll_device_token,
@@ -176,6 +176,16 @@ class LLMPlugin(Plugin):
     def setup(self, ctx: PluginContext) -> None:
         self._ctx = ctx
         self._settings = ctx.require("settings")
+        self._settings.register(
+            SettingsSpec(
+                key=USE_PERSONAL_LLM,
+                label="使用个人模型配置",
+                type=SettingType.BOOL,
+                default=False,
+                group="LLM",
+            ),
+            plugin_id=self.id,
+        )
         ctx.scheduler.register_pool(self.id, "llm", "LLM", default_limit=32)
         self._telemetry = ctx.service("telemetry")
         app_cfg = ctx.service("app_config")
@@ -194,7 +204,7 @@ class LLMPlugin(Plugin):
         ctx.register_service("llm", service)
 
     def catalog(self) -> dict[str, Any]:
-        result = self._call(IPCMethod.CATALOG)
+        result = self._call(IPCMethod.CATALOG, editing=True)
         if (
             self._ctx
             and self._ctx.can("admin.panel.open")
@@ -224,7 +234,7 @@ class LLMPlugin(Plugin):
             if "baseUrl" in definition:
                 definition["base_url"] = definition.pop("baseUrl")
             return self._call(IPCMethod.PROVIDER_SET, id=provider, **definition)
-        catalog = self._call(IPCMethod.CATALOG)
+        catalog = self._call(IPCMethod.CATALOG, editing=True)
         current = catalog["definitions"]["models"]["providers"].get(provider, {})
         return self._call(
             IPCMethod.PROVIDER_SET, id=provider, definition={**current, **definition}
@@ -292,51 +302,6 @@ class LLMPlugin(Plugin):
     def _quota(self) -> Any:
         return self._ctx.service("quota") if self._ctx is not None else None
 
-    def _is_byok_for_user(
-        self, uid: str, *, role: str = "", provider_or_model: str = ""
-    ) -> bool:
-        target = provider_or_model.strip()
-        if role:
-            if self._runtime is None:
-                raise RuntimeError("The LLM runtime is unavailable")
-            selectors = self._settings.get("llm.roles", user_id=uid) or {}
-            defaults = {
-                item["id"]: item.get("default_selector", "@default")
-                for item in self._runtime.list_roles()
-            }
-            seen: set[str] = set()
-            while role not in seen:
-                seen.add(role)
-                selector = selectors.get(role, defaults.get(role, "@default"))
-                target, _ = split_selector_thinking(selector.split(",", 1)[0])
-                if target == "*":
-                    role = "default"
-                elif target.startswith("@"):
-                    role = target[1:]
-                elif target.startswith("pi/"):
-                    role = target[3:]
-                else:
-                    break
-            else:
-                return False
-            if "/" not in target:
-                return False
-        provider = target.partition("/")[0]
-        if not provider:
-            return False
-        if provider.startswith(f"u{uid}_"):
-            return True
-        models = self._settings.get("llm.models", user_id=uid) or {}
-        if provider in (models.get("providers") or {}):
-            return True
-        if role:
-            load_creds = getattr(self._runtime, "_load_saved_credentials", None)
-            return (
-                callable(load_creds)
-                and namespace_provider_id(uid, provider) in load_creds()
-            )
-        return False
-
     def _stream(self, method: IPCMethod, **params: Any):
         if self._runtime is None:
             raise RuntimeError("The LLM runtime is unavailable")
@@ -347,19 +312,19 @@ class LLMPlugin(Plugin):
         if params.get("user_id", uid) != uid:
             raise PermissionError("User context mismatch")
         quota = self._quota()
-        byok_guess = False
-        if method in (IPCMethod.GENERATE, IPCMethod.CREATE_SESSION):
-            byok_guess = self._is_byok_for_user(
-                uid, role=str(params.get("role") or "default")
-            )
-            if quota is not None:
-                quota.precheck_llm(user_id=uid, is_byok=byok_guess)
-        elif method == IPCMethod.RUN:
-            sid = str(params.get("session_id") or "")
-            byok_guess = self._session_byok.get((uid, sid), False)
-            if quota is not None:
-                quota.precheck_llm(user_id=uid, is_byok=byok_guess)
+        sid = str(params.get("session_id") or "")
+        byok = False
 
+        def precheck(is_byok: bool) -> None:
+            nonlocal byok
+            byok = is_byok
+            if quota is not None:
+                quota.precheck_llm(user_id=uid, is_byok=byok)
+
+        if method in (IPCMethod.GENERATE, IPCMethod.CREATE_SESSION):
+            params["on_route"] = precheck
+        elif method == IPCMethod.RUN:
+            precheck(self._session_byok.get((uid, sid), False))
         stream_fn = getattr(self._runtime, "stream", None)
         frames = (
             stream_fn(method, **params)
@@ -376,10 +341,7 @@ class LLMPlugin(Plugin):
                 res = frame.get("result") or {}
                 if method == IPCMethod.CREATE_SESSION:
                     sid = str(params.get("id") or res.get("id") or "")
-                    model_str = str(res.get("model") or "")
-                    self._session_byok[uid, sid] = byok_guess or self._is_byok_for_user(
-                        uid, provider_or_model=model_str
-                    )
+                    self._session_byok[uid, sid] = byok
                 elif method == IPCMethod.CLOSE_SESSION:
                     self._session_byok.pop(
                         (uid, str(params.get("session_id") or "")), None
@@ -389,14 +351,10 @@ class LLMPlugin(Plugin):
                     and quota is not None
                     and not res.get("error")
                 ):
-                    prov = str(res.get("provider") or res.get("model") or "")
-                    is_byok = byok_guess or self._is_byok_for_user(
-                        uid, provider_or_model=prov
-                    )
                     usage = res.get("usage") or {}
                     quota.charge_llm_usage(
                         user_id=uid,
-                        is_byok=is_byok,
+                        is_byok=byok,
                         input_tokens=int(
                             usage.get("input") or usage.get("input_tokens") or 0
                         ),
@@ -415,10 +373,9 @@ class LLMPlugin(Plugin):
                     and not res.get("error")
                 ):
                     sid = str(params.get("session_id") or "")
-                    is_byok = self._session_byok.get((uid, sid), byok_guess)
                     quota.charge_llm_usage(
                         user_id=uid,
-                        is_byok=is_byok,
+                        is_byok=byok,
                         input_tokens=int(res.get("input_tokens") or 0),
                         output_tokens=int(res.get("output_tokens") or 0),
                         total_tokens=int(res.get("total_tokens") or 0),
@@ -436,9 +393,6 @@ class LLMPlugin(Plugin):
                 result = message["result"]
                 break
         if method == IPCMethod.INFO:
-            result["roles"] = {
-                role: resolved for role, resolved in result.get("roles", {}).items()
-            }
             for provider in result.get("providers", []):
                 provider["auth"] = ProviderAuth(provider["auth"])
                 if provider.get("source"):
@@ -557,7 +511,7 @@ class LLMPlugin(Plugin):
                                 "access": tokens.access_token,
                                 "refresh": tokens.refresh_token,
                                 "expires": tokens.expires_at_ms,
-                                "org_id": tokens.org_id,
+                                "orgId": tokens.org_id,
                             },
                         )
                         self._login_status = "已关联 OpenCode 套餐．"

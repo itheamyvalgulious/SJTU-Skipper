@@ -1,44 +1,15 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import RLock
-from typing import TYPE_CHECKING
+from threading import Lock
 
 import yaml
 
-from core.permissions import (
-    Decision,
-    RoleConflict,
-    default_roles,
-    validate_permission_name,
-)
 
-if TYPE_CHECKING:
-    from config import AppConfig
-
-
-def validate_role_name(name: str) -> None:
-    if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
-        raise ValueError(f"Invalid role name: {name!r}")
-
-
-def _roles(raw: object) -> dict[str, dict[str, Decision]]:
-    if not isinstance(raw, dict) or not default_roles().keys() <= raw.keys():
-        raise ValueError("roles must include user, root and disable")
-    result = {}
-    for name, overrides in raw.items():
-        validate_role_name(name)
-        if not isinstance(overrides, dict):
-            raise TypeError(f"Expected a mapping for roles.{name}")
-        row = {}
-        for permission, value in overrides.items():
-            validate_permission_name(permission)
-            row[permission] = Decision(value)
-        result[name] = row
-    return result
+class ConfigConflict(Exception):
+    pass
 
 
 class _Loader(yaml.SafeLoader):
@@ -81,20 +52,6 @@ def _read(path: Path) -> str | None:
         return path.read_bytes().decode("utf-8")
     except FileNotFoundError:
         return None
-
-
-def load_document(config: AppConfig) -> dict:
-    assert config.config_file is not None
-    config.config_source = _read(config.config_file)
-    document, _ = _parse(config.config_source or "")
-    if "roles" in document:
-        try:
-            config.roles = _roles(document["roles"])
-        except TypeError as exc:
-            raise ValueError("Invalid roles") from exc
-    else:
-        save_roles(config, config.roles)
-    return document
 
 
 def _render(source: str, key: str, data: dict) -> str:
@@ -145,41 +102,30 @@ def _render(source: str, key: str, data: dict) -> str:
     return result
 
 
-_WRITE_LOCK = RLock()
+class ConfigStore:
+    def __init__(self, path: Path):
+        self.path = path
+        self._lock = Lock()
+        self._source = _read(path)
 
+    def document(self) -> dict:
+        return _parse(self._source or "")[0]
 
-def save_section(config: AppConfig, key: str, data: dict) -> None:
-    with _WRITE_LOCK:
-        _write_section(config, key, data)
-
-
-def _write_section(config: AppConfig, key: str, data: dict) -> None:
-    path = config.config_file
-    if path is None:
-        return
-    original = config.config_source
-    result = _render(original or "", key, data)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(result.encode("utf-8"))
-            stream.close()
-            if _read(path) != original:
-                raise RoleConflict("Configuration changed on disk")
-            if original is not None:
-                temporary.chmod(path.stat().st_mode & 0o777)
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
-    config.config_source = result
-
-
-def save_roles(config: AppConfig, roles: dict[str, dict[str, Decision]]) -> None:
-    save_section(
-        config,
-        "roles",
-        {
-            role: {name: decision.value for name, decision in row.items()}
-            for role, row in _roles(roles).items()
-        },
-    )
+    def save(self, key: str, data: dict) -> None:
+        with self._lock:
+            path = self.path
+            original = self._source
+            result = _render(original or "", key, data)
+            with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                try:
+                    stream.write(result.encode("utf-8"))
+                    stream.close()
+                    if _read(path) != original:
+                        raise ConfigConflict("Configuration changed on disk")
+                    if original is not None:
+                        temporary.chmod(path.stat().st_mode & 0o777)
+                    os.replace(temporary, path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            self._source = result

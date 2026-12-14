@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, inject, onUnmounted, readonly, ref, watch } from "vue";
 import { requestJson } from "../../api/client";
 import AppButton from "../../components/AppButton.vue";
 import AppFormField from "../../components/AppFormField.vue";
 import AppSelect from "../../components/AppSelect.vue";
+import { viewActiveKey } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 
 interface Lecture {
@@ -34,10 +35,11 @@ const active = computed(() =>
 const options = computed(() => state.value.lectures.map(({ id, label }) => ({ value: id, label })));
 let timer: ReturnType<typeof setTimeout> | undefined;
 let closed = false;
+const visible = inject(viewActiveKey, readonly(ref(true)));
 
 async function refresh() {
   if (!appStore.can("manim_video.lecture.read")) return;
-  if (loading.value || closed) return;
+  if (loading.value || closed || !visible.value) return;
   clearTimeout(timer);
   loading.value = true;
   try {
@@ -53,13 +55,13 @@ async function refresh() {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     loading.value = false;
-    if (!closed && state.value.active) timer = setTimeout(refresh, 4000);
+    if (!closed && visible.value && state.value.active) timer = setTimeout(refresh, 4000);
   }
 }
 
 async function generate() {
   if (!appStore.can("manim_video.lecture.generate")) return;
-  if (!selected.value || state.value.active || submitting.value) return;
+  if (!selected.value || state.value.active || submitting.value || loading.value) return;
   submitting.value = true;
   try {
     await requestJson("POST", `/api/manim/${encodeURIComponent(selected.value.id)}/generate`);
@@ -71,7 +73,14 @@ async function generate() {
   }
 }
 
-onMounted(refresh);
+watch(
+  visible,
+  (shown) => {
+    if (shown && !submitting.value) void refresh();
+    else clearTimeout(timer);
+  },
+  { immediate: true },
+);
 onUnmounted(() => {
   closed = true;
   clearTimeout(timer);
@@ -90,7 +99,7 @@ onUnmounted(() => {
       <AppButton
         v-if="appStore.can('manim_video.lecture.generate') && selected"
         type="button"
-        :disabled="submitting || !!state.active"
+        :disabled="loading || submitting || !!state.active"
         @click="generate"
       >
         生成精简视频
@@ -110,7 +119,7 @@ onUnmounted(() => {
     </p>
     <p v-else-if="selected?.status" role="status">{{ selected.status }}</p>
     <video
-      v-if="selected?.video"
+      v-if="visible && selected?.video"
       :key="selected.video"
       controls
       preload="metadata"

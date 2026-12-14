@@ -137,9 +137,13 @@ class Runtime:
         with self._lock:
             if self._started:
                 return
+            if self._db_closed:
+                raise RuntimeError("Cannot start a closed runtime")
+            if self.clock.ident is not None:
+                self.clock = Clock(self.bus, interval=self.clock.interval)
             self.bus.start()
-            self.clock.start()
             try:
+                self.clock.start()
                 order = self.plugins.load()
                 from .scheduler import PoolDefinition
 
@@ -165,15 +169,18 @@ class Runtime:
                     self._db_closed = True
                 return
             logger.info("runtime stopping")
-            self.scheduler.stop()
-            self.plugins.teardown()
             self.clock.stop()
-            self.llm.close()
-            self.bus.stop()
-            if not self._db_closed:
-                self.central_db.close()
-                self._db_closed = True
-            self._started = False
+            try:
+                self.scheduler.stop()
+            finally:
+                try:
+                    self.plugins.teardown()
+                    self.llm.close()
+                finally:
+                    self.bus.stop()
+                    self.central_db.close()
+                    self._db_closed = True
+                    self._started = False
 
     def add_plugin(self, plugin: Plugin | type[Plugin] | str) -> Plugin:
         if self._started:

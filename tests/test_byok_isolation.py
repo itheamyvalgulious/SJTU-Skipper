@@ -127,7 +127,10 @@ def test_byok_isolation_during_reconfiguration(tmp_path: Path) -> None:
                 rt, bob, user_id="u-bob", canvas_user_id="70002", login_id="bob"
             )
 
-            # Both Alice and Bob configure a BYOK provider with the SAME name "sjtu"
+            for uid in (uid_a, uid_b):
+                rt.services.require("settings").store_for(uid).set(
+                    "llm.use_personal", True
+                )
             for client, model_id, api_key in (
                 (alice, "alice-model", "alice-secret-key"),
                 (bob, "bob-model", "bob-secret-key"),

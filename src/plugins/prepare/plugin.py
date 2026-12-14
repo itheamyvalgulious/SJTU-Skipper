@@ -8,6 +8,7 @@ from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import StepGroupSpec, StepSpec
 from core.settings_spec import SettingsSpec, SettingType
+from plugins.input.plugin import owned_upload
 from plugins.input.sources import FFmpegSource, SourceSpec
 
 from .recording import build_recording
@@ -91,6 +92,9 @@ class PrepareService:
             return
         if not meta.get("sources") or not all(meta["sources"]):
             raise ValueError("No media source is available")
+        for source in meta["sources"]:
+            if not source.startswith(("http://", "https://")):
+                owned_upload(self._ctx.data_dir, record.user_id, source)
         if meta["mode"] != "live":
             ctx.set_stage("probe")
             self._recording_metadata(meta, ctx)
@@ -140,8 +144,6 @@ class PrepareService:
             scope_meta = {"title": meta.get("title", "")}
             if course_id := meta.get("course_id"):
                 scope_meta["course_id"] = course_id
-                if not db.owns_scope(uid, "course", course_id):
-                    db.register_scope(uid, "course", course_id)
             db.register_scope(uid, "class", class_id, scope_meta)
         meta["services"] = [
             name
@@ -189,6 +191,8 @@ class PrepareService:
                 fusion=vlm is not None and bool(self._settings.get("vlm.fusion")),
             )
             with self._lock:
+                if self._closed or ctx.is_cancelled():
+                    return
                 self._sources.append(source)
             try:
                 source.run()

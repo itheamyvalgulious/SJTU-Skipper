@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,9 +23,9 @@ from sqlalchemy import (
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from core.context import validate_user_id
+from core.context import validate_scope_id, validate_user_id
 from core.db.sqlite import create_sqlite_engine, transaction
-from core.permissions import RoleConflict
+from core.permissions import RoleConflict, validate_role_name
 
 CreditBucket = Literal["stt", "llm"]
 VALID_BUCKETS: frozenset[str] = frozenset({"stt", "llm"})
@@ -141,6 +143,12 @@ def _validate_bucket(bucket: str) -> None:
         raise ValueError(f"Unsupported credit bucket: {bucket!r}")
 
 
+def _credit_amount(value: int) -> int:
+    if type(value) is not int or not 0 <= value < 1 << 63:
+        raise ValueError("Invalid credit balance")
+    return value
+
+
 class CentralDB:
     """Use one transaction per operation, with SQLite serializing writers."""
 
@@ -200,6 +208,7 @@ class CentralDB:
         initial_stt: int = DEFAULT_INITIAL_STT_SECONDS,
         initial_llm: int = DEFAULT_INITIAL_LLM_CREDITS,
         explicit_user_id: str | None = None,
+        authorize: Callable[[frozenset[str]], None] | None = None,
     ) -> dict[str, Any]:
         cid = str(canvas_user_id).strip()
         if not cid:
@@ -234,7 +243,7 @@ class CentralDB:
                 session.add(_UserRole(user_id=uid, role="user"))
                 roles = ["user"]
                 for bucket, initial in (("stt", initial_stt), ("llm", initial_llm)):
-                    amount = max(0, int(initial))
+                    amount = _credit_amount(max(0, int(initial)))
                     session.add(
                         _CreditAccount(
                             user_id=uid, bucket=bucket, balance=amount, updated_at=now
@@ -256,6 +265,8 @@ class CentralDB:
                 roles = self._roles(session, user.id)
                 user.updated_at = now
 
+            if authorize is not None:
+                authorize(frozenset(roles))
             if canvas_token:
                 stmt = insert(_CanvasCredential).values(
                     user_id=user.id,
@@ -280,6 +291,7 @@ class CentralDB:
         display_name: str = "",
         initial_stt: int = DEFAULT_INITIAL_STT_SECONDS,
         initial_llm: int = DEFAULT_INITIAL_LLM_CREDITS,
+        authorize: Callable[[frozenset[str]], None] | None = None,
     ) -> dict[str, Any]:
         normalized = str(email).strip().lower()
         if not normalized:
@@ -311,7 +323,7 @@ class CentralDB:
                 session.add(_UserRole(user_id=uid, role="user"))
                 roles = ["user"]
                 for bucket, initial in (("stt", initial_stt), ("llm", initial_llm)):
-                    amount = max(0, int(initial))
+                    amount = _credit_amount(max(0, int(initial)))
                     session.add(
                         _CreditAccount(
                             user_id=uid, bucket=bucket, balance=amount, updated_at=now
@@ -335,6 +347,8 @@ class CentralDB:
                 user.auth_mode = "email"
                 roles = self._roles(session, user.id)
                 user.updated_at = now
+            if authorize is not None:
+                authorize(frozenset(roles))
             return self._row_to_user(user, roles)
 
     def save_email_code(
@@ -343,62 +357,46 @@ class CentralDB:
         code_hash: str,
         *,
         expires_at: float,
-        now: float | None = None,
-    ) -> None:
-        ts = time.time() if now is None else float(now)
-        normalized = str(email).strip().lower()
+        now: float,
+        cooldown: float,
+    ) -> bool:
         with transaction(self._engine, write=True) as session:
-            stmt = insert(_EmailVerification).values(
-                email=normalized,
-                code_hash=code_hash,
-                expires_at=float(expires_at),
-                attempts=0,
-                last_sent_at=ts,
-                created_at=ts,
-            )
+            row = session.get(_EmailVerification, email)
+            if row is not None and now - row.last_sent_at < cooldown:
+                return False
+            if row is None:
+                row = _EmailVerification(email=email, created_at=now)
+                session.add(row)
+            row.code_hash = code_hash
+            row.expires_at = expires_at
+            row.last_sent_at = now
+            row.attempts = 0
+            return True
+
+    def cancel_email_delivery(self, email: str, code_hash: str, sent_at: float) -> None:
+        with transaction(self._engine, write=True) as session:
             session.execute(
-                stmt.on_conflict_do_update(
-                    index_elements=[_EmailVerification.email],
-                    set_={
-                        _EmailVerification.code_hash: stmt.excluded.code_hash,
-                        _EmailVerification.expires_at: stmt.excluded.expires_at,
-                        _EmailVerification.attempts: 0,
-                        _EmailVerification.last_sent_at: stmt.excluded.last_sent_at,
-                    },
+                delete(_EmailVerification).where(
+                    _EmailVerification.email == email,
+                    _EmailVerification.code_hash == code_hash,
+                    _EmailVerification.last_sent_at == sent_at,
                 )
             )
 
-    def get_email_code(self, email: str) -> dict[str, Any] | None:
-        normalized = str(email).strip().lower()
-        with transaction(self._engine) as session:
-            row = session.get(_EmailVerification, normalized)
-            if row is None:
-                return None
-            return {
-                "email": row.email,
-                "code_hash": row.code_hash,
-                "expires_at": float(row.expires_at),
-                "attempts": int(row.attempts),
-                "last_sent_at": float(row.last_sent_at),
-                "created_at": float(row.created_at),
-            }
-
-    def increment_email_code_attempts(self, email: str) -> int:
-        normalized = str(email).strip().lower()
+    def consume_email_code(
+        self, email: str, code_hash: str, *, now: float, max_attempts: int
+    ) -> bool:
         with transaction(self._engine, write=True) as session:
-            row = session.get(_EmailVerification, normalized)
-            if row is None:
-                return 0
-            row.attempts = int(row.attempts) + 1
-            return int(row.attempts)
-
-    def delete_email_code(self, email: str) -> bool:
-        normalized = str(email).strip().lower()
-        with transaction(self._engine, write=True) as session:
-            res = session.execute(
-                delete(_EmailVerification).where(_EmailVerification.email == normalized)
-            )
-            return res.rowcount > 0
+            row = session.get(_EmailVerification, email)
+            if row is None or now >= row.expires_at or row.attempts >= max_attempts:
+                return False
+            if not hmac.compare_digest(row.code_hash, code_hash):
+                row.attempts += 1
+                return False
+            # Retain the delivery time to enforce the resend interval after login.
+            row.expires_at = now
+            row.code_hash = ""
+            return True
 
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with transaction(self._engine) as session:
@@ -455,6 +453,8 @@ class CentralDB:
     def set_user_roles(
         self, user_id: str, roles: set[str], *, before: set[str] | None = None
     ) -> dict[str, Any]:
+        for role in roles:
+            validate_role_name(role)
         with transaction(self._engine, write=True) as session:
             user = self._require_user(session, user_id)
             current = set(self._roles(session, user.id))
@@ -492,6 +492,7 @@ class CentralDB:
     ) -> None:
         if scope_kind not in {"class", "course"}:
             raise ValueError(f"Unsupported scope_kind: {scope_kind!r}")
+        validate_scope_id(scope_id)
         with transaction(self._engine, write=True) as session:
             uid = str(user_id)
             if session.scalar(select(_User.id).where(_User.id == uid)) is not None:
@@ -616,7 +617,7 @@ class CentralDB:
         reason: str,
         ref_key: str,
         allow_clamp_zero: bool = False,
-    ) -> int:
+    ) -> tuple[int, int]:
         account = session.get(_CreditAccount, (uid, bucket))
         now = time.time()
         if account is None:
@@ -633,7 +634,7 @@ class CentralDB:
                 raise InsufficientCreditsError(bucket, current, -delta)
             delta = -current
         if absolute or delta:
-            account.balance = current + delta
+            account.balance = _credit_amount(current + delta)
             account.updated_at = now
             session.add(
                 _CreditEntry(
@@ -645,7 +646,7 @@ class CentralDB:
                     created_at=now,
                 )
             )
-        return account.balance
+        return account.balance, delta
 
     def adjust_credits(
         self,
@@ -659,16 +660,44 @@ class CentralDB:
     ) -> int:
         _validate_bucket(bucket)
         with transaction(self._engine, write=True) as session:
-            return self._change_balance(
+            if type(delta) is not int:
+                raise ValueError("Credits must be integers")
+            balance, _ = self._change_balance(
                 session,
                 str(user_id),
                 bucket,
-                int(delta),
+                delta,
                 absolute=False,
                 reason=reason,
                 ref_key=ref_key,
                 allow_clamp_zero=allow_clamp_zero,
             )
+            return balance
+
+    def debit_usage(
+        self,
+        user_id: str,
+        bucket: CreditBucket,
+        amount: int,
+        *,
+        reason: str,
+        ref_key: str,
+    ) -> int:
+        _validate_bucket(bucket)
+        if amount <= 0:
+            raise ValueError("Usage must be positive")
+        with transaction(self._engine, write=True) as session:
+            _, delta = self._change_balance(
+                session,
+                user_id,
+                bucket,
+                -amount,
+                absolute=False,
+                reason=reason,
+                ref_key=ref_key,
+                allow_clamp_zero=True,
+            )
+            return -delta
 
     def set_credits(
         self,
@@ -680,11 +709,9 @@ class CentralDB:
         ref_key: str = "",
     ) -> int:
         _validate_bucket(bucket)
-        target = int(target_balance)
-        if target < 0:
-            raise ValueError("Target credit balance cannot be negative")
+        target = _credit_amount(target_balance)
         with transaction(self._engine, write=True) as session:
-            return self._change_balance(
+            balance, _ = self._change_balance(
                 session,
                 str(user_id),
                 bucket,
@@ -693,6 +720,7 @@ class CentralDB:
                 reason=reason,
                 ref_key=ref_key,
             )
+            return balance
 
     def list_ledger(
         self,

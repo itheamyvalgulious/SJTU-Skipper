@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import stat
 from pathlib import Path
 from typing import Any, Literal
@@ -13,6 +14,24 @@ from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import PhaseRecord, Scope
 from plugins.prepare.streams import visual_only_state
+
+
+def _directory(path: Path, data_dir: Path) -> bool:
+    return path.is_dir() and path.resolve() == data_dir.resolve() / path.relative_to(
+        data_dir
+    )
+
+
+def _documents(directory: Path):
+    # Only these paths contain published documents or writer outputs.
+    for pattern in ("*.md", "chunks/*/*.md"):
+        for path in sorted(directory.glob(pattern)):
+            if (
+                path.name.startswith(("note_", "chunk_note_"))
+                and path.is_file(follow_symlinks=False)
+                and _directory(path.parent, directory)
+            ):
+                yield path
 
 
 class ReaderService:
@@ -71,8 +90,13 @@ class ReaderPlugin(Plugin):
         visual_only, visual_reason = False, ""
         if scope.kind == "course" and not self.ctx.can("semester.review.read"):
             raise PermissionError("semester.review.read")
-        if scope.kind == "class":
-            visual_only, visual_reason = visual_only_state(root / "prepare")
+        if scope.kind == "class" and _directory(root / "prepare", self.ctx.data_dir):
+            prepare = root / "prepare"
+            if not any(
+                (prepare / name).is_symlink()
+                for name in ("transcript.jsonl", "visual.jsonl", "stream_status.json")
+            ):
+                visual_only, visual_reason = visual_only_state(prepare)
 
         result: dict[str, Any] = {
             "published": [],
@@ -86,15 +110,13 @@ class ReaderPlugin(Plugin):
             for phase in self.ctx.scheduler.user_snapshot(uid).phases
             if phase.scope == scope
         }
-        for phase_root in sorted(root.iterdir()) if root.is_dir() else []:
-            if not phase_root.is_dir():
+        outputs = ("semester",) if scope.kind == "course" else ("note", "prepare")
+        for name in outputs:
+            phase_root = root / name
+            if not _directory(phase_root, self.ctx.data_dir):
                 continue
-            for path in sorted(phase_root.rglob("*.md")):
-                if not path.name.startswith(("note_", "chunk_note_")):
-                    continue
+            for path in _documents(phase_root):
                 relative = path.relative_to(phase_root).as_posix()
-                if relative.startswith("_staging/"):
-                    continue
                 kind = (
                     "chunk"
                     if relative.startswith("chunks/")
@@ -107,18 +129,15 @@ class ReaderPlugin(Plugin):
                 result["chunks" if kind == "chunk" else "published"].append(item)
 
         drafts = self.ctx.data_dir / "tmp" / uid / scope.kind / scope.id
-        for phase_root in sorted(drafts.iterdir()) if drafts.is_dir() else []:
-            if not phase_root.is_dir():
+        for name in outputs:
+            phase_root = drafts / name
+            if not _directory(phase_root, self.ctx.data_dir):
                 continue
-            for step_root in sorted(phase_root.iterdir()):
-                if not step_root.is_dir():
+            for step_root in sorted(phase_root.glob("*-*")):
+                if not step_root.is_dir(follow_symlinks=False):
                     continue
-                for path in sorted(step_root.rglob("*.md")):
-                    if not path.name.startswith(("note_", "chunk_note_")):
-                        continue
+                for path in _documents(step_root):
                     relative = path.relative_to(step_root).as_posix()
-                    if relative.startswith(("_deps/", "_scopes/", "_staging/")):
-                        continue
                     if (
                         relative.startswith("chunks/")
                         and (root / phase_root.name / relative).is_file()
@@ -137,9 +156,14 @@ class ReaderPlugin(Plugin):
         item: dict[str, Any], path: Path, phase: PhaseRecord | None
     ) -> None:
         interval_path = path.parent / "interval.json"
-        if interval_path.is_file():
-            interval = json.loads(interval_path.read_text("utf-8"))
-        elif phase is not None:
+        interval = {}
+        if interval_path.is_file(follow_symlinks=False):
+            try:
+                interval = json.loads(interval_path.read_text("utf-8"))
+            except (OSError, ValueError):
+                # A live writer can publish or discard this draft during enumeration.
+                pass
+        if not interval and phase is not None:
             step = next(
                 (
                     step
@@ -150,9 +174,14 @@ class ReaderPlugin(Plugin):
                 None,
             )
             interval = step.meta if step is not None else {}
-        else:
-            interval = {}
-        if "start" not in interval or interval.get("end") is None:
+        if (
+            not isinstance(interval, dict)
+            or not all(
+                type(value) in (float, int) and 0 <= value < math.inf
+                for value in (interval.get("start"), interval.get("end"))
+            )
+            or interval["end"] < interval["start"]
+        ):
             return
         start, end = interval["start"], interval["end"]
         item.update(start=start, end=end)
@@ -224,7 +253,14 @@ class ReaderPlugin(Plugin):
         else:
             resolved = scope_root / "phases" / phase / path
         with publication_lock(resolved.parent), path_lock(resolved):
-            content = resolved.read_text("utf-8")
+            if not _directory(
+                resolved.parent, self.ctx.data_dir
+            ) or not resolved.is_file(follow_symlinks=False):
+                raise ValueError("Unknown reader document")
+            try:
+                content = resolved.read_text("utf-8")
+            except FileNotFoundError:
+                raise ValueError("Unknown reader document") from None
             graph_versions = {}
             if phase == "note" and (
                 source_kind == "published"
@@ -233,11 +269,18 @@ class ReaderPlugin(Plugin):
                 graph_versions = self._graph_versions(resolved.parent / "tikz-graphs")
         qa_path = scope_root / "phases" / "ask" / "qa.json"
         qa_items = []
-        if self.ctx.can("ask.question.read") and qa_path.is_file():
+        if (
+            scope.kind == "class"
+            and source_kind != "draft"
+            and self.ctx.can("ask.question.read")
+            and _directory(qa_path.parent, self.ctx.data_dir)
+        ):
             with path_lock(qa_path):
-                stored = json.loads(qa_path.read_text("utf-8"))
-            items = stored if isinstance(stored, list) else stored.get("items", [])
-            qa_items = [item for item in items if item.get("target_path") == path]
+                if qa_path.is_file(follow_symlinks=False):
+                    items = json.loads(qa_path.read_text("utf-8"))
+                    qa_items = [
+                        item for item in items if item.get("target_path") == path
+                    ]
         return {
             "markdown": content,
             "graph_versions": graph_versions,

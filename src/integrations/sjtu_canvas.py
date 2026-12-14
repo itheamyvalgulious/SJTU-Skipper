@@ -108,6 +108,7 @@ class SJTUCatalog:
         self._timeout = float(timeout_seconds)
         self._canvas: CanvasClient | None = None
         self._video_clients: dict[str, SJTUVideoClient] = {}
+        self._course_locks: dict[str, threading.Lock] = {}
         self._closed = False
         # The course tree fetches every course concurrently, so client
         # creation/iteration must be serialised (never held across I/O).
@@ -185,16 +186,20 @@ class SJTUCatalog:
             vc.resolve_course_video_auth(int(course_id))
             return operation(vc)
 
-        try:
+        # A retry replaces the client. Do not close it during another request.
+        with self._lock:
+            lock = self._course_locks.setdefault(str(course_id), threading.Lock())
+        with lock:
             try:
-                return run(self._video_client_for(course_id))
-            except VideoAuthError:
-                return run(self._reset_video_client(course_id))
-        except VideoAuthError as exc:
-            self._discard_video_client(course_id)
-            raise InputError(f"课程 {course_id} 的视频授权更新后仍失败．") from exc
-        except (VideoIntegrationError, VideoNetworkError) as exc:
-            raise InputError(f"{label}：{exc}") from exc
+                try:
+                    return run(self._video_client_for(course_id))
+                except VideoAuthError:
+                    return run(self._reset_video_client(course_id))
+            except VideoAuthError as exc:
+                self._discard_video_client(course_id)
+                raise InputError(f"课程 {course_id} 的视频授权更新后仍失败．") from exc
+            except (VideoIntegrationError, VideoNetworkError) as exc:
+                raise InputError(f"{label}：{exc}") from exc
 
     def list_courses(self, active_only: bool = True) -> list[dict[str, Any]]:
         """Return Canvas courses: id, name, term, teacher, course_code.
@@ -821,9 +826,12 @@ class SJTUCatalog:
         for course in courses:
             cid = str(course.id)
             try:
-                vc = self._video_client_for(cid)
-                vc.resolve_course_video_auth(int(cid))
-                token = vc.video_token
+                with self._lock:
+                    lock = self._course_locks.setdefault(cid, threading.Lock())
+                with lock:
+                    vc = self._video_client_for(cid)
+                    vc.resolve_course_video_auth(int(cid))
+                    token = vc.video_token
                 if token:
                     return token, self._live_headers(token)
             except (AssistantError, ValueError) as exc:
@@ -895,7 +903,10 @@ class SJTUCatalog:
         except ValueError:
             raise InputError("直播列表响应不是 JSON．")
 
-        data = payload.get("data") if isinstance(payload, dict) else payload
+        try:
+            data = SJTUVideoClient._unwrap_video_payload(payload)
+        except VideoIntegrationError as exc:
+            raise InputError(str(exc)) from exc
         records = (data.get("records") if isinstance(data, dict) else None) or []
 
         result: list[dict[str, Any]] = []
@@ -948,7 +959,10 @@ class SJTUCatalog:
         except ValueError:
             raise InputError("直播设备列表响应不是 JSON．")
 
-        data = payload.get("data") if isinstance(payload, dict) else payload
+        try:
+            data = SJTUVideoClient._unwrap_video_payload(payload)
+        except VideoIntegrationError as exc:
+            raise InputError(str(exc)) from exc
         devices = (
             data.get("courseDeviceViewDtoList") if isinstance(data, dict) else []
         ) or []

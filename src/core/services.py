@@ -25,6 +25,7 @@ class ServiceRegistry:
     def __init__(self) -> None:
         self._services: dict[str, Any] = {}
         self._owners: dict[str, str] = {}
+        self._injected: dict[str, Any] = {}
         self._lock = threading.RLock()
 
     def register(self, name: str, obj: Any, *, plugin_id: str = "") -> None:
@@ -34,14 +35,18 @@ class ServiceRegistry:
             raise ValueError("service object must not be None")
         with self._lock:
             existing = self._services.get(name)
-            if existing is not None and existing is not obj:
-                previous_owner = self._owners.get(name, "")
+            previous_owner = self._owners.get(name, "")
+            if existing is not None and (
+                existing is not obj or previous_owner != plugin_id
+            ):
                 # A service injected by the embedder (``build_runtime(llm=...)``)
                 # is a placeholder: the real provider plugin may take it over.
                 if previous_owner != "<injected>":
                     raise ServiceError(
                         f"service {name!r} already registered by {previous_owner!r}"
                     )
+                if plugin_id != previous_owner:
+                    self._injected[name] = existing
             self._services[name] = obj
             self._owners[name] = plugin_id
 
@@ -51,8 +56,12 @@ class ServiceRegistry:
                 return
             if plugin_id is not None and self._owners.get(name) != plugin_id:
                 raise ServiceError(f"service {name!r} is not owned by {plugin_id!r}")
-            self._services.pop(name, None)
-            self._owners.pop(name, None)
+            if name in self._injected:
+                self._services[name] = self._injected.pop(name)
+                self._owners[name] = "<injected>"
+            else:
+                del self._services[name]
+                del self._owners[name]
 
     def remove_plugin(self, plugin_id: str) -> list[str]:
         """Drop every service owned by *plugin_id*; return the removed names."""
@@ -64,8 +73,7 @@ class ServiceRegistry:
                 name for name, owner in self._owners.items() if owner == plugin_id
             ]
             for name in removed:
-                self._services.pop(name, None)
-                self._owners.pop(name, None)
+                self.unregister(name, plugin_id=plugin_id)
             return removed
 
     def get(self, name: str) -> Any | None:

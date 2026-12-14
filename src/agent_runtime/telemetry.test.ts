@@ -94,8 +94,9 @@ test("recordModelCall emits GenAI span and metrics for priced call", async () =>
       operation: "chat",
       role: "board_recognition",
       classId: "lecture-1",
+      userId: "alice",
       requestedModel: "proof",
-      message: sampleMessage(),
+      message: sampleMessage({ provider: "ualice_local" }),
       durationMs: 250,
       priced: true,
     });
@@ -116,6 +117,7 @@ test("recordModelCall emits GenAI span and metrics for priced call", async () =>
       "gen_ai.usage.cache_creation.input_tokens": 4,
       "sjtu_skipper.role": "board_recognition",
       "sjtu_skipper.class_id": "lecture-1",
+      "sjtu_skipper.user_id": "alice",
       "sjtu_skipper.cost.estimated_usd": 0.000216,
     });
 
@@ -127,6 +129,12 @@ test("recordModelCall emits GenAI span and metrics for priced call", async () =>
     expect(byName.has("gen_ai.client.token.usage")).toBe(true);
     expect(byName.has("gen_ai.client.operation.duration")).toBe(true);
     expect(byName.has("sjtu_skipper.gen_ai.cost")).toBe(true);
+    for (const metric of exported) {
+      for (const point of metric.dataPoints) {
+        expect(point.attributes["sjtu_skipper.user_id"]).toBeUndefined();
+        expect(point.attributes["gen_ai.provider.name"]).toBe("local");
+      }
+    }
   } finally {
     await otel.teardown();
   }

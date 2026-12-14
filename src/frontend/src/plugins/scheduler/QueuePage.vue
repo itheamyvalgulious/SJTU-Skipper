@@ -7,7 +7,6 @@ import type {
   PhaseDetail,
   PhaseKey,
   ReorderPhasesRequest,
-  SchedulerState,
   StepDetail,
   StepGroupDetail,
   SttFeedResponse,
@@ -244,14 +243,12 @@ async function cancel(phase: PhaseDetail) {
 }
 
 async function mutate(method: string, path: string, body?: ReorderPhasesRequest) {
+  if (busy.value) return;
   busy.value = true;
   try {
     await requestJson(method, path, body);
     if (!appStore.can("scheduler.state.read")) return;
-    appStore.state.schedulerState = await requestJson<SchedulerState>(
-      "GET",
-      "/api/scheduler/state",
-    );
+    await appStore.refreshScheduler();
     error.value = "";
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -279,10 +276,7 @@ useViewUpdates(
   async () => {
     if (!appStore.can("scheduler.state.read")) return;
     try {
-      appStore.state.schedulerState = await requestJson<SchedulerState>(
-        "GET",
-        "/api/scheduler/state",
-      );
+      await appStore.refreshScheduler();
       error.value = "";
       if (pendingFeedClasses.size) {
         const targets = [...pendingFeedClasses];

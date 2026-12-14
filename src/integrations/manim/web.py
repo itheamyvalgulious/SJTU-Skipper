@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
-from threading import Lock, Thread
+from threading import Condition, Thread
 from time import monotonic
 from urllib.parse import quote
 
@@ -37,14 +38,19 @@ class ManimVideoService:
     def __init__(self, data_dir, llm):
         self.data_dir = data_dir.resolve()
         self.llm = llm
-        self.lock = Lock()
+        self.lock = Condition()
+        self._requests: dict[str, str] = {}
+        self._closed = False
         self._active_by_user = {}
         self._started_by_user = {}
         self._status_by_user = {}
 
     def _root(self, uid: str | None = None) -> Path:
         cur_uid = uid or require_user_id()
-        return (self.data_dir / "users" / validate_user_id(cur_uid)).resolve()
+        root = self.data_dir / "users" / validate_user_id(cur_uid)
+        if root.resolve() != root:
+            raise ValueError("Invalid user directory")
+        return root
 
     def lecture(self, lecture_id, uid: str | None = None):
         cur_uid = uid or require_user_id()
@@ -54,13 +60,13 @@ class ManimVideoService:
             raise ValueError("讲义编号无效。")
         class_id = match[1]
         folder = base / "classes" / class_id
-        notes = (folder / "phases/note/note_knowledge.md").resolve()
-        output = (folder / "phases/manim").resolve()
-        if not notes.is_relative_to(folder) or not output.is_relative_to(folder):
+        notes = folder / "phases/note/note_knowledge.md"
+        output = folder / "phases/manim"
+        run_dir = base / "manim-runs" / "classes" / class_id / "concise"
+        if any(path.resolve() != path for path in (notes, output, run_dir)):
             raise ValueError("讲义路径无效。")
         if not notes.is_file() or not notes.stat().st_size:
             raise KeyError("该课次还没有发布知识讲义。")
-        run_dir = base / "manim-runs" / "classes" / class_id / "concise"
         return PublishedLecture(lecture_id, notes, output, run_dir)
 
     def list_lectures(self):
@@ -84,7 +90,12 @@ class ManimVideoService:
 
             title = folder.name
             try:
-                meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+                metadata = folder / "meta.json"
+                meta = (
+                    json.loads(metadata.read_text(encoding="utf-8"))
+                    if metadata.is_file(follow_symlinks=False)
+                    else {}
+                )
                 title = (
                     " ".join(
                         str(meta[key])
@@ -106,10 +117,12 @@ class ManimVideoService:
                         "label": label,
                         "status": statuses.get(lecture_id, ""),
                         "video": f"{prefix}/video.mp4"
-                        if (lecture.output / "video.mp4").is_file()
+                        if (lecture.output / "video.mp4").is_file(follow_symlinks=False)
                         else None,
                         "subtitles": f"{prefix}/subtitles.vtt"
-                        if (lecture.output / "subtitles.vtt").is_file()
+                        if (lecture.output / "subtitles.vtt").is_file(
+                            follow_symlinks=False
+                        )
                         else None,
                     },
                 )
@@ -126,15 +139,49 @@ class ManimVideoService:
         if name not in _MEDIA:
             raise KeyError("媒体文件不存在。")
         root = self.lecture(lecture_id).output
-        path = (root / name).resolve()
-        if path.parent != root or not path.is_file():
+        path = root / name
+        if not path.is_file(follow_symlinks=False):
             raise KeyError("媒体文件不存在。")
         return path
+
+    @contextmanager
+    def _request(self, request_id):
+        with self.lock:
+            if self._closed:
+                raise RuntimeError("The Manim service is closed")
+            self._requests[request_id] = require_user_id()
+        try:
+            yield
+        finally:
+            with self.lock:
+                del self._requests[request_id]
+
+    def close(self):
+        with self.lock:
+            self._closed = True
+            requests = tuple(self._requests.items())
+        for request_id, uid in requests:
+            try:
+                with user_context(uid):
+                    self.llm.cancel(request_id)
+            except Exception:
+                log.exception("Cannot cancel Manim request %s", request_id)
+        with self.lock:
+            self.lock.wait_for(lambda: not self._active_by_user)
+
+    def _finish(self, uid, lecture_id, message):
+        with self.lock:
+            self._status_by_user.setdefault(uid, {})[lecture_id] = message
+            self._active_by_user.pop(uid, None)
+            self._started_by_user.pop(uid, None)
+            self.lock.notify_all()
 
     def start(self, lecture_id):
         cur_uid = require_user_id()
         lecture = self.lecture(lecture_id, uid=cur_uid)
         with self.lock:
+            if self._closed:
+                raise RuntimeError("The Manim service is closed")
             if self._active_by_user.get(cur_uid) is not None:
                 raise RuntimeError("已有 Manim 任务正在生成。")
             self._active_by_user[cur_uid] = lecture.id
@@ -142,12 +189,16 @@ class ManimVideoService:
             self._status_by_user.setdefault(cur_uid, {})[lecture.id] = (
                 "正在检查模型和渲染环境"
             )
-        Thread(
-            target=self.generate,
-            args=(lecture, cur_uid),
-            name="manim-video",
-            daemon=True,
-        ).start()
+        try:
+            Thread(
+                target=self.generate,
+                args=(lecture, cur_uid),
+                name="manim-video",
+                daemon=True,
+            ).start()
+        except BaseException:
+            self._finish(cur_uid, lecture_id, "无法启动视频生成任务．请重试．")
+            raise
         return {"ok": True}
 
     def update_stage(self, uid, lecture_id, stage):
@@ -160,7 +211,12 @@ class ManimVideoService:
         message = "视频生成中断。"
         try:
             with user_context(cur_uid):
-                settings, transport = configured_model(self.llm)
+                if self._closed:
+                    return
+                source = lecture.notes.stat()
+                settings, transport = configured_model(
+                    self.llm, request_scope=self._request
+                )
                 with observe_stages(
                     lambda stage: self.update_stage(cur_uid, lecture_id, stage)
                 ):
@@ -170,12 +226,14 @@ class ManimVideoService:
                         settings=replace(settings, workers="all"),
                         transport=transport,
                     )
+            if self._closed:
+                return
             if result["status"] == "failed":
                 message = result["error"]
             else:
                 self.update_stage(cur_uid, lecture_id, "发布成片与字幕")
-                public = lecture.output
-                public.mkdir(parents=True, exist_ok=True)
+                public = self.lecture(lecture_id, uid=cur_uid).output
+                public.mkdir(exist_ok=True)
                 with TemporaryDirectory(dir=public) as directory:
                     scratch = Path(directory)
                     copyfile(result["video"], scratch / "video.mp4")
@@ -189,8 +247,27 @@ class ManimVideoService:
                     (scratch / "subtitles.vtt").write_text(
                         f"WEBVTT\n\n{vtt}\n", encoding="utf-8"
                     )
-                    (scratch / "subtitles.vtt").replace(public / "subtitles.vtt")
-                    (scratch / "video.mp4").replace(public / "video.mp4")
+                    live = lecture.notes.stat()
+                    if (
+                        source.st_ino != live.st_ino
+                        or source.st_mtime_ns != live.st_mtime_ns
+                    ):
+                        raise RuntimeError("完整笔记已变更．请重新生成视频．")
+                    if self._closed:
+                        return
+                    subtitles = public / "subtitles.vtt"
+                    backup = scratch / "previous.vtt"
+                    if subtitles.is_file(follow_symlinks=False):
+                        backup.hardlink_to(subtitles)
+                    (scratch / "subtitles.vtt").replace(subtitles)
+                    try:
+                        (scratch / "video.mp4").replace(public / "video.mp4")
+                    except OSError:
+                        if backup.exists():
+                            backup.replace(subtitles)
+                        else:
+                            subtitles.unlink(missing_ok=True)
+                        raise
                 message = "已生成精简视频。"
                 if result["status"] == "assembled_with_warnings":
                     message += "自动验收保留了质量提示，请查看成片。"
@@ -200,9 +277,7 @@ class ManimVideoService:
             log.exception("Manim video generation failed for lecture %s", lecture_id)
             message = "视频生成失败，请查看服务日志。"
         finally:
-            with self.lock:
-                self._status_by_user.setdefault(cur_uid, {})[lecture_id] = message
-                self._active_by_user[cur_uid] = None
+            self._finish(cur_uid, lecture_id, message)
 
 
 class ManimVideoPlugin(Plugin):
@@ -217,4 +292,8 @@ class ManimVideoPlugin(Plugin):
     def setup(self, ctx: PluginContext) -> None:
         llm = ctx.require("llm")
         llm.register_role(self.id, MANIM_ROLE, "Manim 视频")
-        ctx.register_service(self.id, ManimVideoService(ctx.data_dir, llm))
+        self.service = ManimVideoService(ctx.data_dir, llm)
+        ctx.register_service(self.id, self.service)
+
+    def teardown(self) -> None:
+        self.service.close()

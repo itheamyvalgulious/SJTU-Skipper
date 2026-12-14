@@ -410,7 +410,6 @@ def test_chunk_question_depends_on_its_prepare_source_not_final_notes(
     _, ctx, _, _, _ = ask_env
     publish(tmp_path, "chunks/0000/note_knowledge.md", "Chunk proof", phase="prepare")
     ctx.scheduler.create_phase("lecture", "prepare", ())
-    ctx.scheduler.cancel_phase("lecture", "prepare")
     ctx.require("ask").ask(
         "lecture",
         {

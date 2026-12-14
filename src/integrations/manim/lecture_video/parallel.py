@@ -1,6 +1,7 @@
 """Bounded scene workers with private state and a single shared API ledger."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from copy import copy, deepcopy
 
 from .llm import Client
@@ -53,7 +54,8 @@ def render_scenes(pipeline, variant, scenes, workers):
     with ThreadPoolExecutor(
         max_workers=workers, thread_name_prefix="manim-scene"
     ) as pool:
-        pending = [pool.submit(execute, scene) for scene in scenes]
+        # A scene can issue billed requests through the web transport.
+        pending = [pool.submit(copy_context().run, execute, scene) for scene in scenes]
         try:
             for completed, future in enumerate(as_completed(pending), 1):
                 future.result()

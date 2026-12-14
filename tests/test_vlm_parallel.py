@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from core.context import user_context
 from core.scheduler import GroupChannel, PhaseWorkspace, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
 from plugins.vlm.plugin import VideoFrame, VLMPlugin
@@ -43,6 +44,7 @@ def context(workspace):
     )
 
 
+@user_context("u-alice")
 def test_recording_step_makes_one_request(tmp_path, monkeypatch):
     llm = FakeLLM([{"content": "Theorem", "finish_reason": "stop"}])
     plugin = VLMPlugin()
@@ -82,6 +84,7 @@ def test_recording_step_makes_one_request(tmp_path, monkeypatch):
         plugin.teardown()
 
 
+@user_context("u-alice")
 def test_live_images_keep_each_window_and_local_deduplication(tmp_path):
     class LLM:
         def register_role(self, *args, **kwargs):
@@ -139,9 +142,9 @@ def test_live_images_keep_each_window_and_local_deduplication(tmp_path):
         )
         assert phase.resolve("vlm/vlm_0000/00000001.jpg").is_file()
         assert updates == [
-            {"class_id": "lecture", "end": 1, "final": False},
-            {"class_id": "lecture", "end": 2, "final": False},
-            {"class_id": "lecture", "end": 2, "final": True},
+            {"user_id": "u-alice", "class_id": "lecture", "end": 1, "final": False},
+            {"user_id": "u-alice", "class_id": "lecture", "end": 2, "final": False},
+            {"user_id": "u-alice", "class_id": "lecture", "end": 2, "final": True},
         ]
         assert progress == [
             {"completed": 0, "total": 0, "unit": "seconds"},
@@ -177,6 +180,7 @@ def test_merge_removes_cross_chunk_duplicates_in_time_order():
     assert plugin.merge_records(rows)[1]["text"] == rows[0]["text"]
 
 
+@user_context("u-alice")
 def test_live_empty_eof_commits_log_before_final_readiness(tmp_path):
     plugin = VLMPlugin()
     updates = []
@@ -198,11 +202,14 @@ def test_live_empty_eof_commits_log_before_final_readiness(tmp_path):
         ctx.progress_reporter = progress.append
         ctx.channel.channel("video", maxsize=2).close()
         plugin.run_vlm_live(ctx)
-    assert updates == [{"class_id": "lecture", "end": 0, "final": True}]
+    assert updates == [
+        {"user_id": "u-alice", "class_id": "lecture", "end": 0, "final": True}
+    ]
     assert progress[-1] == {"completed": 0, "total": 0, "unit": "seconds"}
 
 
 @pytest.mark.parametrize("blank", [False, True])
+@user_context("u-alice")
 def test_recording_empty_windows_advance_processed_time(tmp_path, monkeypatch, blank):
     class LLM:
         def register_role(self, *args, **kwargs):
@@ -258,6 +265,7 @@ def test_recording_empty_windows_advance_processed_time(tmp_path, monkeypatch, b
 
 @pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize("failure", ["thinking_loop", "transient_provider", "network"])
+@user_context("u-alice")
 def test_failed_window_continues(tmp_path, monkeypatch, live, failure):
     llm = FakeLLM(
         [

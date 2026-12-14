@@ -31,7 +31,8 @@ class EmbeddingHarness(Plugin):
 def configured_app(tmp_path: Path):
     plugin = EmbeddingHarness()
     runtime = build_runtime(
-        load_config(data_dir=tmp_path), plugins=[SettingsPlugin(), plugin]
+        load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml"),
+        plugins=[SettingsPlugin(), plugin],
     )
     runtime.start()
     try:

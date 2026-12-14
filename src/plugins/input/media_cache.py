@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 import threading
 from pathlib import Path
 
@@ -17,7 +18,7 @@ class MediaCache:
         self.downloader = downloader
         self.url = url
         self.path = Path(path)
-        self.part = self.path.with_suffix(self.path.suffix + ".part")
+        self.published = False
         self.stop_event = stop_event
         self.progress = progress
         self.condition = threading.Condition()
@@ -37,7 +38,10 @@ class MediaCache:
         self.server = None
         self.server_thread = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.fd = os.open(self.part, os.O_CREAT | os.O_TRUNC | os.O_RDWR, 0o600)
+        self.fd, name = tempfile.mkstemp(
+            prefix=self.path.name + ".", suffix=".part", dir=self.path.parent
+        )
+        self.part = Path(name)
 
     def cancelled(self):
         return self.closed or (self.stop_event is not None and self.stop_event.is_set())
@@ -66,12 +70,23 @@ class MediaCache:
                         r"bytes 0-0/(\d+)",
                         response.headers.get("content-range", ""),
                     )
-                    if not match or sum(map(len, response.iter_bytes())) != 1:
+                    if (
+                        not match
+                        or not int(match[1])
+                        or sum(map(len, response.iter_bytes())) != 1
+                    ):
                         raise OSError("Invalid range probe")
                     self.total = int(match[1])
                     self.ranged = True
+                elif response.status_code == 200:
+                    length = response.headers.get("content-length")
+                    if length is not None:
+                        if not length.isdecimal() or not int(length):
+                            raise OSError("Invalid media length")
+                        self.total = int(length)
                 else:
-                    self.total = int(response.headers.get("content-length", 0))
+                    raise OSError("Invalid media response")
+            self.check()
             self.progress.total = self.total
             if self.ranged:
                 self.downloader.acquire_connection(self, True)
@@ -81,7 +96,12 @@ class MediaCache:
                 finally:
                     self.downloader.release_connection()
             target = self.range_worker if self.ranged else self.stream_worker
-            count = self.downloader._connections if self.ranged else 1
+            count = 1
+            if self.ranged:
+                remaining = (self.total - 1) // BLOCK_SIZE
+                count = min(remaining, self.downloader._connections)
+                if not count:
+                    self.finish()
             self.workers = [
                 threading.Thread(target=target, name="media-cache", daemon=True)
                 for _ in range(count)
@@ -101,69 +121,72 @@ class MediaCache:
 
     def fail(self, exc):
         with self.condition:
-            if not self.error:
-                self.error = str(exc)
+            if self.done.is_set():
+                return
+            self.error = str(exc) or type(exc).__name__
             self.condition.notify_all()
             self.done.set()
+
+    def _write(self, data, offset):
+        view = memoryview(data)
+        while view:
+            self.check()
+            written = os.pwrite(self.fd, view, offset)
+            if not written:
+                raise OSError("Cannot write the media cache")
+            offset += written
+            view = view[written:]
 
     def fetch(self, index, client):
         start = index * BLOCK_SIZE
         end = min(self.total, start + BLOCK_SIZE) - 1
-        temporary = self.part.with_name(self.part.name + f".chunk{index}")
-        try:
-            for attempt in range(4):
-                try:
-                    self.check()
-                    headers = {"Range": f"bytes={start}-{end}"}
-                    if self.validator:
-                        headers["If-Range"] = self.validator
-                    # The caller supplies a client that lives as long as its
-                    # worker thread, so consecutive blocks reuse one keep-alive
-                    # connection instead of paying TCP+TLS setup per block.
-                    with client.stream("GET", self.url, headers=headers) as response:
-                        expected = f"bytes {start}-{end}/{self.total}"
-                        if (
-                            response.status_code != 206
-                            or response.headers.get("content-range") != expected
-                        ):
-                            raise OSError("Source range or resource changed")
-                        validator = response.headers.get(
-                            "etag"
-                        ) or response.headers.get("last-modified")
-                        if self.validator and validator != self.validator:
-                            raise OSError("Source resource changed")
-                        size = 0
-                        with temporary.open("wb") as output:
-                            for data in response.iter_bytes(IO_SIZE):
-                                self.check()
-                                size += len(data)
-                                if size > end - start + 1:
-                                    raise OSError("Oversized range response")
-                                output.write(data)
-                        if size != end - start + 1:
-                            raise OSError("Truncated range response")
-                    with temporary.open("rb") as source:
-                        offset = start
-                        while data := source.read(IO_SIZE):
-                            os.pwrite(self.fd, data, offset)
-                            offset += len(data)
-                    with self.condition:
-                        self.complete.add(index)
-                        self.active.discard(index)
-                        self.condition.notify_all()
-                    self.progress.add(size)
-                    return
-                except Exception:
-                    if attempt == 3 or self.cancelled():
-                        raise
-        finally:
-            temporary.unlink(missing_ok=True)
+        headers = {"Range": f"bytes={start}-{end}"}
+        if self.validator:
+            headers["If-Range"] = self.validator
+        for attempt in range(4):
+            self.check()
+            try:
+                with client.stream("GET", self.url, headers=headers) as response:
+                    expected = f"bytes {start}-{end}/{self.total}"
+                    if (
+                        response.status_code != 206
+                        or response.headers.get("content-range") != expected
+                    ):
+                        raise OSError("Source range or resource changed")
+                    validator = response.headers.get("etag") or response.headers.get(
+                        "last-modified"
+                    )
+                    if self.validator and validator != self.validator:
+                        raise OSError("Source resource changed")
+                    # Readers cannot see this block until the full range is valid.
+                    offset = start
+                    for data in response.iter_bytes(IO_SIZE):
+                        if offset + len(data) > end + 1:
+                            raise OSError("Oversized range response")
+                        self._write(data, offset)
+                        offset += len(data)
+                    if offset != end + 1:
+                        raise OSError("Truncated range response")
+                break
+            except Exception:
+                if attempt == 3 or self.cancelled() or self.error:
+                    raise
+        self.progress.add(end - start + 1)
+        with self.condition:
+            self.check()
+            self.complete.add(index)
+            self.active.discard(index)
+            self.condition.notify_all()
 
     def finish(self):
         with self.condition:
             if self.done.is_set():
                 return
+            self.check()
+            if not self.total or os.fstat(self.fd).st_size != self.total:
+                raise OSError("Incomplete media cache")
             os.replace(self.part, self.path)
+            self.published = True
             self.done.set()
             self.condition.notify_all()
         self.progress.finish()
@@ -178,16 +201,16 @@ class MediaCache:
         # One client per worker: its connection pool keeps a single keep-alive
         # connection for every block this thread fetches.
         count = (self.total + BLOCK_SIZE - 1) // BLOCK_SIZE
-        client = self.downloader._make_client()
+        client = None
         try:
+            client = self.downloader._make_client()
             while True:
                 with self.condition:
                     if self.done.is_set():
                         return
                     self.check()
                     if len(self.complete) == count:
-                        self.finish()
-                        return
+                        break
                     index = self._next_available(self.demand)
                     demanded = index is not None
                     if index is None:
@@ -210,12 +233,12 @@ class MediaCache:
                     self.fetch(index, client)
                 finally:
                     self.downloader.release_connection()
-        except Exception as exc:
-            logging.getLogger(__name__).exception("Media range worker failed")
-            if not self.done.is_set():
-                self.fail(exc)
+            self.finish()
+        except Exception as exc:  # noqa: BLE001 - Notify all waiting readers of worker failure.
+            self.fail(exc)
         finally:
-            client.close()
+            if client is not None:
+                client.close()
 
     def stream_worker(self):
         acquired = False
@@ -227,6 +250,8 @@ class MediaCache:
                 client.stream("GET", self.url) as response,
             ):
                 response.raise_for_status()
+                if response.status_code != 200:
+                    raise OSError("Expected a complete media response")
                 validator = response.headers.get("etag") or response.headers.get(
                     "last-modified"
                 )
@@ -234,7 +259,9 @@ class MediaCache:
                     raise OSError("Source resource changed")
                 for data in response.iter_bytes(IO_SIZE):
                     self.check()
-                    os.pwrite(self.fd, data, self.sequential_end)
+                    if self.total and self.sequential_end + len(data) > self.total:
+                        raise OSError("Oversized media response")
+                    self._write(data, self.sequential_end)
                     with self.condition:
                         self.sequential_end += len(data)
                         self.condition.notify_all()
@@ -243,8 +270,7 @@ class MediaCache:
                 raise OSError("Truncated media response")
             self.total = self.sequential_end
             self.finish()
-        except Exception as exc:
-            logging.getLogger(__name__).exception("Media stream worker failed")
+        except Exception as exc:  # noqa: BLE001 - Notify all waiting readers of worker failure.
             self.fail(exc)
         finally:
             if acquired:
@@ -254,6 +280,12 @@ class MediaCache:
         with self.condition:
             while True:
                 self.check()
+                if offset < 0 or size < 0 or (self.total and offset >= self.total):
+                    raise OSError("Invalid media read")
+                if not size:
+                    return b""
+                if self.total:
+                    size = min(size, self.total - offset)
                 if self.ranged:
                     index = offset // BLOCK_SIZE
                     if index in self.complete:
@@ -351,18 +383,20 @@ class MediaCache:
                 self.closed = True
                 self.condition.notify_all()
             for worker in self.workers:
-                if worker is not threading.current_thread():
+                if (
+                    worker.ident is not None
+                    and worker is not threading.current_thread()
+                ):
                     worker.join()
             if self.server:
-                self.server.shutdown()
-                self.server.server_close()
-                if self.server_thread is not None:
+                if self.server_thread is not None and self.server_thread.is_alive():
+                    self.server.shutdown()
                     self.server_thread.join()
+                self.server.server_close()
                 self.server = None
             with self.condition:
                 if self.fd >= 0:
                     os.close(self.fd)
                     self.fd = -1
-            if not self.path.exists():
-                self.part.unlink(missing_ok=True)
+            self.part.unlink(missing_ok=True)
             self.done.set()

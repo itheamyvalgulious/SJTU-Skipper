@@ -1,4 +1,4 @@
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { compact as compactContext } from "@oh-my-pi/pi-agent-core/compaction";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
@@ -152,6 +152,7 @@ interface Configuration {
   registry: ModelRegistry;
   allowed: Model<Api>[];
   selectors: Record<string, string>;
+  roleDefinitions: Map<string, RoleDefinition>;
 }
 type RoleInspection = { error: string } | (ResolvedModelRoleValue & { model: Model<Api> });
 const FILE_TOOLS = new Set<string>([
@@ -204,22 +205,23 @@ export class Runtime {
   private generations = new Map<string, AbortController>();
   private opening = new Set<string>();
   private roleDefinitions = new Map<string, RoleDefinition>();
+  private configurationQueue = Promise.resolve();
   constructor(
     private root: string,
     private persistence?: RuntimePersistence,
     private callback?: RuntimeCallback,
     registeredRoles: RoleDefinition[] = BUILTIN_ROLES,
   ) {
-    this.setRoles(registeredRoles);
+    this.roleDefinitions = this.buildRoles(registeredRoles);
   }
-  private setRoles(definitions: RoleDefinition[]) {
+  private buildRoles(definitions: RoleDefinition[]) {
     const roles = new Map<string, RoleDefinition>();
     for (const definition of definitions) {
       if (roles.has(definition.id)) throw new Error(`Duplicate role: ${definition.id}`);
       roles.set(definition.id, definition);
     }
     for (const definition of BUILTIN_ROLES) roles.set(definition.id, definition);
-    this.roleDefinitions = roles;
+    return roles;
   }
   private lastAssistant(conversation: Conversation) {
     return conversation.session.messages.findLast((message) => message.role === "assistant");
@@ -420,11 +422,15 @@ export class Runtime {
     };
   }
 
-  private async configuration(models: string, roles: string): Promise<Configuration> {
+  private async configuration(
+    models: string,
+    roles: string,
+    roleDefinitions = this.roleDefinitions,
+  ): Promise<Configuration> {
     const parsed = validate(modelsConfigurationSchema, Bun.YAML.parse(models), "models.yml");
     const supplied = validate(rolesConfigurationSchema, Bun.YAML.parse(roles), "roles.yml");
     const selectors: Record<string, string> = {};
-    for (const [role, definition] of this.roleDefinitions) {
+    for (const [role, definition] of roleDefinitions) {
       const value = Object.hasOwn(supplied, role)
         ? supplied[role]
         : (definition.default_selector ?? "@default");
@@ -449,7 +455,7 @@ export class Runtime {
           throw new Error(`Invalid selector for ${role}: ${JSON.stringify(selector)}`);
         if (/^(?:@|pi\/|\*(?::|$))/.test(pattern)) {
           const target = resolveExplicitModelRole(pattern, roleLookup);
-          if (!target || !this.roleDefinitions.has(target))
+          if (!target || !roleDefinitions.has(target))
             throw new Error(`Invalid role alias for ${role}: ${pattern}`);
           targets.push(target);
         } else if (pattern.includes(":")) {
@@ -503,6 +509,7 @@ export class Runtime {
       registry,
       allowed,
       selectors,
+      roleDefinitions,
     };
   }
 
@@ -511,7 +518,7 @@ export class Runtime {
     role: string,
     selector = config.selectors[role],
   ): RoleInspection {
-    const definition = this.roleDefinitions.get(role);
+    const definition = config.roleDefinitions.get(role);
     if (!definition) return { error: `Unknown role: ${role}` };
     if (!config.allowed.length)
       return { error: "No providers configured. Add a provider in LLM settings." };
@@ -588,6 +595,7 @@ export class Runtime {
       }
       throw error;
     }
+    this.roleDefinitions = config.roleDefinitions;
     this.config = config;
     if (persist) {
       this.persistence?.save({
@@ -697,7 +705,25 @@ export class Runtime {
   ): Promise<IpcResults[M]> {
     if (this.persistenceError) throw this.persistenceError;
     const operation = [method, params] as IpcOperation;
-    const result = await this.dispatchRequest(...operation, emit);
+    const dispatch = () => this.dispatchRequest(...operation, emit);
+    let pending: Promise<unknown>;
+    switch (method) {
+      case IpcMethod.CONFIGURE:
+      case IpcMethod.ROLES_SYNC:
+      case IpcMethod.PROVIDER_SET:
+      case IpcMethod.PROVIDER_REMOVE:
+      case IpcMethod.MODELS_SET:
+      case IpcMethod.ROLE_SET:
+        pending = this.configurationQueue.then(dispatch);
+        this.configurationQueue = pending.then(
+          () => {},
+          () => {},
+        );
+        break;
+      default:
+        pending = dispatch();
+    }
+    const result = await pending;
     if (this.persistenceError) throw this.persistenceError;
     return result as IpcResults[M];
   }
@@ -803,20 +829,14 @@ export class Runtime {
       }
     }
     if (method === IpcMethod.ROLES_SYNC) {
-      const previous = this.roleDefinitions;
-      this.setRoles(params.roles);
-      try {
-        const config = await this.load();
-        await this.storeConfiguration(
-          await this.configuration(
-            config.models,
-            Bun.YAML.stringify(params.selectors ?? config.selectors),
-          ),
-        );
-      } catch (error) {
-        this.roleDefinitions = previous;
-        throw error;
-      }
+      const config = await this.load();
+      await this.storeConfiguration(
+        await this.configuration(
+          config.models,
+          Bun.YAML.stringify(params.selectors ?? config.selectors),
+          this.buildRoles(params.roles),
+        ),
+      );
       return this.catalog();
     }
     if (method === IpcMethod.CONFIGURE) {
@@ -824,9 +844,11 @@ export class Runtime {
         typeof params.models === "string" ? params.models : Bun.YAML.stringify(params.models),
         typeof params.roles === "string" ? params.roles : Bun.YAML.stringify(params.roles),
       );
-      for (const role of this.roleDefinitions.keys()) this.resolve(config, role);
+      if (!params.allow_unresolved_roles) {
+        for (const role of config.roleDefinitions.keys()) this.resolve(config, role);
+      }
       await this.storeConfiguration(config);
-      return this.dispatch(IpcMethod.INFO, {}, emit);
+      return this.info();
     }
     if (method === IpcMethod.CATALOG) return this.catalog();
     if (method === IpcMethod.DISCOVER) return this.discover(params.provider);
@@ -929,8 +951,13 @@ export class Runtime {
     if (method === IpcMethod.CLOSE_SESSION) {
       conversation.closing ??= (async () => {
         await this.terminate(conversation);
-        await conversation.session.dispose();
-        this.sessions.delete(id);
+        try {
+          await conversation.session.dispose();
+        } finally {
+          if (conversation.workspace !== conversation.owner?.workspace)
+            await rm(conversation.workspace.cwd, { recursive: true, force: true });
+          this.sessions.delete(id);
+        }
       })();
       await conversation.closing;
       return { ok: true };
@@ -951,6 +978,7 @@ export class Runtime {
       conversation.emit = emit;
       let steps = 0;
       const stopExecution = observeExecution(conversation.session, emit, id);
+      const usageTotals = { input: 0, output: 0, cacheRead: 0, total: 0 };
       const toolCalls: ToolCallRecord[] = [];
       const diagramReview = conversation.reviewTargets && {
         changedTargets: conversation.changedTargets,
@@ -964,6 +992,13 @@ export class Runtime {
       const pendingTools = new Map<string, Pick<ToolCallRecord, "name" | "arguments">>();
       const unsubscribe = conversation.session.subscribe((event) => {
         const base = { session_id: id, step: steps };
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          const usage = event.message.usage;
+          usageTotals.input += usage.input;
+          usageTotals.output += usage.output;
+          usageTotals.cacheRead += usage.cacheRead;
+          usageTotals.total += usage.totalTokens;
+        }
         if (event.type === "turn_start") {
           ++steps;
         }
@@ -1142,26 +1177,13 @@ export class Runtime {
             ? (last.errorMessage ?? `Model run did not finish: ${last.stopReason}`)
             : "";
         emit(RuntimeEvent.MESSAGE, { session_id: id, role: "assistant", content: text });
-        const usageTotals = messages.reduce(
-          (acc, message) => {
-            if (message.role !== "assistant") return acc;
-            const usage = message.usage;
-            acc.input += usage.input;
-            acc.output += usage.output;
-            acc.cacheRead += usage.cacheRead;
-            acc.total += usage.totalTokens;
-            return acc;
-          },
-          { input: 0, output: 0, cacheRead: 0, total: 0 },
-        );
-        const total_tokens = usageTotals.total;
         return {
           session_id: id,
           final_message: text,
           final_message_block_ids: stopExecution.finalTextBlockIds(),
           steps,
           error,
-          total_tokens,
+          total_tokens: usageTotals.total,
           input_tokens: usageTotals.input,
           output_tokens: usageTotals.output,
           cache_read_tokens: usageTotals.cacheRead,
@@ -1290,6 +1312,7 @@ export class Runtime {
     }
     if (this.opening.has(id)) throw new Error(`Session is already opening: ${id}`);
     this.opening.add(id);
+    const privateWorkspace = child?.shared ? undefined : path.join(this.root, "workspaces", id);
     try {
       const role = params.role ?? AgentRole.DEFAULT;
       const classId = params.class_id;
@@ -1307,7 +1330,8 @@ export class Runtime {
           ? this.roleError(AgentRole.COMPACTION, config.selectors.compaction, compact.error).message
           : undefined;
       const shared = child?.shared ? child.owner.workspace : undefined;
-      const cwd = shared?.cwd ?? path.join(this.root, "workspaces", id);
+      const cwd = shared?.cwd ?? privateWorkspace;
+      if (!cwd) throw new Error("Missing session workspace");
       const workspace = shared ?? new Workspace(cwd);
       if (!shared) {
         await mkdir(cwd, { recursive: true });
@@ -1398,13 +1422,10 @@ export class Runtime {
           api.on("context", async ({ messages }) => {
             if (messages.every((message) => message.role === "user" && message.steering)) return;
             if (!this.callback) throw new Error("Runtime callback handler is unavailable");
-            const text = (await this.callback({
-              session_id: id,
-              role,
-              kind: "context",
-              name: "context",
-              arguments: {},
-            })) as string;
+            const text = (await this.callback(
+              { session_id: id, role, kind: "context", name: "context", arguments: {} },
+              this.sessions.get(id)?.run?.controller.signal,
+            )) as string;
             if (text) {
               return {
                 messages: [
@@ -1629,6 +1650,9 @@ export class Runtime {
         failedTargets: new Set(),
       });
       return { id, model: result.session.model?.id ?? "" };
+    } catch (error) {
+      if (privateWorkspace) await rm(privateWorkspace, { recursive: true, force: true });
+      throw error;
     } finally {
       this.opening.delete(id);
     }

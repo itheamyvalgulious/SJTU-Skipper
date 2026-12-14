@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from core.context import (
@@ -27,6 +28,14 @@ from integrations.sjtu_canvas import InputError
 
 from .catalog import Catalog
 from .tree import build_tree
+
+
+def owned_upload(data_dir: Path, user_id: str, source: str) -> Path:
+    root = user_root_dir(data_dir, user_id).resolve() / "uploads"
+    path = Path(source).expanduser().resolve()
+    if not path.is_relative_to(root) or path == root:
+        raise PermissionError("The recording is outside the user's upload directory.")
+    return path
 
 
 class StreamView(StrEnum):
@@ -150,10 +159,18 @@ class InputPlugin(Plugin):
             return self._resolve_media(meta, ctx)
 
     def save_metadata(self, meta, *, user_id: str):
-        root = self._ctx.class_dir(meta["class_id"], user_id=user_id)
-        (root / "meta.json").write_text(
-            json.dumps(meta, ensure_ascii=False), encoding="utf-8"
-        )
+        class_id = Scope(id=meta["class_id"]).id
+        root = self._ctx.class_dir(class_id, user_id=user_id)
+        with NamedTemporaryFile(
+            dir=root, mode="w", encoding="utf-8", delete=False
+        ) as output:
+            temporary = Path(output.name)
+            try:
+                json.dump(meta, output, ensure_ascii=False)
+                output.close()
+                temporary.replace(root / "meta.json")
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def _default_course_info(self, uid: str) -> tuple[str, str] | None:
         db = self._ctx.service("central_db")
@@ -289,7 +306,7 @@ class InputPlugin(Plugin):
                     item = json.loads(path.read_text("utf-8"))
                 except (OSError, ValueError):
                     continue
-                if isinstance(item, dict) and item.get("class_id"):
+                if isinstance(item, dict) and item.get("class_id") == path.parent.name:
                     classes[item["class_id"]] = item
         return [
             {
@@ -440,13 +457,17 @@ class InputPlugin(Plugin):
             raise KeyError("Course not found")
 
     def _class_metadata(self, class_id, *, load=True):
+        Scope(id=class_id)
         uid = require_user_id()
         st = self._state(uid)
         with st.lock:
             meta = st.classes.get(class_id)
         path = user_classes_dir(self._ctx.data_dir, uid) / class_id / "meta.json"
         if path.is_file():
-            meta = json.loads(path.read_text("utf-8"))
+            saved = json.loads(path.read_text("utf-8"))
+            if saved.get("class_id") != class_id:
+                raise ValueError("The recording belongs to a different class.")
+            meta = saved
         if meta is None and load:
             self._load_directory()
             course_id = class_id.rsplit("-", 2)[0]
@@ -495,11 +516,20 @@ class InputPlugin(Plugin):
         if live and meta.get("live_id"):
             devices = self._state().catalog.get_live_devices(str(meta["live_id"]))
             urls = [str(device["url"]) for device in devices if device.get("url")]
+            meta["sources"] = []
             if urls:
-                index = int(self._settings.get("input.live_device"))
+                index = max(0, int(self._settings.get("input.live_device")))
                 streams = {"main": urls[min(index, len(urls) - 1)]}
-                if len(urls) > 1:
-                    streams["screen"] = urls[1]
+                screen = next(
+                    (
+                        str(device["url"])
+                        for device in devices
+                        if device.get("url") and str(device.get("view_num")) == "2"
+                    ),
+                    urls[1] if len(urls) > 1 else "",
+                )
+                if screen and screen != streams["main"]:
+                    streams["screen"] = screen
                 meta["sources"] = [streams["main"]]
                 stream_parts = [streams]
         elif meta.get("videos"):
@@ -515,13 +545,12 @@ class InputPlugin(Plugin):
                 )
             if ctx is not None:
                 ctx.report_progress(len(resolved), len(resolved), "sources")
-            stream_parts = [
-                {
-                    "main": item.get("1") or next(iter(item.values()), ""),
-                    **({"screen": item["2"]} if item.get("2") else {}),
-                }
-                for item in resolved
-            ]
+            for item in resolved:
+                main = item.get("1") or next(filter(None, item.values()), "")
+                streams = {"main": main}
+                if item.get("2") and item["2"] != main:
+                    streams["screen"] = item["2"]
+                stream_parts.append(streams)
             meta["sources"] = [part["main"] for part in stream_parts]
         elif meta.get("sources"):
             for index, source in enumerate(meta["sources"]):
@@ -550,13 +579,23 @@ class InputPlugin(Plugin):
             "sources": [source],
             "mode": "live" if kind == SourceKind.LIVE else "recording",
         }
+        if not source.startswith(("http://", "https://")):
+            meta["sources"] = [str(owned_upload(self._ctx.data_dir, uid, source))]
         if effective_course_id:
+            Scope(kind="course", id=effective_course_id)
             meta["course_id"] = effective_course_id
-            scope_meta: dict[str, Any] = {}
             if default_info is not None and effective_course_id == default_info[0]:
                 self._set_default_course_deleted(uid, False)
-                scope_meta = {"name": default_info[1], "is_default": True}
-            self._register_scope(uid, "course", effective_course_id, scope_meta)
+                self._register_scope(
+                    uid,
+                    "course",
+                    effective_course_id,
+                    {"name": default_info[1], "is_default": True},
+                )
+            elif (
+                db := self._ctx.service("central_db")
+            ) is not None and not db.owns_scope(uid, "course", effective_course_id):
+                raise PermissionError("The course does not belong to this user.")
         state = self._state(uid)
         with state.lock:
             state.classes[class_id] = meta
@@ -571,7 +610,6 @@ class InputPlugin(Plugin):
 
         st = self._state(uid)
         db = self._ctx.service("central_db")
-        uploads_root = (user_root_dir(self._ctx.data_dir, uid) / "uploads").resolve()
         target_classes = [
             item["class_id"]
             for item in self.get_classes()
@@ -579,59 +617,36 @@ class InputPlugin(Plugin):
         ]
         target_set = set(target_classes)
         for phase in self._ctx.scheduler.user_snapshot(uid).phases:
-            p_class = getattr(phase, "class_id", None)
-            p_course = getattr(phase, "course_id", None)
-            p_scope = getattr(phase, "scope", None)
-            p_state = str(getattr(phase, "state", ""))
-            if p_state == "completed":
-                continue
-            try:
-                if p_class in target_set:
-                    self._ctx.scheduler.cancel_phase(
-                        Scope(kind="class", id=p_class), phase.phase, user_id=uid
-                    )
-                elif p_scope and p_scope.kind == "course" and p_scope.id == cid_str:
-                    self._ctx.scheduler.cancel_phase(
-                        Scope(kind="course", id=cid_str), phase.phase, user_id=uid
-                    )
-                elif p_course == cid_str and p_class:
-                    self._ctx.scheduler.cancel_phase(
-                        Scope(kind="class", id=p_class), phase.phase, user_id=uid
-                    )
-            except Exception:
-                self._ctx.logger.debug(
-                    "Failed cancelling phase during default course deletion",
-                    exc_info=True,
-                )
+            if phase.state != "completed" and (
+                phase.class_id in target_set or phase.course_id == cid_str
+            ):
+                self._ctx.scheduler.cancel_phase(phase.scope, phase.phase, user_id=uid)
 
         classes_root = user_classes_dir(self._ctx.data_dir, uid)
         for class_id in target_classes:
             meta_path = classes_root / class_id / "meta.json"
+            with st.lock:
+                meta = st.classes.get(class_id, {})
             if meta_path.is_file():
-                try:
-                    meta = json.loads(meta_path.read_text("utf-8"))
-                    for src in meta.get("sources", []):
-                        src_str = str(src)
-                        if not src_str.startswith(("http://", "https://")):
-                            src_path = Path(src_str).expanduser().resolve()
-                            if (
-                                str(src_path).startswith(str(uploads_root) + "/")
-                                and src_path.is_file()
-                            ):
-                                src_path.unlink(missing_ok=True)
-                except Exception:
-                    self._ctx.logger.debug(
-                        "Failed cleaning uploaded media for %s", class_id, exc_info=True
-                    )
-            shutil.rmtree(classes_root / class_id, ignore_errors=True)
+                meta = json.loads(meta_path.read_text("utf-8"))
+            for source in meta.get("sources", []):
+                if not source.startswith(("http://", "https://")):
+                    try:
+                        upload = owned_upload(self._ctx.data_dir, uid, source)
+                    except PermissionError:
+                        continue
+                    if upload.is_file():
+                        upload.unlink(missing_ok=True)
+            if (classes_root / class_id).exists():
+                shutil.rmtree(classes_root / class_id)
             with st.lock:
                 st.classes.pop(class_id, None)
             if db is not None:
                 db.delete_scope(uid, "class", class_id)
 
-        shutil.rmtree(
-            user_courses_dir(self._ctx.data_dir, uid) / cid_str, ignore_errors=True
-        )
+        course_dir = user_courses_dir(self._ctx.data_dir, uid) / cid_str
+        if course_dir.exists():
+            shutil.rmtree(course_dir)
         if db is not None:
             db.delete_scope(uid, "course", cid_str)
         self._set_default_course_deleted(uid, True)
@@ -665,9 +680,9 @@ class InputPlugin(Plugin):
             path = (
                 self._recording_path(meta, index, source)
                 if source.startswith(("http://", "https://"))
-                else Path(source)
+                else owned_upload(self._ctx.data_dir, require_user_id(), source)
             )
-        if not path.is_file() or path.suffix == ".part":
+        if not path.is_file() or not path.stat().st_size or path.suffix == ".part":
             raise FileNotFoundError("Recording unavailable")
         return path
 
@@ -676,7 +691,7 @@ class InputPlugin(Plugin):
         identity = str(videos[index]) if index < len(videos) else url
         return (
             user_classes_dir(self._ctx.data_dir, user_id)
-            / meta["class_id"]
+            / Scope(id=meta["class_id"]).id
             / "phases"
             / "prepare"
             / "media"
@@ -692,7 +707,7 @@ class InputPlugin(Plugin):
             probe_url = url
             if url.startswith(("http://", "https://")):
                 cached = self._recording_path(meta, index, url, user_id=ctx.user_id)
-                if cached.is_file():
+                if cached.is_file() and cached.stat().st_size:
                     probe_url = str(cached)
             result = ctx.run_process(
                 [
@@ -706,17 +721,25 @@ class InputPlugin(Plugin):
                     probe_url,
                 ]
             )
+            if ctx.is_cancelled():
+                return
             info = json.loads(result.stdout)["format"]
             duration = float(info["duration"])
             if not math.isfinite(duration) or duration <= 0:
                 raise ValueError("The recording duration must be positive")
+            try:
+                bit_rate = float(info.get("bit_rate") or 0)
+            except (ValueError, TypeError):
+                bit_rate = 0
+            if not math.isfinite(bit_rate) or bit_rate <= 0:
+                bit_rate = 2_000_000
             parts.append(
                 {
                     "url": url,
                     "index": index,
                     "start": position,
                     "end": position + duration,
-                    "bit_rate": float(info.get("bit_rate") or 2_000_000),
+                    "bit_rate": bit_rate,
                 }
             )
             position += duration

@@ -91,14 +91,26 @@ def _make_agent_runtime(
     llm = runtime_type(script)
     settings = settings or FakeSettings()
     runtime = build_runtime(
-        load_config(data_dir=tmp_path),
+        load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml"),
         llm=llm,
         plugins=[StubSettingsPlugin(settings), StubLLMPlugin(), AgentPlugin()],
     )
     runtime.start()
+    for uid in ("writer", "alice", "bob", "writer-owner", "student"):
+        runtime.central_db.upsert_canvas_user(
+            uid,
+            login_id=uid,
+            display_name=uid,
+            canvas_base_url=runtime.config.canvas_base_url,
+            canvas_token="test",
+            initial_stt=100,
+            initial_llm=100000,
+            explicit_user_id=uid,
+        )
     return runtime, runtime.services.require("agent"), llm, settings
 
 
+@user_context("writer")
 def test_ordered_followups_and_review_approval(tmp_path):
     def script(sdk, params):
         yield {
@@ -124,6 +136,7 @@ def test_ordered_followups_and_review_approval(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_sessions_use_roles_and_authorized_files(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path)
     try:
@@ -170,6 +183,7 @@ def test_sessions_use_roles_and_authorized_files(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_session_step_ignores_meta(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path)
     try:
@@ -191,6 +205,7 @@ def test_session_step_ignores_meta(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_sequential_runs_and_events(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path)
     try:
@@ -226,6 +241,7 @@ def test_sequential_runs_and_events(tmp_path):
         {"finished": True},
     ],
 )
+@user_context("writer")
 def test_subagent_events_preserve_run(tmp_path, payload):
     def script(sdk, params):
         yield {
@@ -257,6 +273,7 @@ def test_subagent_events_preserve_run(tmp_path, payload):
         runtime.stop()
 
 
+@user_context("writer")
 def test_file_published_before_callback(tmp_path, monkeypatch):
     text = "# Formula\n\n$$\nf(x) = \"quoted\" + 'nested'\n$$\n"
 
@@ -311,6 +328,7 @@ def test_file_published_before_callback(tmp_path, monkeypatch):
         runtime.stop()
 
 
+@user_context("writer")
 def test_workspace_selectors(tmp_path):
     root = tmp_path / "draft"
     key, name = "graphs/*.tex", "graphs/My figure.2.tex"
@@ -361,6 +379,7 @@ def test_workspace_selectors(tmp_path):
     assert name in readonly and not readonly.names
 
 
+@user_context("writer")
 def test_publish_workspace_changes(tmp_path, monkeypatch):
     from contextlib import contextmanager
 
@@ -451,6 +470,7 @@ def test_publish_workspace_changes(tmp_path, monkeypatch):
         ("note.md", "old", {"content": "new"}),
     ],
 )
+@user_context("writer")
 def test_reject_invalid_file_delta(tmp_path, logical, existing, delta):
     root = tmp_path / "g"
     root.mkdir()
@@ -477,6 +497,7 @@ def test_reject_invalid_file_delta(tmp_path, logical, existing, delta):
         runtime.stop()
 
 
+@user_context("writer")
 def test_external_change_is_preserved(tmp_path):
     path = tmp_path / "notes.md"
     path.write_text("original")
@@ -504,6 +525,7 @@ def test_external_change_is_preserved(tmp_path):
 
 
 @pytest.mark.parametrize("logical", ["source.md", "unauthorized.md"])
+@user_context("writer")
 def test_reject_readonly_and_unknown_files(tmp_path, logical):
     def script(sdk, params):
         yield {
@@ -529,6 +551,7 @@ def test_reject_readonly_and_unknown_files(tmp_path, logical):
         runtime.stop()
 
 
+@user_context("writer")
 def test_incomplete_runtime_stream_is_failure(tmp_path):
     def script(sdk, params):
         if params["instruction"] == "Run":
@@ -555,6 +578,7 @@ def test_incomplete_runtime_stream_is_failure(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_cancel_stops_active_runtime_run(tmp_path):
     started = threading.Event()
 
@@ -567,9 +591,12 @@ def test_cancel_stops_active_runtime_run(tmp_path):
     try:
         session = agent.create_session("chat")
         outcomes = []
-        thread = threading.Thread(
-            target=lambda: outcomes.append(agent.run(session.id, "Run"))
-        )
+
+        @user_context("writer")
+        def run():
+            outcomes.append(agent.run(session.id, "Run"))
+
+        thread = threading.Thread(target=run)
         thread.start()
         assert started.wait(3)
         assert agent.run(session.id, "Concurrent").error
@@ -583,6 +610,7 @@ def test_cancel_stops_active_runtime_run(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_run_preserves_failure_when_cancel_fails(tmp_path):
     def fail(sdk, params):
         raise RuntimeError("runtime exited")
@@ -606,6 +634,7 @@ def test_run_preserves_failure_when_cancel_fails(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_runtime_json_survives_restart(tmp_path):
     from agent_runtime.client import RuntimeClient
 
@@ -617,24 +646,14 @@ def test_runtime_json_survives_restart(tmp_path):
         client.call(IPCMethod.INFO)
         directory = client.runtime_dir
         client.call(IPCMethod.CREDENTIALS, provider="deepseek", key="test-key")
-        client.call(
-            IPCMethod.IMPORT_CREDENTIALS,
-            provider="opencode-go",
-            credential={
-                "type": "oauth",
-                "access": "access",
-                "refresh": "refresh",
-                "expires": 9999999999999,
-            },
-        )
         client.call(IPCMethod.ROLE_SET, role="ask_instant", selector="@default")
         saved = json.loads(
-            (tmp_path / "users" / "default" / "settings.json").read_text()
+            (tmp_path / "users" / "writer" / "settings.json").read_text()
         )
         assert saved["llm.roles"]["ask_instant"] == "@default"
         auth_file = tmp_path / "runtime" / "auth.json"
         credentials = json.loads(auth_file.read_text())
-        assert credentials["llm"]["deepseek"]["key"] == "test-key"
+        assert credentials["llm"]["uwriter_deepseek"]["key"] == "test-key"
         assert auth_file.stat().st_mode & 0o777 == 0o600
         assert directory.stat().st_mode & 0o777 == 0o700
     finally:
@@ -645,12 +664,7 @@ def test_runtime_json_survives_restart(tmp_path):
     try:
         restored = replacement.call(IPCMethod.INFO)
         assert replacement.runtime_dir == directory
-        assert (
-            json.loads((tmp_path / "users" / "default" / "settings.json").read_text())[
-                "llm.models"
-            ]
-            == saved["llm.models"]
-        )
+        assert not saved.get("llm.models", {}).get("providers")
         assert restored["roles"]["ask_instant"] == restored["roles"]["default"]
         assert (
             json.loads((replacement.runtime_dir / "bootstrap.json").read_text())[
@@ -658,12 +672,11 @@ def test_runtime_json_survives_restart(tmp_path):
             ]
             == credentials["llm"]
         )
-        replacement.call(IPCMethod.LOGOUT, provider="opencode-go")
-        assert "opencode-go" not in json.loads(auth_file.read_text())["llm"]
     finally:
         replacement.close()
 
 
+@user_context("writer")
 def test_runtime_clears_workspaces_after_child_exit(tmp_path):
     from agent_runtime.client import RuntimeClient
 
@@ -686,6 +699,7 @@ def test_runtime_clears_workspaces_after_child_exit(tmp_path):
         client.close()
 
 
+@user_context("writer")
 def test_cleanup_does_not_start_runtime(tmp_path, monkeypatch):
     from agent_runtime.client import RuntimeClient
 
@@ -700,6 +714,7 @@ def test_cleanup_does_not_start_runtime(tmp_path, monkeypatch):
     assert client._process is None
 
 
+@user_context("writer")
 def test_execution_updates_session_model(tmp_path):
     def script(sdk, params):
         yield {
@@ -719,6 +734,7 @@ def test_execution_updates_session_model(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_message_bypasses_run_lock(tmp_path):
     started = threading.Event()
     release = threading.Event()
@@ -747,9 +763,12 @@ def test_message_bypasses_run_lock(tmp_path):
     sdk.call = call
     session = agent.create_session("writer")
     observed = []
-    thread = threading.Thread(
-        target=lambda: agent.run(session.id, "start", on_event=observed.append)
-    )
+
+    @user_context("writer")
+    def run():
+        agent.run(session.id, "start", on_event=observed.append)
+
+    thread = threading.Thread(target=run)
     thread.start()
     try:
         assert started.wait(3)
@@ -771,6 +790,7 @@ def test_message_bypasses_run_lock(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_message_rejects_invalid_or_closed(tmp_path, monkeypatch):
     from agent_runtime.client import RuntimeClient
 
@@ -812,6 +832,7 @@ def _custom_tool(name="lookup", handler=None):
     )
 
 
+@user_context("writer")
 def test_note_tool_permissions(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -932,6 +953,7 @@ def test_note_tool_permissions(tmp_path, monkeypatch):
         runtime.stop()
 
 
+@user_context("student")
 def test_assistant_callbacks(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
     try:
@@ -983,6 +1005,7 @@ def test_assistant_callbacks(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_extensions_are_role_scoped(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
     seen = []
@@ -1039,6 +1062,7 @@ def test_extensions_are_role_scoped(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_dynamic_context_role_scoped(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
     current = "first"
@@ -1082,6 +1106,7 @@ def test_dynamic_context_role_scoped(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_student_source_tool_opt_in(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
     utterances = ["First student message"]
@@ -1132,6 +1157,7 @@ def test_student_source_tool_opt_in(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_prompt_extensions_do_not_require_callbacks(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path)
     try:
@@ -1146,6 +1172,7 @@ def test_prompt_extensions_do_not_require_callbacks(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_extensions_reject_tool_collisions(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path)
     try:
@@ -1198,6 +1225,7 @@ def test_extensions_reject_tool_collisions(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_hook_order_and_reviewer_snapshot(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
     seen = []
@@ -1316,6 +1344,7 @@ def test_hook_order_and_reviewer_snapshot(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_unregister_preserves_live_callbacks(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
     try:
@@ -1342,6 +1371,7 @@ def test_unregister_preserves_live_callbacks(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_plugin_unload_removes_extensions(tmp_path):
     class ExtensionPlugin(Plugin):
         id = "extension_owner"
@@ -1367,6 +1397,7 @@ def test_plugin_unload_removes_extensions(tmp_path):
 
 
 @pytest.mark.parametrize("result", [{"continue": ""}, {"continue": "  "}, True])
+@user_context("writer")
 def test_hook_rejects_invalid_results(tmp_path, result):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
     try:
@@ -1399,6 +1430,7 @@ def test_hook_rejects_invalid_results(tmp_path, result):
         runtime.stop()
 
 
+@user_context("writer")
 def test_hook_exceptions_propagate(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
 
@@ -1433,6 +1465,7 @@ def test_hook_exceptions_propagate(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_custom_roles_and_reviewer_callbacks(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path, runtime_type=CallbackRuntime)
     try:
@@ -1476,6 +1509,7 @@ def test_custom_roles_and_reviewer_callbacks(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_unregistered_roles_are_rejected(tmp_path):
     runtime, agent, sdk, _ = _make_agent_runtime(tmp_path)
     try:

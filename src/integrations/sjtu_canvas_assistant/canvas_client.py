@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import (
     Any,
     Self,
@@ -100,14 +102,21 @@ class CanvasClient:
         follow_redirects: bool = True,
     ) -> httpx2.Response:
         url = self._absolute_url(path_or_url)
-        request_headers = self._headers(headers) if authorized else dict(headers or {})
+        base = urlparse(self.base_url)
+        target = urlparse(url)
+        same_origin = (base.scheme, base.netloc) == (target.scheme, target.netloc)
+        request_headers = (
+            self._headers(headers)
+            if authorized and same_origin
+            else dict(headers or {})
+        )
         try:
             if stream:
                 request = self._client.build_request(
                     method, url, params=params, headers=request_headers
                 )
                 response = self._client.send(
-                    request, stream=True, follow_redirects=True
+                    request, stream=True, follow_redirects=follow_redirects
                 )
                 try:
                     self._raise_for_status(response)
@@ -141,7 +150,11 @@ class CanvasClient:
     def _raise_for_status(self, response: httpx2.Response) -> None:
         if response.status_code < 400:
             return
-        message = self._safe_error_message(response)
+        message = (
+            self._safe_error_message(response)
+            if response.is_stream_consumed
+            else response.reason_phrase
+        )
         if response.status_code == 401:
             raise CanvasAuthError(401, "Canvas rejected the token. Check CANVAS_TOKEN.")
         if response.status_code == 403:
@@ -211,7 +224,7 @@ class CanvasClient:
             if link_next:
                 next_url = link_next
                 continue
-            if len(items) < per_page:
+            if next_url or len(items) < per_page:
                 break
             page += 1
 
@@ -504,25 +517,25 @@ class CanvasClient:
         if not url:
             raise DownloadError(f"Canvas file {display_name} has no download URL.")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = destination.with_name(destination.name + ".part")
-        response: httpx2.Response | None = None
-        try:
-            response = self._request("GET", url, stream=True)
-            with tmp_path.open("wb") as handle:
-                for chunk in response.iter_bytes(chunk_size=chunk_size):
-                    if chunk:
+        with NamedTemporaryFile(
+            dir=destination.parent, suffix=".part", delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            try:
+                with closing(self._request("GET", url, stream=True)) as response:
+                    for chunk in response.iter_bytes(chunk_size=chunk_size):
                         handle.write(chunk)
-            tmp_path.replace(destination)
-        except Exception:
-            if tmp_path.exists():
-                tmp_path.unlink()
-            raise
-        finally:
-            if response is not None:
-                response.close()
-
-        if expected_size and (size := destination.stat().st_size) != expected_size:
-            raise DownloadError(
-                f"Downloaded size mismatch for {display_name}: "
-                f"expected {expected_size}, got {size}."
-            )
+                size = handle.tell()
+                if expected_size and size != expected_size:
+                    raise DownloadError(
+                        f"Downloaded size mismatch for {display_name}: "
+                        f"expected {expected_size}, got {size}."
+                    )
+                handle.close()
+                temporary.replace(destination)
+            except httpx2.HTTPError as exc:
+                raise CanvasNetworkError(
+                    f"Canvas download failed: {_safe_url_label(url)}"
+                ) from exc
+            finally:
+                temporary.unlink(missing_ok=True)

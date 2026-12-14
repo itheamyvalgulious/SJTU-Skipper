@@ -28,11 +28,13 @@ class CreditBalances(APIModel):
 
 
 class AuthLoginRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     canvas_token: str
     canvas_base_url: str = ""
 
 
 class EmailCodeRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     email: str
 
 
@@ -44,6 +46,7 @@ class EmailCodeResponse(APIModel):
 
 
 class EmailLoginRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     email: str
     code: str
 
@@ -68,9 +71,10 @@ class UserRolesRequest(APIModel):
 
 
 class AdminCreditAdjustRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     bucket: Literal["stt", "llm"]
-    delta: int | None = None
-    balance: int | None = None
+    delta: int | None = Field(default=None, strict=True)
+    balance: int | None = Field(default=None, strict=True)
     reason: str = "admin_adjust"
 
 
@@ -163,6 +167,7 @@ class StartClassRequest(APIModel):
 
 
 class ManualSourceRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     title: str
     source: str
     kind: Literal["live", "recording"] = "recording"
@@ -222,6 +227,7 @@ class QAItem(APIModel):
 
 
 class NoteGenerateRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     instruction: str | None = None
 
 
@@ -299,6 +305,7 @@ class SettingsResponse(APIModel):
 
 
 class SettingsUpdateRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     values: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -415,12 +422,14 @@ class LLMLoginResponse(APIModel):
 
 
 class LearningUpsertRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     topic: str
     level: str = ""
     evidence: str = ""
 
 
 class PreferenceCreateRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
     scope: Literal["ask", "notes"]
     text: str
 
@@ -478,5 +487,6 @@ class WSEvent(APIModel):
         "settings.updated",
         "quota.updated",
         "toast",
+        "access.updated",
     ]
     payload: dict[str, Any] = Field(default_factory=dict)

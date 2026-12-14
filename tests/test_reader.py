@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from core.context import user_context
 from core.scheduler import (
     CancellationEvent,
     GroupChannel,
@@ -21,6 +22,7 @@ def publish(tmp_path, name, text, phase="note"):
     return path
 
 
+@user_context("student")
 def test_reader_lists_published_chunks_and_temporary_drafts(tmp_path, reader):
     publish(tmp_path, "note_knowledge.md", "# Knowledge\nPublished")
     publish(tmp_path, "chunks/0000/note_knowledge.md", "Chunk")
@@ -56,6 +58,7 @@ def test_reader_lists_published_chunks_and_temporary_drafts(tmp_path, reader):
         ('{"text":"x"}', '{"visual_only":true,"reason":"no_speech"}', ""),
     ],
 )
+@user_context("student")
 def test_visual_mode_follows_prepare_material(
     tmp_path, reader, note_env, monkeypatch, transcript, status, reason
 ):
@@ -103,6 +106,7 @@ def test_visual_mode_follows_prepare_material(
     assert docs["visual_only_reason"] == reason
 
 
+@user_context("student")
 def test_reader_ignores_incomplete_visual_records(tmp_path, reader):
     publish(tmp_path, "visual.jsonl", '{}\n{"text":" "}\n{"text":', "prepare")
     docs = reader.list_documents("lecture")
@@ -110,6 +114,7 @@ def test_reader_ignores_incomplete_visual_records(tmp_path, reader):
     assert docs["visual_only_reason"] == ""
 
 
+@user_context("student")
 def test_reader_preserves_markdown_and_footnotes(tmp_path, reader):
     text = (
         "# Heading\n\n" + "Paragraph.\n" * 1000 + "Footnote[^a]\n\n[^a]: Definition\n"
@@ -123,6 +128,7 @@ def test_reader_preserves_markdown_and_footnotes(tmp_path, reader):
 @pytest.mark.parametrize(
     "path", ["missing.md", "../other/note_knowledge.md", "/etc/passwd"]
 )
+@user_context("student")
 def test_reader_rejects_unknown_document(tmp_path, reader, path):
     publish(tmp_path, "note_knowledge.md", "Text")
     with pytest.raises(ValueError):
@@ -138,6 +144,7 @@ def test_reader_rejects_unknown_document(tmp_path, reader, path):
         (110, 120, [(2, 50, 60)]),
     ],
 )
+@user_context("student")
 def test_chunk_video_ranges(tmp_path, reader, start, end, expected):
     reader._plugin.ctx.scheduler.create_phase(
         "lecture",

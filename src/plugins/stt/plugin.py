@@ -55,6 +55,15 @@ _SETTING_SPECS: list[SettingsSpec] = [
         order=0,
     ),
     SettingsSpec(
+        key="stt.use_personal",
+        label="使用个人 STT 配置",
+        type=SettingType.BOOL,
+        default=False,
+        group="STT",
+        section="STT 提供方",
+        order=5,
+    ),
+    SettingsSpec(
         key="stt.provider",
         label="STT 提供方",
         type=SettingType.SELECT,
@@ -77,7 +86,7 @@ _SETTING_SPECS: list[SettingsSpec] = [
     ),
     SettingsSpec(
         key="stt.api_key",
-        label="服务 API Key（选填，填写后作为自建 BYOK 免扣平台额度）",
+        label="服务 API Key",
         type=SettingType.STRING,
         default="",
         group="STT",
@@ -331,12 +340,16 @@ class STTPlugin(Plugin):
     def enabled(self) -> bool:
         return bool(self._setting("stt.enabled"))
 
+    def _route(self) -> tuple[str, str]:
+        if not self._setting("stt.use_personal"):
+            return "compatible", ""
+        name = self._setting("stt.provider")
+        return name, self._setting(
+            "stt.api_key"
+        ).strip() if name == "compatible" else ""
+
     def is_byok(self) -> bool:
-        """Return True when the active user supplies an external STT provider or compatible API key."""
-        provider_name = str(self._setting("stt.provider") or "compatible").strip()
-        if provider_name != "compatible":
-            return True
-        return bool(str(self._setting("stt.api_key") or "").strip())
+        return self._route() != ("compatible", "")
 
     def _quota(self) -> Any:
         return self._ctx.service("quota")
@@ -347,10 +360,11 @@ class STTPlugin(Plugin):
             settings.register(spec)
 
     @contextmanager
-    def _provider(self, ctx: StepContext):
+    def _provider(self, ctx: StepContext, route: tuple[str, str]):
+        name, api_key = route
         provider = providers.create_provider(
-            str(self._setting("stt.provider")),
-            get=self._setting,
+            name,
+            get=lambda key: api_key if key == "stt.api_key" else self._setting(key),
             timeout=float(self._setting("stt.timeout")),
         )
         with self._lock:
@@ -369,7 +383,7 @@ class STTPlugin(Plugin):
     ) -> list[dict]:
         if ctx.is_cancelled() or not self.enabled() or not pcm:
             return []
-        with self._provider(ctx) as provider:
+        with self._provider(ctx, self._route()) as provider:
             return self._batch(ctx, provider, (pcm,), start, rate)
 
     def _batch(self, ctx, provider, blocks, start, rate, publish=None, progress=None):
@@ -389,6 +403,8 @@ class STTPlugin(Plugin):
                 wav.setframerate(rate)
                 wav.writeframes(data)
             result = provider.transcribe(buffer.getvalue(), **provider.metadata(""))
+            if ctx.is_cancelled():
+                return
             duration = len(data) / (rate * 2)
             if abs(float(result["duration_ms"]) / 1000 - duration) > 0.002:
                 raise STTError("The STT service did not process the complete upload.")
@@ -456,6 +472,8 @@ class STTPlugin(Plugin):
                         event = stream.receive(timeout=0.1)
                     except TimeoutError:
                         continue
+                    if stopped.is_set() or ctx.is_cancelled():
+                        return
                     kind = event["type"]
                     if kind == STTEventType.DONE and not state["finishing"]:
                         raise STTError(
@@ -470,8 +488,10 @@ class STTPlugin(Plugin):
                     processed = None
                     if kind in (STTEventType.PROGRESS, STTEventType.DONE):
                         processed = float(event["processed_ms"]) / 1000
+                        if not start <= processed <= state["sent"] + 0.002:
+                            raise STTError("Invalid STT progress.")
                         if progress is not None:
-                            progress(processed)
+                            progress(min(processed, state["sent"]))
                     with condition:
                         last_activity = time.monotonic()
                         if kind == STTEventType.ACCEPTED:
@@ -543,9 +563,11 @@ class STTPlugin(Plugin):
             return state["processed"]
         finally:
             stopped.set()
-            provider.close_stream(stream)
-            if receiver is not None:
-                receiver.join()
+            try:
+                provider.close_stream(stream)
+            finally:
+                if receiver is not None and receiver.ident is not None:
+                    receiver.join()
 
     def _write_status(
         self, ctx: StepContext, *, degraded: bool, reason: str = ""
@@ -563,9 +585,12 @@ class STTPlugin(Plugin):
         )
 
     def run_stt_chunk(self, ctx: StepContext, start: float, end: float) -> None:
+        if ctx.is_cancelled():
+            return
         duration = max(0.0, end - start)
         quota = self._quota()
-        byok = self.is_byok()
+        route = self._route()
+        byok = route != ("compatible", "")
 
         ctx.report_progress(0, duration, "seconds")
         if quota is not None and not quota.check_stt_available(
@@ -595,7 +620,7 @@ class STTPlugin(Plugin):
         records: list[dict[str, Any]] = []
         succeeded = False
         try:
-            with closing(blocks()) as audio, self._provider(ctx) as provider:
+            with closing(blocks()) as audio, self._provider(ctx, route) as provider:
                 if provider.supports_stream:
                     self._stream(
                         ctx,
@@ -626,14 +651,18 @@ class STTPlugin(Plugin):
             )
             ctx.report_progress(duration, duration, "seconds")
 
+        if ctx.is_cancelled():
+            return
         if succeeded and quota is not None and duration > 0:
             quota.charge_stt_seconds(
-                duration,
+                min(duration, pcm_path.stat().st_size / 32000),
                 user_id=ctx.user_id,
                 is_byok=byok,
                 ref_key=f"{ctx.class_id}:{ctx.step_id}",
             )
-        self._write_status(ctx, degraded=False)
+        self._write_status(
+            ctx, degraded=not succeeded, reason="" if succeeded else "stt_unavailable"
+        )
         self._write(ctx, f"stt/{ctx.step_id}.jsonl", records)
 
     def _write(
@@ -653,9 +682,11 @@ class STTPlugin(Plugin):
         ctx.workspace.path("transcript.jsonl").write_text("", encoding="utf-8")
         channel = ctx.channel.channel("audio", maxsize=2)
         quota = self._quota()
-        byok = self.is_byok()
+        route = self._route()
+        byok = route != ("compatible", "")
         end = 0.0
         billed = 0.0
+        processed_seconds = 0.0
         received = 0.0
         reported = 0.0
         progress_lock = threading.Lock()
@@ -696,23 +727,27 @@ class STTPlugin(Plugin):
                         reported = received
                 yield item["pcm"]
 
-        def progress(processed):
-            nonlocal end, billed
+        def progress(processed, *, skipped=False):
+            nonlocal end, billed, processed_seconds
             delta_to_bill = 0.0
             with progress_lock:
                 if processed > end:
-                    delta_to_bill = processed - billed
+                    if not skipped:
+                        processed_seconds += processed - end
+                        delta_to_bill = processed_seconds - billed
                     end = processed
                 ctx.report_progress(end, received, "seconds")
             if quota is not None and delta_to_bill >= 1.0:
-                charged = quota.charge_stt_seconds(
-                    int(delta_to_bill),
+                whole_seconds = int(delta_to_bill)
+                quota.charge_stt_seconds(
+                    whole_seconds,
                     user_id=ctx.user_id,
                     is_byok=byok,
                     ref_key=f"{ctx.class_id}:live",
                 )
                 with progress_lock:
-                    billed += charged
+                    # A later credit grant must not pay for earlier audio.
+                    billed += whole_seconds
             ctx.workspace.commit(("transcript.jsonl",))
             self._ctx.events.emit(
                 "stt.updated",
@@ -731,7 +766,7 @@ class STTPlugin(Plugin):
         while not ctx.is_cancelled():
             offset = received
             try:
-                with self._provider(ctx) as provider:
+                with self._provider(ctx, route) as provider:
                     if provider.supports_stream:
                         self._stream(
                             ctx,
@@ -760,11 +795,11 @@ class STTPlugin(Plugin):
                 )
                 if received == offset and next(audio, None) is None:
                     break
-                progress(received)
+                progress(received, skipped=True)
         if not ctx.is_cancelled():
-            if quota is not None and end > billed:
+            if quota is not None and processed_seconds > billed:
                 quota.charge_stt_seconds(
-                    end - billed,
+                    processed_seconds - billed,
                     user_id=ctx.user_id,
                     is_byok=byok,
                     ref_key=f"{ctx.class_id}:live_tail",
@@ -780,8 +815,9 @@ class STTPlugin(Plugin):
 
     def get_feed(self, class_id: str) -> dict[str, Any]:
         workspace = PhaseWorkspace(self._ctx.data_dir, class_id, "prepare")
-        records = read_log(workspace.resolve("transcript.jsonl"))
-        if not records:
+        transcript = workspace.resolve("transcript.jsonl")
+        records = read_log(transcript)
+        if not transcript.is_file():
             for name in workspace.list_files():
                 if name.startswith("stt/") and name.endswith(".jsonl"):
                     records.extend(read_log(workspace.resolve(name)))

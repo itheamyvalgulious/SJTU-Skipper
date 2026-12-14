@@ -385,6 +385,7 @@ export interface IpcParams {
   [IpcMethod.CONFIGURE]: {
     models: string | ModelsConfiguration;
     roles: string | Record<string, string>;
+    allow_unresolved_roles?: boolean;
   };
   [IpcMethod.TELEMETRY_CONFIGURE]: TelemetryConfig;
   [IpcMethod.ROLES_SYNC]: { roles: RoleDefinition[]; selectors?: Record<string, string> };

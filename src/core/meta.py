@@ -24,6 +24,9 @@ class MetaRegistry:
         if not callable(provider):
             raise TypeError("meta provider must be callable")
         with self._lock:
+            current = self._providers.get(name)
+            if current is not None and current[0] != plugin_id:
+                raise ValueError(f"Metadata provider {name!r} already has an owner")
             self._providers[name] = (plugin_id, provider)
 
     def unregister(self, name: str, *, plugin_id: str | None = None) -> None:

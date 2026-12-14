@@ -248,12 +248,12 @@ def _issues(text, entries):
                 else "引号必须使用直角引号「」和嵌套的『』，不得使用弯引号"
             )
             add(offset + match.start(), "G17", "error", match[0], reason)
-        for match in re.finditer(f"[{_CJK}][A-Za-z0-9]|[A-Za-z0-9][{_CJK}]", row):
+        for match in re.finditer(f"(?=([{_CJK}][A-Za-z0-9]|[A-Za-z0-9][{_CJK}]))", row):
             add(
                 offset + match.start(),
                 "G19",
                 "warning",
-                match[0],
+                match[1],
                 "中文与英文、数字之间宜空一格",
             )
         for sentence in re.finditer(r"[^。．！？；|\n\x00]+", row):

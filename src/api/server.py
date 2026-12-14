@@ -5,9 +5,10 @@ import json
 import logging
 import re
 import threading
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -27,6 +28,7 @@ from fastapi import (
 )
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette._utils import get_route_path
 from starlette.background import BackgroundTask
 from starlette.requests import HTTPConnection
 
@@ -36,6 +38,7 @@ from core.auth import (
     AuthError,
     ScopeForbiddenError,
 )
+from core.config_store import ConfigConflict
 from core.context import (
     require_user_id,
     user_classes_dir,
@@ -47,10 +50,11 @@ from core.db import CreditBucket
 from core.events import Event
 from core.permissions import RoleConflict
 from core.quota import QuotaExceededError
-from core.role_config import save_section
 from core.runtime import Runtime
 from core.scheduler import PhaseKey, Scope
 from core.services import ServiceNotFound
+from core.workspace import checked_path
+from plugins.input.plugin import owned_upload
 from plugins.telemetry.config import TelemetryConfig
 
 from .schemas import (
@@ -134,14 +138,60 @@ def _safe_component(value: str) -> str:
     return value
 
 
-def _allowed_media_url(src: str) -> str:
-    parsed = urlsplit(src)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"}:
-        raise HTTPException(status_code=400, detail="unsupported media URL")
-    if host not in _MEDIA_HOSTS and not host.endswith(_MEDIA_HOST_SUFFIXES):
-        raise HTTPException(status_code=400, detail="media host not allowed")
-    return src
+def _http_url(src: str) -> httpx2.URL:
+    try:
+        url = httpx2.URL(src)
+    except httpx2.InvalidURL as exc:
+        raise HTTPException(400, detail="Invalid media URL") from exc
+    if url.scheme not in {"http", "https"} or not url.host or url.userinfo:
+        raise HTTPException(400, detail="Invalid media URL")
+    return url
+
+
+def _allowed_media_url(src: str) -> httpx2.URL:
+    url = _http_url(src)
+    if url.host not in _MEDIA_HOSTS and not url.host.endswith(_MEDIA_HOST_SUFFIXES):
+        raise HTTPException(400, detail="Media host not allowed")
+    return url
+
+
+def _data_path(root: Path, path: Path) -> Path:
+    try:
+        return checked_path(root, path)
+    except ValueError as exc:
+        raise HTTPException(404, detail="File not found") from exc
+
+
+def _filter_phase(phase: dict[str, Any], granted: frozenset[str]) -> None:
+    if phase.get("phase") != "prepare" or "input.media.read" in granted:
+        return
+    meta = phase.get("meta", {})
+    for key in ("sources", "videos", "live_id", "stream_parts", "parts"):
+        meta.pop(key, None)
+
+
+def _scheduler_state(snapshot: Any, granted: frozenset[str]) -> dict[str, Any]:
+    state = snapshot.model_dump(mode="json")
+    for phase in state["phases"]:
+        _filter_phase(phase, granted)
+    return state
+
+
+def _prepare_result(result: dict[str, Any], request: Request) -> dict[str, Any]:
+    if "scheduler.state.read" not in request.state.permissions:
+        result.pop("phase", None)
+    elif "phase" in result:
+        _filter_phase(result["phase"], request.state.permissions)
+    return result
+
+
+@dataclass(slots=True)
+class _Client:
+    uid: str
+    expires: int
+    revision: int = -1
+    granted: frozenset[str] = frozenset()
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def _stop_runtime(runtime: Runtime, timeout: float = SHUTDOWN_TIMEOUT) -> None:
@@ -203,7 +253,7 @@ def _assert_scope(runtime: Runtime, scope_kind: str, scope_id: str) -> str:
 
 def create_app(runtime: Runtime) -> FastAPI:
     auth = runtime.auth
-    clients: dict[WebSocket, tuple[str, frozenset[str]]] = {}
+    clients: dict[WebSocket, _Client] = {}
     event_loop: asyncio.AbstractEventLoop | None = None
     topics = {
         "scheduler.updated": "scheduler.state.read",
@@ -218,6 +268,26 @@ def create_app(runtime: Runtime) -> FastAPI:
         "access.updated": "account.login",
     }
 
+    async def authorized(ws: WebSocket, client: _Client) -> bool:
+        if ws not in clients:
+            return False
+        if time.time() >= client.expires:
+            clients.pop(ws, None)
+            await ws.close(code=4401)
+            return False
+        with policy.lock:
+            if client.revision != policy.revision:
+                user = runtime.central_db.get_user(client.uid)
+                client.granted = (
+                    policy.granted(frozenset(user["roles"])) if user else frozenset()
+                )
+                client.revision = policy.revision
+        if "account.login" not in client.granted:
+            clients.pop(ws, None)
+            await ws.close(code=4403)
+            return False
+        return True
+
     async def send(event: Event) -> None:
         data = dict(event.payload)
         target = data.pop("user_id", None)
@@ -228,37 +298,32 @@ def create_app(runtime: Runtime) -> FastAPI:
         }:
             return
         payload = (
-            jsonable_encoder(data) if target and event.type != "access.updated" else {}
+            jsonable_encoder(data)
+            if target
+            and event.type
+            not in {"access.updated", "scheduler.updated", "settings.updated"}
+            else {}
         )
         snapshots = {}
-        for ws in list(clients):
-            if ws not in clients:
-                continue
-            uid, granted = clients[ws]
+        for ws, client in list(clients.items()):
+            uid = client.uid
             if target is not None and target != uid:
                 continue
             try:
-                if event.type == "access.updated":
-                    user = runtime.central_db.get_user(uid)
-                    granted = (
-                        policy.granted(frozenset(user["roles"]))
-                        if user
-                        else frozenset()
-                    )
-                    if "account.login" not in granted:
-                        clients.pop(ws, None)
-                        await ws.close(code=4403)
+                async with client.lock:
+                    if (
+                        not await authorized(ws, client)
+                        or topics[event.type] not in client.granted
+                    ):
                         continue
-                    clients[ws] = (uid, granted)
-                if topics[event.type] not in granted:
-                    continue
-                if event.type == "scheduler.updated":
-                    if uid not in snapshots:
-                        snapshots[uid] = runtime.scheduler.user_snapshot(
-                            uid
-                        ).model_dump(mode="json")
-                    payload = snapshots[uid]
-                await ws.send_json({"type": event.type, "payload": payload})
+                    if event.type == "scheduler.updated":
+                        key = (uid, client.revision)
+                        if key not in snapshots:
+                            snapshots[key] = _scheduler_state(
+                                runtime.scheduler.user_snapshot(uid), client.granted
+                            )
+                        payload = snapshots[key]
+                    await ws.send_json({"type": event.type, "payload": payload})
             except (WebSocketDisconnect, OSError, RuntimeError):
                 clients.pop(ws, None)
 
@@ -272,7 +337,6 @@ def create_app(runtime: Runtime) -> FastAPI:
         event_loop = asyncio.get_running_loop()
         owns = not runtime.started
         app.state.media_client = httpx2.AsyncClient(
-            follow_redirects=True,
             timeout=httpx2.Timeout(30, read=120),
             headers={"User-Agent": "sjtu-skipper/0.2"},
         )
@@ -310,13 +374,11 @@ def create_app(runtime: Runtime) -> FastAPI:
         return check
 
     async def check_declaration(connection: HTTPConnection) -> None:
-        if (
-            connection.scope["type"] != "http"
-            or connection.url.path in _PUBLIC_API_PATHS
-            or not connection.url.path.startswith("/api")
-        ):
+        if connection.scope["type"] != "http":
             return
         route = connection.scope["route"]
+        if route.path in _PUBLIC_API_PATHS or not route.path.startswith("/api"):
+            return
         if not any(dep.dependency in guards for dep in route.dependencies):
             raise HTTPException(403)
 
@@ -327,8 +389,9 @@ def create_app(runtime: Runtime) -> FastAPI:
         dependencies=[Depends(check_declaration)],
     )
 
+    @app.exception_handler(ConfigConflict)
     @app.exception_handler(RoleConflict)
-    async def conflict(request: Request, exc: RoleConflict):
+    async def conflict(request: Request, exc: ConfigConflict | RoleConflict):
         return JSONResponse({"detail": "配置已变更．"}, status_code=409)
 
     @contextmanager
@@ -350,17 +413,18 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
-        path = request.url.path
+        path = get_route_path(request.scope)
         if not path.startswith("/api") or path in _PUBLIC_API_PATHS:
             return await call_next(request)
         raw_token = request.cookies.get(SESSION_COOKIE_NAME)
-        user = auth.authenticate_token(raw_token)
+        with policy.lock:
+            user = auth.authenticate_token(raw_token)
+            granted = policy.granted(frozenset(user["roles"])) if user else frozenset()
         if user is None:
             return JSONResponse(
                 {"detail": "未登录或会话已过期，请使用 Canvas Token 登录。"},
                 status_code=401,
             )
-        granted = policy.granted(frozenset(user["roles"]))
         if "account.login" not in granted:
             response = JSONResponse({"detail": "无登录权限．"}, status_code=403)
             response.delete_cookie(SESSION_COOKIE_NAME)
@@ -384,6 +448,10 @@ def create_app(runtime: Runtime) -> FastAPI:
                 canvas_base_url=req.canvas_base_url,
             )
         except AuthError as exc:
+            if exc.status_code == 403:
+                denied = JSONResponse({"detail": str(exc)}, status_code=403)
+                denied.delete_cookie(SESSION_COOKIE_NAME)
+                return denied
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
         inputs = runtime.services.get("input")
@@ -413,6 +481,10 @@ def create_app(runtime: Runtime) -> FastAPI:
         try:
             raw_session, data = auth.login_with_email(req.email, req.code)
         except AuthError as exc:
+            if exc.status_code == 403:
+                denied = JSONResponse({"detail": str(exc)}, status_code=403)
+                denied.delete_cookie(SESSION_COOKIE_NAME)
+                return denied
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
         inputs = runtime.services.get("input")
@@ -497,11 +569,12 @@ def create_app(runtime: Runtime) -> FastAPI:
         ],
     )
     def admin_settings_put(req: SettingsUpdateRequest, request: Request) -> Any:
-        try:
-            _call(_service(runtime, "settings"), "update_server_values", req.values)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return admin_settings_get(request)
+        with editing(request):
+            try:
+                _call(_service(runtime, "settings"), "update_server_values", req.values)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return admin_settings_get(request)
 
     @app.get(
         "/api/admin/platform-llm",
@@ -523,11 +596,12 @@ def create_app(runtime: Runtime) -> FastAPI:
         ],
     )
     def admin_platform_llm_put(req: PlatformLLMUpdateRequest, request: Request) -> Any:
-        try:
-            payload = req.model_dump(exclude_none=True)
-            return _call(_service(runtime, "llm"), "update_platform_llm", payload)
-        except (ValueError, KeyError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with editing(request):
+            try:
+                payload = req.model_dump(exclude_none=True)
+                return _call(_service(runtime, "llm"), "update_platform_llm", payload)
+            except (ValueError, KeyError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get(
         "/api/admin/users",
@@ -551,27 +625,28 @@ def create_app(runtime: Runtime) -> FastAPI:
     def admin_adjust_credits(
         target_user_id: str, req: AdminCreditAdjustRequest, request: Request
     ) -> Any:
-        user = runtime.central_db.get_user(target_user_id)
-        if user is None:
-            raise HTTPException(status_code=404, detail="User not found")
-        uid = user["id"]
-        if (req.delta is None) == (req.balance is None):
-            raise HTTPException(
-                status_code=400, detail="Provide exactly one of delta or balance"
-            )
-        try:
-            if req.balance is not None:
-                credits = runtime.quota.set_balance(
-                    uid, req.bucket, req.balance, reason=req.reason
+        with editing(request):
+            user = runtime.central_db.get_user(target_user_id)
+            if user is None:
+                raise HTTPException(status_code=404, detail="User not found")
+            uid = user["id"]
+            if (req.delta is None) == (req.balance is None):
+                raise HTTPException(
+                    status_code=400, detail="Provide exactly one of delta or balance"
                 )
-            else:
-                assert req.delta is not None
-                credits = runtime.quota.grant(
-                    uid, req.bucket, req.delta, reason=req.reason
-                )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"ok": True, "user_id": uid, "credits": credits}
+            try:
+                if req.balance is not None:
+                    credits = runtime.quota.set_balance(
+                        uid, req.bucket, req.balance, reason=req.reason
+                    )
+                else:
+                    assert req.delta is not None
+                    credits = runtime.quota.grant(
+                        uid, req.bucket, req.delta, reason=req.reason
+                    )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {"ok": True, "user_id": uid, "credits": credits}
 
     @app.get(
         "/api/admin/users/{target_user_id}/ledger",
@@ -696,8 +771,7 @@ def create_app(runtime: Runtime) -> FastAPI:
             ):
                 raise HTTPException(422)
             data = asdict(req)
-            save_section(runtime.config, "telemetry", data)
-            runtime.config.telemetry = data
+            runtime.config.save_section("telemetry", data)
             service.reconfigure(req)
             return service.config()
 
@@ -720,7 +794,9 @@ def create_app(runtime: Runtime) -> FastAPI:
         return {
             "plugins": list(runtime.plugins.loaded),
             "classes": classes,
-            "scheduler": runtime.scheduler.user_snapshot(uid).model_dump(mode="json")
+            "scheduler": _scheduler_state(
+                runtime.scheduler.user_snapshot(uid), request.state.permissions
+            )
             if "scheduler.state.read" in request.state.permissions
             else SchedulerState(),
             **auth_me(request),
@@ -731,9 +807,10 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model=SchedulerState,
         dependencies=[Depends(require_permissions("scheduler.state.read"))],
     )
-    def scheduler_state() -> Any:
-        return runtime.scheduler.user_snapshot(require_user_id()).model_dump(
-            mode="json"
+    def scheduler_state(request: Request) -> Any:
+        return _scheduler_state(
+            runtime.scheduler.user_snapshot(require_user_id()),
+            request.state.permissions,
         )
 
     @app.post(
@@ -745,13 +822,15 @@ def create_app(runtime: Runtime) -> FastAPI:
             )
         ],
     )
-    def reorder(req: ReorderPhasesRequest) -> Any:
+    def reorder(request: Request, req: ReorderPhasesRequest) -> Any:
         uid = require_user_id()
         order = [
             PhaseKey(user_id=uid, scope=item.scope, phase=item.phase)
             for item in req.order
         ]
-        return _call(runtime.scheduler, "reorder_phases", order).model_dump(mode="json")
+        return _scheduler_state(
+            _call(runtime.scheduler, "reorder_phases", order), request.state.permissions
+        )
 
     @app.post(
         "/api/scheduler/phases/{class_id}/{phase}/cancel",
@@ -761,11 +840,15 @@ def create_app(runtime: Runtime) -> FastAPI:
             )
         ],
     )
-    def cancel_phase(class_id: str, phase: str) -> Any:
+    def cancel_phase(request: Request, class_id: str, phase: str) -> Any:
         _safe_component(class_id)
         _safe_component(phase)
         _assert_scope(runtime, "class", class_id)
-        return _call(runtime.scheduler, "cancel_phase", class_id, phase)
+        record = _call(runtime.scheduler, "cancel_phase", class_id, phase).model_dump(
+            mode="json"
+        )
+        _filter_phase(record, request.state.permissions)
+        return record
 
     @app.post(
         "/api/scheduler/scopes/{scope_kind}/{scope_id}/phases/{phase}/cancel",
@@ -775,18 +858,22 @@ def create_app(runtime: Runtime) -> FastAPI:
             )
         ],
     )
-    def cancel_scoped_phase(scope_kind: str, scope_id: str, phase: str) -> Any:
+    def cancel_scoped_phase(
+        request: Request, scope_kind: str, scope_id: str, phase: str
+    ) -> Any:
         if scope_kind not in {"class", "course"}:
             raise HTTPException(status_code=400, detail="invalid scope_kind")
         _safe_component(scope_id)
         _safe_component(phase)
         _assert_scope(runtime, scope_kind, scope_id)
-        return _call(
+        record = _call(
             runtime.scheduler,
             "cancel_phase",
             Scope(kind=scope_kind, id=scope_id),
             phase,
-        )
+        ).model_dump(mode="json")
+        _filter_phase(record, request.state.permissions)
+        return record
 
     @app.delete(
         "/api/scheduler/classes/{class_id}/phases/{phase}/output",
@@ -879,7 +966,10 @@ def create_app(runtime: Runtime) -> FastAPI:
     def input_local_media(class_id: str, part: int = 0) -> FileResponse:
         _safe_component(class_id)
         uid = _assert_scope(runtime, "class", class_id)
-        path = user_classes_dir(runtime.data_dir, uid) / class_id / "meta.json"
+        path = _data_path(
+            runtime.data_dir,
+            user_classes_dir(runtime.data_dir, uid) / class_id / "meta.json",
+        )
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Class not found")
         sources = json.loads(path.read_text("utf-8")).get("sources", [])
@@ -888,20 +978,31 @@ def create_app(runtime: Runtime) -> FastAPI:
         source = str(sources[part])
         if source.startswith(("http://", "https://")):
             raise HTTPException(status_code=404, detail="No local media file")
-        media = Path(source).expanduser().resolve()
+        try:
+            media = owned_upload(runtime.data_dir, uid, source)
+        except PermissionError as exc:
+            raise HTTPException(403) from exc
+        _data_path(runtime.data_dir.resolve(), media)
         if not media.is_file():
             raise HTTPException(status_code=404, detail="Media file not found")
-        return FileResponse(media)
+        return FileResponse(
+            media,
+            headers={
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "private, no-store",
+            },
+        )
 
     @app.post(
         "/api/prepare/classes/{class_id}/start",
         dependencies=[Depends(require_permissions("prepare.run"))],
     )
-    def prepare_start(class_id: str, req: StartClassRequest) -> Any:
+    def prepare_start(request: Request, class_id: str, req: StartClassRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
-        return _call(
-            _service(runtime, "prepare"), "start_class", class_id, req.auto_note
+        return _prepare_result(
+            _call(_service(runtime, "prepare"), "start_class", class_id, req.auto_note),
+            request,
         )
 
     @app.post(
@@ -910,8 +1011,14 @@ def create_app(runtime: Runtime) -> FastAPI:
             Depends(require_permissions("prepare.source.add", "prepare.run"))
         ],
     )
-    def prepare_manual(req: ManualSourceRequest) -> Any:
-        return _call(_service(runtime, "prepare"), "create_manual", **req.model_dump())
+    def prepare_manual(request: Request, req: ManualSourceRequest) -> Any:
+        if not req.source.startswith(("http://", "https://")):
+            raise HTTPException(400, detail="Expected a remote recording URL")
+        _http_url(req.source)
+        return _prepare_result(
+            _call(_service(runtime, "prepare"), "create_manual", **req.model_dump()),
+            request,
+        )
 
     @app.post(
         "/api/input/upload",
@@ -920,6 +1027,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         ],
     )
     async def input_upload(
+        request: Request,
         file: UploadFile,
         title: str = Form(""),
         auto_note: bool = Form(True),
@@ -930,12 +1038,14 @@ def create_app(runtime: Runtime) -> FastAPI:
         safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+", "_", raw_name).strip("._")
         if not safe_name:
             safe_name = "video.mp4"
-        uploads_dir = user_root_dir(runtime.data_dir, uid) / "uploads"
+        uploads_dir = _data_path(
+            runtime.data_dir, user_root_dir(runtime.data_dir, uid) / "uploads"
+        )
         uploads_dir.mkdir(parents=True, exist_ok=True)
-        dest = (uploads_dir / f"{uuid4().hex}_{safe_name}").resolve()
+        dest = (uploads_dir / f"{uuid4().hex}_{safe_name}").absolute()
         total_bytes = 0
         try:
-            with dest.open("wb") as out:
+            with dest.open("xb") as out:
                 while True:
                     chunk = await file.read(1 << 20)
                     if not chunk:
@@ -951,14 +1061,17 @@ def create_app(runtime: Runtime) -> FastAPI:
             dest.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="上传的视频文件为空。")
         effective_title = title.strip() or Path(raw_name).stem or "本地视频"
-        return _call(
-            _service(runtime, "prepare"),
-            "create_manual",
-            effective_title,
-            str(dest),
-            kind="recording",
-            auto_note=auto_note,
-            course_id=course_id.strip(),
+        return _prepare_result(
+            _call(
+                _service(runtime, "prepare"),
+                "create_manual",
+                effective_title,
+                str(dest),
+                kind="recording",
+                auto_note=auto_note,
+                course_id=course_id.strip(),
+            ),
+            request,
         )
 
     @app.delete(
@@ -1209,9 +1322,13 @@ def create_app(runtime: Runtime) -> FastAPI:
         ],
     )
     def settings_put(req: SettingsUpdateRequest, request: Request) -> Any:
-        if (
-            any(key.startswith("llm.") for key in req.values)
-            and "llm.configuration.write" not in request.state.permissions
+        if any(
+            key.startswith("llm.")
+            and (
+                key != "llm.use_personal"
+                or "llm.configuration.write" not in request.state.permissions
+            )
+            for key in req.values
         ):
             raise HTTPException(403)
         try:
@@ -1455,13 +1572,20 @@ def create_app(runtime: Runtime) -> FastAPI:
         headers = {
             k: request.headers[k] for k in ("range", "if-range") if k in request.headers
         }
+        url = _allowed_media_url(src)
         try:
-            upstream = await client.send(
-                client.build_request(
-                    request.method, _allowed_media_url(src), headers=headers
-                ),
-                stream=True,
-            )
+            for _ in range(10):
+                outgoing = client.build_request(request.method, url, headers=headers)
+                outgoing.headers.pop("cookie", None)
+                upstream = await client.send(
+                    outgoing, stream=True, follow_redirects=False
+                )
+                if upstream.next_request is None:
+                    break
+                await upstream.aclose()
+                url = _allowed_media_url(str(upstream.next_request.url))
+            else:
+                raise HTTPException(502, detail="Too many media redirects")
         except httpx2.HTTPError as exc:
             raise HTTPException(status_code=502, detail="media relay failed") from exc
         passthrough = {
@@ -1469,6 +1593,8 @@ def create_app(runtime: Runtime) -> FastAPI:
             for k in _MEDIA_PASSTHROUGH_HEADERS
             if k in upstream.headers
         }
+        passthrough["cache-control"] = "private, no-store"
+        passthrough["content-security-policy"] = "sandbox"
         if request.method == "HEAD":
             await upstream.aclose()
             return StreamingResponse(
@@ -1499,7 +1625,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(phase)
         uid = _assert_scope(runtime, scope_kind, class_id)
         if (
-            any(part in {"", ".", ".."} for part in Path(subpath).parts)
+            any(part in {"", ".", ".."} for part in subpath.split("/"))
             or "\\" in subpath
             or "\0" in subpath
         ):
@@ -1533,14 +1659,18 @@ def create_app(runtime: Runtime) -> FastAPI:
                 "Cache-Control": "no-store",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
             }
-        if step_id:
-            data = runtime.scheduler.read_draft(
-                Scope(kind=scope_kind, id=class_id),
-                phase,
-                step_id,
-                subpath,
-                user_id=uid,
-            )
+        if step_id is not None:
+            _safe_component(step_id)
+            try:
+                data = runtime.scheduler.read_draft(
+                    Scope(kind=scope_kind, id=class_id),
+                    phase,
+                    step_id,
+                    subpath,
+                    user_id=uid,
+                )
+            except ValueError as exc:
+                raise HTTPException(404) from exc
             if data is None:
                 raise HTTPException(status_code=404, detail="draft not found")
             return Response(
@@ -1552,9 +1682,9 @@ def create_app(runtime: Runtime) -> FastAPI:
             user_scope_dir(runtime.data_dir, scope_kind, class_id, uid)
             / "phases"
             / phase
-        ).resolve()
-        path = (root / subpath).resolve()
-        if not str(path).startswith(str(root) + "/") or not path.is_file():
+        )
+        path = _data_path(runtime.data_dir, root / relative)
+        if not path.is_file():
             raise HTTPException(status_code=404, detail="file not found")
         return FileResponse(
             path, media_type="image/svg+xml" if graph else None, headers=headers
@@ -1562,9 +1692,8 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.websocket("/ws")
     async def websocket(ws: WebSocket) -> None:
-        raw_token = ws.cookies.get(SESSION_COOKIE_NAME)
-        user = auth.authenticate_token(raw_token)
-        if user is None:
+        session = auth.session_identity(ws.cookies.get(SESSION_COOKIE_NAME))
+        if session is None or runtime.central_db.get_user(session[0]) is None:
             await ws.send_denial_response(
                 JSONResponse(
                     {"detail": "未登录或会话已过期，无法建立 WebSocket 连接。"},
@@ -1572,36 +1701,39 @@ def create_app(runtime: Runtime) -> FastAPI:
                 )
             )
             return
-        uid = user["id"]
+        uid, expires = session
         await ws.accept()
-        with policy.lock:
-            account = runtime.central_db.get_user(uid)
-            granted = (
-                policy.granted(frozenset(account["roles"])) if account else frozenset()
-            )
-        if "account.login" not in granted:
-            await ws.close(code=4403)
-            return
-        clients[ws] = (uid, granted)
+        client = _Client(uid, expires)
+        clients[ws] = client
         try:
-            if "scheduler.state.read" in granted:
-                await ws.send_json(
-                    {
-                        "type": "scheduler.updated",
-                        "payload": runtime.scheduler.user_snapshot(uid).model_dump(
-                            mode="json"
-                        ),
-                    }
-                )
-            if "account.quota.read" in granted:
-                await ws.send_json(
-                    {
-                        "type": "quota.updated",
-                        "payload": {"credits": runtime.quota.get_balances(uid)},
-                    }
-                )
-            while True:
-                await ws.receive_text()
+            async with client.lock:
+                if not await authorized(ws, client):
+                    return
+                if "scheduler.state.read" in client.granted:
+                    await ws.send_json(
+                        {
+                            "type": "scheduler.updated",
+                            "payload": _scheduler_state(
+                                runtime.scheduler.user_snapshot(uid), client.granted
+                            ),
+                        }
+                    )
+                if not await authorized(ws, client):
+                    return
+                if "account.quota.read" in client.granted:
+                    await ws.send_json(
+                        {
+                            "type": "quota.updated",
+                            "payload": {"credits": runtime.quota.get_balances(uid)},
+                        }
+                    )
+            async with asyncio.timeout(max(0, expires - time.time())):
+                while ws in clients:
+                    await ws.receive_text()
+        except TimeoutError:
+            async with client.lock:
+                if clients.pop(ws, None) is not None:
+                    await ws.close(code=4401)
         except WebSocketDisconnect:
             pass
         finally:

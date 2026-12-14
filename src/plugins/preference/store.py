@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import Integer, Text, column, delete, select, update
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from core.db.sqlite import create_sqlite_engine, transaction
 
@@ -83,25 +83,37 @@ class PreferenceStore:
         self._engine.dispose()
 
     def items(self) -> list[tuple[str, Preference]]:
-        query = select(_PreferenceRow.id, _PreferenceRow.value).order_by(_ROWID)
         with transaction(self._engine) as session:
-            return [
-                (key, Preference.decode(value)) for key, value in session.execute(query)
-            ]
+            return self._items(session)
 
     def suggestions(self) -> list[Suggestion]:
+        with transaction(self._engine) as session:
+            return self._suggestions(session)
+
+    def snapshot(self) -> tuple[list[tuple[str, Preference]], list[Suggestion]]:
+        with transaction(self._engine) as session:
+            return self._items(session), self._suggestions(session)
+
+    @staticmethod
+    def _items(session: Session) -> list[tuple[str, Preference]]:
+        query = select(_PreferenceRow.id, _PreferenceRow.value).order_by(_ROWID)
+        return [
+            (key, Preference.decode(value)) for key, value in session.execute(query)
+        ]
+
+    @staticmethod
+    def _suggestions(session: Session) -> list[Suggestion]:
         query = select(
             _SuggestionRow.id, _SuggestionRow.before, _SuggestionRow.after
         ).order_by(_ROWID)
-        with transaction(self._engine) as session:
-            return [
-                Suggestion(
-                    key,
-                    Preference.decode(before) if before is not None else None,
-                    Preference.decode(after) if after is not None else None,
-                )
-                for key, before, after in session.execute(query)
-            ]
+        return [
+            Suggestion(
+                key,
+                Preference.decode(before) if before is not None else None,
+                Preference.decode(after) if after is not None else None,
+            )
+            for key, before, after in session.execute(query)
+        ]
 
     def save(self, value: Preference, key: str = "") -> None:
         with transaction(self._engine, write=True) as session:
@@ -135,6 +147,8 @@ class PreferenceStore:
         target: str,
         visible_scope: Scope,
     ) -> str:
+        if (operation is Operation.REMOVE) != (after is None):
+            raise ValueError("Invalid preference operation")
         with transaction(self._engine, write=True) as session:
             before = None
             if operation is Operation.ADD:
@@ -157,7 +171,7 @@ class PreferenceStore:
             )
         return key
 
-    def resolve(self, key: str, *, accept: bool) -> None:
+    def resolve(self, key: str, *, accept: bool, allow_delete: bool = True) -> None:
         with transaction(self._engine, write=True) as session:
             suggestion = session.get(_SuggestionRow, key)
             if suggestion is None:
@@ -172,6 +186,8 @@ class PreferenceStore:
                         _PreferenceRow(id=suggestion.target, value=suggestion.after)
                     )
                 elif suggestion.after is None:
+                    if not allow_delete:
+                        raise PermissionError("preference.entry.delete")
                     session.delete(current)
                 else:
                     current.value = suggestion.after

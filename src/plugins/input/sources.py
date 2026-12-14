@@ -158,6 +158,7 @@ class FFmpegSource:
         self.fusion = fusion
         self._lock = threading.Lock()
         self._processes: list[subprocess.Popen] = []
+        self._stopped = False
 
         self._received = 0.0
         self._reported = 0.0
@@ -172,6 +173,7 @@ class FFmpegSource:
 
     def stop(self):
         with self._lock:
+            self._stopped = True
             for process in self._processes:
                 if process.poll() is None:
                     process.kill()
@@ -183,7 +185,7 @@ class FFmpegSource:
         )
         with self._lock:
             self._processes.append(process)
-            if self.ctx.is_cancelled():
+            if self._stopped or self.ctx.is_cancelled():
                 process.kill()
         return process
 
@@ -194,7 +196,7 @@ class FFmpegSource:
         def run(target):
             try:
                 target()
-            except (OSError, ValueError, RuntimeError) as exc:
+            except Exception as exc:  # noqa: BLE001 - Forward worker failures to the caller.
                 errors.append(exc)
                 self.ctx.cancel_event.set()
                 self.stop()
@@ -206,20 +208,23 @@ class FFmpegSource:
         if self.video:
             threads.append(threading.Thread(target=run, args=(self._video,)))
         remove_cancel = self.ctx.on_cancel(self.stop)
-        for thread in threads:
-            thread.start()
         try:
-            while any(thread.is_alive() for thread in threads):
-                if self.ctx.cancel_event.wait(0.1):
-                    self.stop()
-                for thread in threads:
-                    thread.join(timeout=0.01)
+            for thread in threads:
+                if self.ctx.is_cancelled() or self._stopped:
+                    break
+                thread.start()
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join()
         finally:
             self.stop()
-            for thread in threads:
-                thread.join()
             remove_cancel()
+            for thread in threads:
+                if thread.is_alive():
+                    thread.join()
             for process in self._processes:
+                if process.poll() is None:
+                    process.wait()
                 process.stdout.close()
         if errors:
             raise errors[0]
@@ -259,10 +264,10 @@ class FFmpegSource:
         )
         process = self._process(command)
         code = process.wait()
-        if target.is_file():
-            self.ctx.workspace.commit(("media/live.mkv",))
         if code and not self.ctx.is_cancelled():
             raise OSError(f"Live recorder exited with status {code}")
+        if target.is_file() and target.stat().st_size:
+            self.ctx.workspace.commit(("media/live.mkv",))
 
     def _audio(self):
         channel = self.ctx.channel.channel("audio", maxsize=2)

@@ -827,10 +827,10 @@ def test_admin_permissions(reader_page, tmp_path):
         page.locator("[data-category=telemetry]").click()
         page.locator("#admin-telemetry").wait_for()
         page.locator("[data-category=roles]").click()
-        page.locator("#admin-role-name").fill("auditor")
+        page.locator("#admin-role-name").fill("Auditor-A")
         page.locator("#admin-role-add").click()
         cell = page.locator(
-            '#admin-matrix [data-permission="scheduler.state.read"] [data-role=auditor]'
+            '#admin-matrix [data-permission="scheduler.state.read"] [data-role=Auditor-A]'
         )
         cell.locator("button").first.click()
         page.locator("[role=listbox] [data-option-value=deny]").click()
@@ -843,11 +843,11 @@ def test_admin_permissions(reader_page, tmp_path):
         page.locator("[data-category=roles]").click()
         cell.wait_for()
         page.set_viewport_size({"width": 780, "height": 620})
-        page.screenshot(path="/tmp/skipper-admin-matrix.png")
+        page.screenshot(path=tmp_path / "admin-matrix.png")
         page.set_viewport_size({"width": 1440, "height": 900})
         page.locator("[data-category=users]").click()
         page.locator("[data-user-id=member] button").click()
-        page.locator("input[name=role][value=auditor]").check()
+        page.locator("input[name=role][value=Auditor-A]").check()
         with page.expect_response("**/users/member/roles") as assigned:
             page.locator("#admin-member-save").click()
         assert assigned.value.ok
@@ -857,8 +857,8 @@ def test_admin_permissions(reader_page, tmp_path):
         )
         row.wait_for()
         assert row.locator("[data-source=allow]").inner_text() == "user"
-        assert row.locator("[data-source=deny]").inner_text() == "auditor"
-        assert rt.central_db.get_user(uid)["roles"] == ["auditor", "user"]
+        assert row.locator("[data-source=deny]").inner_text() == "Auditor-A"
+        assert rt.central_db.get_user(uid)["roles"] == ["Auditor-A", "user"]
         assert client.put(
             "/api/admin/users/student/roles",
             json={"before": ["root", "user"], "roles": ["user"]},

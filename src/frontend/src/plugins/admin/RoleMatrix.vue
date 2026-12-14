@@ -32,18 +32,21 @@ function change(role: string, key: string, value: (typeof options)[number]["valu
   saved.value = false;
 }
 function add() {
+  if (!writable.value || busy.value || !name.value) return;
   if (Object.hasOwn(draft.value, name.value)) {
     error.value = "角色名已存在．";
     return;
   }
-  draft.value[name.value] = Object.fromEntries(
-    rows.value.map((row) => [row.name, "inherit" as const]),
-  );
+  draft.value = {
+    ...draft.value,
+    [name.value]: Object.fromEntries(rows.value.map((row) => [row.name, "inherit" as const])),
+  };
   name.value = error.value = "";
   saved.value = false;
 }
 
 async function sync(save: boolean) {
+  if (busy.value || !appStore.can("admin.roles.read") || (save && !writable.value)) return;
   busy.value = true;
   saved.value = false;
   error.value = "";
@@ -61,7 +64,6 @@ async function sync(save: boolean) {
     if (save) {
       saved.value = true;
       emit("saved");
-      await appStore.loadBootstrap();
     }
   } catch (cause) {
     error.value = String(cause);
@@ -77,13 +79,7 @@ onMounted(() => sync(false));
     <form v-if="writable && current" @submit.prevent="add">
       <label
         >角色名
-        <input
-          id="admin-role-name"
-          v-model.trim="name"
-          required
-          pattern="[a-z][a-z0-9_]*"
-          :disabled="busy"
-        ></label
+        <input id="admin-role-name" v-model.trim="name" required :disabled="busy"></label
       >
       <AppButton id="admin-role-add" type="submit" :disabled="busy">新增角色</AppButton>
       <AppButton id="admin-role-save" type="button" :busy="busy" @click="sync(true)"

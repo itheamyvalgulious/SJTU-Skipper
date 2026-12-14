@@ -46,18 +46,24 @@ async function initialize(
     if (!boot || current !== generation) {
       return;
     }
-    appStore.connectWebSocket(async () => {
+    appStore.connectWebSocket(async (invalidated) => {
+      if (current !== generation) return;
+      if (invalidated) {
+        ready.value = false;
+        appStore.resetWorkspace();
+        appStore.clearAccess();
+      }
       try {
         const data = await appStore.loadBootstrap();
         if (!data || current !== generation) return;
         appStore.disconnectWebSocket();
         await initialize(data);
       } catch {
-        if (current === generation) appStore.retryConnection();
+        if (current === generation && appStore.state.authenticated) appStore.retryConnection();
       }
     });
-    await mountEnabledPlugins([...new Set(["scheduler", ...boot.plugins])], appStore.can);
-    if (current !== generation || !appStore.state.authenticated) return;
+    await mountEnabledPlugins(["scheduler", ...boot.plugins], appStore.can);
+    if (current !== generation || !appStore.can("account.login")) return;
     appStore.initializeNavigation([...pages, ...tabs].map((page) => page.id));
     ready.value = true;
   } catch (error) {
@@ -69,6 +75,7 @@ async function initialize(
 
 watch(authRequired, (required) => {
   if (required) {
+    ++generation;
     ready.value = false;
   }
 });

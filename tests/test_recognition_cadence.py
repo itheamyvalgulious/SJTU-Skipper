@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from test_stt_streaming import StreamingProvider, context
 
+from core.context import user_context
 from core.scheduler import (
     GroupChannel,
     PhaseWorkspace,
@@ -95,6 +96,7 @@ def test_live_cadence(monkeypatch, interval, window):
 @pytest.mark.parametrize(
     "failure", [STTError("rate limit", status_code=429), ConnectionError("offline")]
 )
+@user_context("student")
 def test_failed_stt_step_allows_downstream(tmp_path, monkeypatch, failure):
     providers = []
 
@@ -162,6 +164,7 @@ def test_failed_stt_step_allows_downstream(tmp_path, monkeypatch, failure):
 @pytest.mark.parametrize(
     "failure", [STTError("rate limit", status_code=429), ConnectionError("offline")]
 )
+@user_context("student")
 def test_live_stt_recovers_after_request_failure(tmp_path, monkeypatch, failure):
     providers = []
 

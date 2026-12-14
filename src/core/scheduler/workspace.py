@@ -10,8 +10,15 @@ from typing import Self
 
 from core.context import require_user_id, user_scope_dir, validate_user_id
 from core.file_access import path_lock
+from core.workspace import checked_path
 
-from .models import FileSpec, PhaseKey, Scope, normalize_rel_path
+from .models import (
+    FileSpec,
+    PhaseKey,
+    Scope,
+    _validate_single_component,
+    normalize_rel_path,
+)
 
 FICLONE = 0x40049409
 
@@ -35,6 +42,7 @@ class PhaseWorkspace:
         self.user_id = uid
         self.scope = scope
         self.phase = phase
+        self.data_dir = Path(data_dir)
         self.workspace_dir = (
             user_scope_dir(data_dir, scope.kind, scope.id, uid) / "phases" / phase
         )
@@ -44,21 +52,28 @@ class PhaseWorkspace:
         return self.scope.id if self.scope.kind == "class" else None
 
     def resolve(self, rel_path: str) -> Path:
-        return self.workspace_dir / normalize_rel_path(rel_path)
+        return checked_path(
+            self.data_dir, self.workspace_dir / normalize_rel_path(rel_path)
+        )
 
     def clear(self) -> None:
+        checked_path(self.data_dir, self.workspace_dir)
         if self.workspace_dir.exists():
             for child in self.workspace_dir.iterdir():
-                shutil.rmtree(child) if child.is_dir() else child.unlink()
+                if child.is_dir(follow_symlinks=False):
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
 
     def list_files(self) -> list[str]:
+        checked_path(self.data_dir, self.workspace_dir)
         if not self.workspace_dir.exists():
             return []
         return sorted(
             path.relative_to(self.workspace_dir).as_posix()
             for path in self.workspace_dir.rglob("*")
-            if path.is_file()
+            if path.is_file(follow_symlinks=False)
         )
 
 
@@ -80,7 +95,7 @@ class StepWorkspace:
         self.user_id = uid
         self.scope = scope
         self.phase = phase
-        self.step_id = step_id
+        self.step_id = _validate_single_component(step_id, "Step id")
         self.reads = reads
         self.tmp_dir = (
             self.data_dir
@@ -96,6 +111,7 @@ class StepWorkspace:
         )
         self._replace_dirs: set[str] = set()
         self._prepared = False
+        self._admitting = True
 
     @property
     def class_id(self) -> str | None:
@@ -105,7 +121,10 @@ class StepWorkspace:
         return self.prepare()
 
     def prepare(self) -> StepWorkspace:
-        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        if self._prepared:
+            return self
+        self._admitting = False
+        checked_path(self.data_dir, self.tmp_dir).mkdir(parents=True)
         try:
             for spec in self.reads:
                 target_scope = spec.scope or self.scope
@@ -132,22 +151,23 @@ class StepWorkspace:
 
     def _source_path(self, phase: str, rel: str, *, scope: Scope | None = None) -> Path:
         eff_scope = scope or self.scope
-        return (
+        return checked_path(
+            self.data_dir,
             user_scope_dir(self.data_dir, eff_scope.kind, eff_scope.id, self.user_id)
             / "phases"
             / phase
-            / rel
+            / rel,
         )
 
     def _staged_path(self, phase: str, rel: str, *, scope: Scope | None = None) -> Path:
         eff_scope = scope or self.scope
         if eff_scope != self.scope:
-            return (
-                self.tmp_dir / "_scopes" / eff_scope.kind / eff_scope.id / phase / rel
-            )
-        if phase == self.phase:
-            return self.tmp_dir / rel
-        return self.tmp_dir / "_deps" / phase / rel
+            root = self.tmp_dir / "_scopes" / eff_scope.kind / eff_scope.id / phase
+        elif phase == self.phase:
+            root = self.tmp_dir
+        else:
+            root = self.tmp_dir / "_deps" / phase
+        return checked_path(self.data_dir, root / rel)
 
     def path(
         self,
@@ -158,9 +178,13 @@ class StepWorkspace:
     ) -> Path:
         """Resolve inputs before admission without copies. Quota functions must only read."""
         rel = normalize_rel_path(rel_path)
-        input_phase = normalize_rel_path(phase) if phase is not None else self.phase
+        input_phase = (
+            self.phase
+            if phase is None
+            else _validate_single_component(phase, "Phase name")
+        )
         eff_scope = scope or self.scope
-        if not self._prepared:
+        if self._admitting:
             for spec in self.reads:
                 spec_scope = spec.scope or self.scope
                 if (
@@ -204,14 +228,18 @@ class StepWorkspace:
         for rel_path in writes:
             rel = normalize_rel_path(rel_path)
             source = self._staged_path(self.phase, rel, scope=self.scope)
-            target = self.phase_dir / rel
+            target = checked_path(self.data_dir, self.phase_dir / rel)
             if source.is_dir():
                 if rel in self._replace_dirs:
                     self._replace_directory(source, target)
                     continue
                 target.mkdir(parents=True, exist_ok=True)
                 for child in source.rglob("*"):
-                    destination = target / child.relative_to(source)
+                    if child.is_symlink():
+                        raise ValueError(f"Invalid workspace path: {child}")
+                    destination = checked_path(
+                        self.data_dir, target / child.relative_to(source)
+                    )
                     if child.is_dir():
                         destination.mkdir(parents=True, exist_ok=True)
                     elif child.is_file():
@@ -220,13 +248,12 @@ class StepWorkspace:
                 self._publish_file(source, target)
 
     def _replace_directory(self, source: Path, target: Path) -> None:
-        if source.is_symlink() or target.is_symlink():
-            raise ValueError("cannot replace a directory through a symbolic link")
         target.mkdir(parents=True, exist_ok=True)
         published = set()
         for child in source.iterdir():
             if child.is_file(follow_symlinks=False):
-                self._publish_file(child, target / child.name)
+                destination = checked_path(self.data_dir, target / child.name)
+                self._publish_file(child, destination)
                 published.add(child.name)
         for child in target.iterdir():
             if child.name not in published and child.is_file(follow_symlinks=False):
@@ -244,10 +271,19 @@ class StepWorkspace:
                 temp.unlink(missing_ok=True)
 
     def read_draft(self, rel_path: str) -> bytes | None:
-        path = self.path(rel_path)
-        return path.read_bytes() if path.is_file() else None
+        path = self._staged_path(self.phase, normalize_rel_path(rel_path))
+        try:
+            return path.read_bytes() if path.is_file() else None
+        except FileNotFoundError:
+            return None
 
     def cleanup(self) -> None:
+        self._admitting = False
+        self._prepared = False
+        try:
+            checked_path(self.data_dir, self.tmp_dir)
+        except ValueError:
+            return
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def __exit__(self, *_: object) -> None:

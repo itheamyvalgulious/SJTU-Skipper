@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { ChevronDown, Link, LoaderCircle, RefreshCw, Trash2, Upload } from "@lucide/vue";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  ref,
+} from "vue";
 import { requestJson, uploadMultipart } from "../../api/client";
 import type { CourseClassNode, CourseNode, CourseTreeResponse, TaskState } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
@@ -21,6 +29,9 @@ const fileInput = ref<HTMLInputElement | null>(null);
 const uploading = ref(false);
 const urlFormOpen = ref(false);
 const remoteUrl = ref("");
+const validUrl = computed(
+  () => /^https?:\/\//i.test(remoteUrl.value.trim()) && URL.canParse(remoteUrl.value.trim()),
+);
 const remoteTitle = ref("");
 const remoteKind = ref<"recording" | "live">("recording");
 const remoteAutoNote = ref(true);
@@ -29,9 +40,22 @@ const deletingCourse = ref(false);
 const contextMenu = ref<{ course: CourseNode; x: number; y: number } | null>(null);
 
 let generation = 0;
+let disposed = false;
+const selectedTab = ref(true);
+onActivated(() => {
+  selectedTab.value = true;
+});
+onDeactivated(() => {
+  selectedTab.value = false;
+  closeContextMenu();
+});
+onBeforeUnmount(() => {
+  disposed = true;
+  ++generation;
+});
 
 function report(errors: string[]): void {
-  if (errors.length) appStore.toast([...new Set(errors)].join("\n"), "error");
+  if (!disposed && errors.length) appStore.toast([...new Set(errors)].join("\n"), "error");
 }
 function applyDirectory(result: CourseTreeResponse): void {
   const known = new Set(result.tree.flatMap((course) => course.children.map((item) => item.id)));
@@ -120,9 +144,9 @@ async function toggle(course: CourseNode): Promise<void> {
 async function refresh(force = true): Promise<void> {
   if (!appStore.can("input.course.read")) return;
   if (force && !appStore.can("input.course.refresh")) return;
-  if (loading.value) return;
+  if (disposed) return;
   loading.value = true;
-  ++generation;
+  const current = ++generation;
   pending.clear();
   loadingCourses.value.clear();
   try {
@@ -130,15 +154,17 @@ async function refresh(force = true): Promise<void> {
       force ? "POST" : "GET",
       force ? "/api/input/refresh" : "/api/input/tree",
     );
+    if (current !== generation) return;
+    appStore.state.classes = result.classes;
     applyDirectory(result);
     const errors = await Promise.all(
       nodes.value.filter((course) => expanded.value.has(course.id)).map(loadCourse),
     );
-    report([...result.errors, ...errors.flat()]);
+    if (current === generation) report([...result.errors, ...errors.flat()]);
   } catch (cause) {
-    report([cause instanceof Error ? cause.message : String(cause)]);
+    if (current === generation) report([cause instanceof Error ? cause.message : String(cause)]);
   } finally {
-    loading.value = false;
+    if (current === generation) loading.value = false;
   }
 }
 function select(node: CourseClassNode, course?: CourseNode): void {
@@ -231,6 +257,7 @@ async function onFileSelected(event: Event): Promise<void> {
     }
     const result = await uploadMultipart<{ class_id: string }>("/api/input/upload", formData);
     await refresh(false);
+    if (disposed) return;
     openAddedClass(result.class_id, title);
     appStore.toast(`已上传并加入默认课程：${title}`);
   } catch (cause) {
@@ -246,7 +273,7 @@ function toggleUrlForm(): void {
 async function submitRemoteUrl(): Promise<void> {
   if (!appStore.can("prepare.run") || !appStore.can("prepare.source.add")) return;
   const url = remoteUrl.value.trim();
-  if (!url || submittingUrl.value) return;
+  if (!validUrl.value || submittingUrl.value) return;
   const title = remoteTitle.value.trim() || deriveRemoteTitle(url);
   submittingUrl.value = true;
   try {
@@ -261,6 +288,7 @@ async function submitRemoteUrl(): Promise<void> {
     remoteTitle.value = "";
     urlFormOpen.value = false;
     await refresh(false);
+    if (disposed) return;
     openAddedClass(result.class_id, title);
     appStore.toast(`已添加远程视频到默认课程：${title}`);
   } catch (cause) {
@@ -295,12 +323,18 @@ async function deleteContextCourse(): Promise<void> {
       "DELETE",
       `/api/input/courses/${encodeURIComponent(target.course_id)}`,
     );
+    if (disposed) return;
     const removedClassIds = new Set([
       ...(res.deleted_classes ?? []),
       ...target.children.map((item) => item.id),
     ]);
-    for (const cid of removedClassIds) {
-      appStore.closePage(`class:${cid}`);
+    for (const page of [...appStore.state.openPages]) {
+      if (page.kind !== "reader" && page.kind !== "class-player") continue;
+      if (
+        page.props.courseId === target.course_id ||
+        (page.props.classId && removedClassIds.has(page.props.classId))
+      )
+        appStore.closePage(page.id);
     }
     appStore.removeRecentClasses(removedClassIds);
     if (removedClassIds.has(appStore.state.selectedClassId)) {
@@ -311,7 +345,7 @@ async function deleteContextCourse(): Promise<void> {
     }
     expanded.value.delete(target.id);
     await refresh(false);
-    appStore.toast(`已删除课程「${target.label}」`);
+    if (!disposed) appStore.toast(`已删除课程「${target.label}」`);
   } catch (cause) {
     report([cause instanceof Error ? cause.message : String(cause)]);
   } finally {
@@ -342,7 +376,7 @@ onUnmounted(() => {
     aria-label="课程列表"
     :aria-busy="loading"
   >
-    <Teleport to="#left-panel-actions" defer>
+    <Teleport v-if="selectedTab" to="#left-panel-actions" defer>
       <AppButton
         v-if="appStore.can('input.course.refresh')"
         :icon="RefreshCw"
@@ -436,7 +470,7 @@ onUnmounted(() => {
             variant="primary"
             size="sm"
             :busy="submittingUrl"
-            :disabled="!remoteUrl.trim() || submittingUrl"
+            :disabled="!validUrl || submittingUrl"
           >
             {{ submittingUrl ? "添加中…" : "添加到课程" }}
           </AppButton>

@@ -10,7 +10,7 @@ export class WsClient {
   private readonly handlers = new Set<WsHandler>();
   constructor(
     private readonly onConnectionChange?: (connected: boolean) => void,
-    private readonly refreshAccess?: () => void,
+    private readonly refreshAccess?: (invalidated: boolean) => void,
   ) {}
 
   connect(): void {
@@ -23,9 +23,15 @@ export class WsClient {
   close(): void {
     if (!WsClient.clients.delete(this)) return;
     this.onConnectionChange?.(false);
-    if (WsClient.clients.size) return;
+    if (WsClient.clients.size && !this.refreshAccess) return;
+    // The account owns the transport. Its views can remain mounted until Vue flushes.
+    if (this.refreshAccess) {
+      for (const client of WsClient.clients) client.onConnectionChange?.(false);
+      WsClient.clients.clear();
+    }
     if (WsClient.reconnectTimer !== null) window.clearTimeout(WsClient.reconnectTimer);
     WsClient.reconnectTimer = null;
+    if (!WsClient.clients.size) WsClient.retryMs = 500;
     const socket = WsClient.socket;
     WsClient.socket = null;
     socket?.close();
@@ -50,7 +56,7 @@ export class WsClient {
       const value: WsEvent = JSON.parse(message.data);
       for (const client of WsClient.clients) {
         if (value.type === "access.updated") {
-          if (client.refreshAccess) return client.refreshAccess();
+          if (client.refreshAccess) return client.refreshAccess(true);
         } else {
           for (const handler of client.handlers) handler(value);
         }
@@ -68,14 +74,14 @@ export class WsClient {
   }
 
   static scheduleReconnect(): void {
-    if (WsClient.reconnectTimer !== null) return;
+    if (!WsClient.clients.size || WsClient.reconnectTimer !== null) return;
     const delay = WsClient.retryMs;
     WsClient.retryMs = Math.min(WsClient.retryMs * 2, 30_000);
     const timer = window.setTimeout(() => {
       if (WsClient.reconnectTimer !== timer) return;
       WsClient.reconnectTimer = null;
       for (const client of WsClient.clients) {
-        if (client.refreshAccess) return client.refreshAccess();
+        if (client.refreshAccess) return client.refreshAccess(false);
       }
     }, delay);
     WsClient.reconnectTimer = timer;

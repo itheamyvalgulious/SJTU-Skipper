@@ -9,15 +9,15 @@ each handler on the dispatcher thread.
 from __future__ import annotations
 
 import logging
-import queue
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from .context import get_current_user_id, user_context
+from .context import get_current_user_id, user_context, validate_user_id
 
 logger = logging.getLogger("lecture_agent.events")
 
@@ -72,7 +72,7 @@ class EventBus:
         self._handlers: dict[str, list[Subscription]] = {}
         self._any: list[Subscription] = []
         self._lock = threading.RLock()
-        self._queue: queue.Queue[Event | None] = queue.Queue()
+        self._queue: deque[Event] = deque()
         self._thread: threading.Thread | None = None
         self._running = False
         self._pending = 0
@@ -187,7 +187,8 @@ class EventBus:
                 event_id=self._event_id,
             )
             self._pending += 1
-            self._queue.put(event)
+            self._queue.append(event)
+            self._pending_cv.notify_all()
             return event
 
     def flush(self, timeout: float | None = 10.0) -> bool:
@@ -195,52 +196,41 @@ class EventBus:
 
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._pending_cv:
-            while self._pending > 0:
-                if not self._running:
-                    self._pending_cv.release()
-                    try:
-                        self._drain_sync()
-                    finally:
-                        self._pending_cv.acquire()
-                    continue
+            while self._pending:
+                if self._thread is threading.current_thread():
+                    return False
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
                     return False
-                self._pending_cv.wait(
-                    0.05 if remaining is None else min(0.05, remaining)
-                )
+                self._ensure_dispatcher_locked()
+                self._pending_cv.wait(remaining)
             return True
 
-    def _drain_sync(self) -> None:
-        while True:
-            try:
-                event = self._queue.get_nowait()
-            except queue.Empty:
-                return
-            if event is None:
-                continue
-            self._dispatch(event)
-
-    def start(self) -> None:
-        with self._lock:
-            if self._running:
-                return
-            self._running = True
+    def _ensure_dispatcher_locked(self) -> None:
+        # A pre-start flush and a timed-out stop must not create a second reader.
+        if self._thread is None:
             self._thread = threading.Thread(
                 target=self._dispatch_loop, name=f"{self.name}-dispatcher", daemon=True
             )
             self._thread.start()
 
-    def stop(self, timeout: float = 5.0) -> None:
+    def start(self) -> None:
         with self._lock:
-            if not self._running:
-                return
+            self._running = True
+            self._ensure_dispatcher_locked()
+            self._pending_cv.notify_all()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        with self._pending_cv:
             self._running = False
-            self._queue.put(None)
+            self._pending_cv.notify_all()
             thread = self._thread
-        if thread is not None:
-            thread.join(timeout)
-        self.flush(timeout=0.5)
+            if thread is None or thread is threading.current_thread():
+                return
+            self._pending_cv.wait_for(
+                lambda: self._thread is not thread or self._running,
+                timeout,
+            )
 
     @property
     def running(self) -> bool:
@@ -248,19 +238,29 @@ class EventBus:
 
     def _dispatch_loop(self) -> None:
         while True:
-            event = self._queue.get()
-            if event is None:
-                break
+            with self._pending_cv:
+                while not self._queue:
+                    if not self._running:
+                        self._thread = None
+                        self._pending_cv.notify_all()
+                        return
+                    self._pending_cv.wait()
+                event = self._queue.popleft()
             self._dispatch(event)
-        self._drain_sync()
 
     def _dispatch(self, event: Event) -> None:
         uid = event.payload.get("user_id")
         try:
+            if uid is not None:
+                try:
+                    uid = validate_user_id(uid)
+                except ValueError:
+                    self._logger.error("Invalid event owner: type=%s", event.type)
+                    return
             with self._lock:
                 merged = [*self._handlers.get(event.type, ()), *self._any]
             merged.sort(key=lambda s: (-s.priority, s.seq))
-            with user_context(uid if isinstance(uid, str) and uid else None):
+            with user_context(uid):
                 for sub in merged:
                     if not sub.active:
                         continue
@@ -286,7 +286,7 @@ class EventBus:
                             )
         finally:
             with self._pending_cv:
-                self._pending = max(0, self._pending - 1)
+                self._pending -= 1
                 self._pending_cv.notify_all()
 
 

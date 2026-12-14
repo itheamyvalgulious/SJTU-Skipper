@@ -3,7 +3,7 @@ import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 from core.class_material import read_log
 from core.scheduler import FileSpec, StepGroupSpec, StepSpec
@@ -54,6 +54,8 @@ def _downloads(context, media, meta, download_lanes, groups):
     def report_download(uid, index, completed, total):
         nonlocal last_progress
         with progress_lock:
+            if index in download_progress and completed < download_progress[index][0]:
+                return
             download_progress[index] = (completed, total)
             terminal = len(download_progress) == remote_count and all(
                 total and completed >= total
@@ -126,7 +128,7 @@ def _downloads(context, media, meta, download_lanes, groups):
         )
 
         def quota(ctx, estimate=estimate):
-            lanes = download_lanes(estimate)
+            lanes = min(connections, download_lanes(estimate))
             return {"download": lanes}
 
         def download(
@@ -265,19 +267,24 @@ def _recognition(meta, stt, vlm, downloads, groups, quota):
                                     max(start, part["start"]),
                                     min(end, part["end"]),
                                 )
-                                if hi <= lo or ctx.is_cancelled():
+                                if ctx.is_cancelled():
+                                    return
+                                if hi <= lo:
                                     continue
-                                for block in read_audio(
-                                    str(ctx.workspace.path(part["path"])),
-                                    part["media_start"] + lo - part["start"],
-                                    hi - lo,
-                                    ctx=ctx,
-                                ):
-                                    output.write(block)
-                                    completed += len(block) / 32000
-                                    ctx.report_progress(
-                                        completed, end - start, "seconds"
+                                with closing(
+                                    read_audio(
+                                        str(ctx.workspace.path(part["path"])),
+                                        part["media_start"] + lo - part["start"],
+                                        hi - lo,
+                                        ctx=ctx,
                                     )
+                                ) as audio:
+                                    for block in audio:
+                                        output.write(block)
+                                        completed += len(block) / 32000
+                                        ctx.report_progress(
+                                            completed, end - start, "seconds"
+                                        )
             else:
                 decode_id = f"video_{index:04d}"
                 output_name = f"vlm/{step_id}"

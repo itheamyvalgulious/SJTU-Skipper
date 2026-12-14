@@ -49,7 +49,7 @@ def run_server(
 ) -> None:
     import uvicorn
 
-    config = config or load_config()
+    config = runtime.config if runtime is not None else config or load_config()
     app = create_app(runtime, config=config)
     uvicorn.run(
         app,

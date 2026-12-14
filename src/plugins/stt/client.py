@@ -364,17 +364,19 @@ class STTClient:
 
     def close_stream(self, stream: STTStream) -> None:
         with self._lock:
-            self._streams.discard(stream)
+            if stream not in self._streams:
+                return
+            self._streams.remove(stream)
         stream.close()
 
     def cancel(self) -> None:
         self._cancel.set()
-
-    def close(self) -> None:
-        self.cancel()
         with self._lock:
             streams = list(self._streams)
             self._streams.clear()
         for stream in streams:
             stream.close()
+
+    def close(self) -> None:
+        self.cancel()
         self._http.close()

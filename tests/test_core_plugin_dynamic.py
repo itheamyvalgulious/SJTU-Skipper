@@ -228,21 +228,19 @@ def test_permissions_follow_current_account_and_reload(tmp_path: Path) -> None:
             with pytest.raises(PermissionError):
                 ctx.require_permission("external.delete")
             _write_external(
-                path, _EXTERNAL.replace("external.read", "external.preview")
+                path, _EXTERNAL.replace("external.read", "external.Preview-v2")
             )
             runtime.reload_plugin("external")
             ctx = runtime.services.require("external")
             assert not ctx.can("external.read")
-            assert ctx.can("external.preview")
+            assert ctx.can("external.Preview-v2")
             runtime.unload_plugin("external")
-            assert not ctx.can("external.preview")
+            assert not ctx.can("external.Preview-v2")
     finally:
         runtime.stop()
 
 
-@pytest.mark.parametrize(
-    "name", ["external.read", "other.read", "external.Bad", "admin.test"]
-)
+@pytest.mark.parametrize("name", ["external.read", "other.read", "admin.test"])
 def test_invalid_permission_rejected_before_setup(tmp_path: Path, name: str) -> None:
     class Invalid(Plugin):
         id = "external"

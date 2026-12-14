@@ -21,7 +21,7 @@ def test_catalog_hides_platform_login_status(monkeypatch):
     plugin = LLMPlugin()
     plugin._ctx = SimpleNamespace(can={"llm.catalog.read"}.__contains__)
     plugin._login_status = "pending"
-    monkeypatch.setattr(plugin, "_call", lambda method: {})
+    monkeypatch.setattr(plugin, "_call", lambda method, **params: {})
     assert plugin.catalog()["login_status"] == ""
 
 

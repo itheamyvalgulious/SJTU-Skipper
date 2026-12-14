@@ -106,13 +106,20 @@ class AskPlugin(Plugin):
         return PhaseWorkspace(self.ctx.data_dir, class_id, "ask").resolve("qa.json")
 
     def _read(self, path: Path) -> list[dict]:
+        if path.resolve() != self.ctx.data_dir.resolve() / path.relative_to(
+            self.ctx.data_dir
+        ):
+            raise ValueError("Invalid question file path")
         return json.loads(path.read_text("utf-8")) if path.is_file() else []
 
     def _write(self, path: Path, items: list[dict]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
-        temp.replace(path)
+        temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        try:
+            temp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
     def update_qa(
         self, class_id: str, qa_id: str, *, delete: bool = False, **values
@@ -148,6 +155,8 @@ class AskPlugin(Plugin):
         return item
 
     def ask(self, class_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._closed:
+            raise RuntimeError("The question service is closed")
         question = str(payload.get("question") or "").strip()
         if not question:
             raise ValueError("Question must not be empty")
@@ -201,6 +210,8 @@ class AskPlugin(Plugin):
 
         uid = require_user_id()
         with self._lock:
+            if self._closed:
+                return
             snap = self.ctx.scheduler.user_snapshot(uid)
             phase = next(
                 (p for p in snap.phases if p.class_id == class_id and p.phase == "ask"),
@@ -233,10 +244,18 @@ class AskPlugin(Plugin):
                 if notes is not None and notes.source_path(class_id) is not None:
                     dependencies.add("note")
             scope = Scope(id=class_id)
+            # Retained documents can outlive their producer or a failed revision.
+            dependencies.intersection_update(
+                p.phase
+                for p in snap.phases
+                if p.scope == scope
+                and not p.meta.get("cancelled")
+                and not p.meta.get("failed")
+            )
             self.ctx.scheduler.create_phase(
                 scope,
                 "ask",
-                self._groups(class_id),
+                self._pending_groups(pending),
                 user_id=uid,
                 replace_completed=True,
                 depends_on=[
@@ -263,6 +282,9 @@ class AskPlugin(Plugin):
             pending = [
                 item for item in self._read(path) if item["status"] == QAStatus.PENDING
             ]
+        return self._pending_groups(pending)
+
+    def _pending_groups(self, pending):
         ids = {item["id"] for item in pending}
         return tuple(
             StepGroupSpec(
@@ -283,6 +305,8 @@ class AskPlugin(Plugin):
 
     def _save_answer(self, ctx: StepContext, path: Path, qa_id: str, **values) -> None:
         with path_lock(path):
+            if ctx.is_cancelled() or self._closed:
+                return
             if self._update_locked(path, qa_id, values) is None:
                 return
         self.ctx.events.emit(
@@ -326,12 +350,13 @@ class AskPlugin(Plugin):
                 parent_id = item.get("parent_qa_id")
                 while parent_id:
                     parent = by_id[parent_id]
-                    ancestors.append(parent)
+                    if parent["status"] == QAStatus.DONE:
+                        ancestors.append(parent)
                     parent_id = parent.get("parent_qa_id")
                 ancestors.reverse()
                 history_items = (
                     ancestors
-                    if ancestors
+                    if item.get("parent_qa_id")
                     else [
                         q
                         for q in items
@@ -411,9 +436,12 @@ class AskPlugin(Plugin):
                         meta={"phase": ctx.phase, "step_id": ctx.step_id},
                     )
                     self._active[session.id] = ctx.user_id
-                remove_cancel = ctx.on_cancel(
-                    lambda session_id=session.id: self._agent.cancel(session_id)
-                )
+
+                def cancel():
+                    with user_context(ctx.user_id):
+                        self._agent.cancel(session.id)
+
+                remove_cancel = ctx.on_cancel(cancel)
                 try:
                     result = self._agent.run(session.id, prompt)
                 finally:
@@ -422,6 +450,8 @@ class AskPlugin(Plugin):
                     return
                 if result.error:
                     raise RuntimeError(result.error)
+                if not result.final_message.strip():
+                    raise RuntimeError("The agent returned an empty answer")
                 self._save_answer(
                     ctx,
                     path,
@@ -438,9 +468,9 @@ class AskPlugin(Plugin):
                     )
             finally:
                 if session is not None:
-                    self._agent.close(session.id)
                     with self._lock:
                         self._active.pop(session.id, None)
+                    self._agent.close(session.id)
 
 
 _SETTING_SPECS: list[SettingsSpec] = [

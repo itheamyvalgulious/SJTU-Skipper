@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import posixpath
 import subprocess
 import threading
@@ -24,7 +25,8 @@ from core.context import validate_user_id
 
 def _validate_single_component(value: str, label: str = "Component") -> str:
     if (
-        not value
+        not isinstance(value, str)
+        or not value
         or value in {".", ".."}
         or any(char in value for char in ("/", "\\", "\0"))
     ):
@@ -96,7 +98,7 @@ class PhaseDep(BaseModel):
 
 
 def normalize_rel_path(path: str) -> str:
-    if not path or path.startswith("/"):
+    if not path or path.startswith("/") or "\\" in path or "\0" in path:
         raise ValueError("path must be a non-empty relative POSIX path")
     normalized = posixpath.normpath(path)
     if normalized in (".", "..") or normalized.startswith("../"):
@@ -110,6 +112,11 @@ class FileSpec(BaseModel):
     phase: str
     path: str
     scope: Scope | None = None
+
+    @field_validator("phase")
+    @classmethod
+    def validate_phase(cls, value: str) -> str:
+        return _validate_single_component(value, "Phase name")
 
     @field_validator("path")
     @classmethod
@@ -128,7 +135,7 @@ class CancellationEvent(threading.Event):
             self._callbacks.append(callback)
             cancelled = self.is_set()
         if cancelled:
-            callback()
+            self._notify(callback)
 
         def remove() -> None:
             with self._callback_lock:
@@ -143,7 +150,14 @@ class CancellationEvent(threading.Event):
             super().set()
             callbacks = tuple(self._callbacks)
         for callback in callbacks:
+            self._notify(callback)
+
+    @staticmethod
+    def _notify(callback: Callable[[], None]) -> None:
+        try:
             callback()
+        except Exception:
+            logging.getLogger(__name__).exception("Cancellation callback failed")
 
 
 class PhaseResources:
@@ -166,6 +180,8 @@ class PhaseResources:
 
     def finish(self, *, success: bool) -> None:
         with self._lock:
+            if self._closed:
+                return
             self._closed = True
             self._values.clear()
         if success:
@@ -309,6 +325,7 @@ class StepSpec:
     meta: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        _validate_single_component(self.id, "Step id")
         normalized_writes: list[str] = []
         for item in self.writes:
             if not isinstance(item, str):

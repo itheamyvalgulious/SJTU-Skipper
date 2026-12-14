@@ -1,5 +1,8 @@
 """Adapt lecture-video generation to the application's configured Manim role."""
 
+from contextlib import nullcontext
+from uuid import uuid4
+
 from core.agent_types import IPCMethod
 
 from .lecture_video.llm import GenerationTimeout, Settings
@@ -8,7 +11,7 @@ MANIM_REQUEST_TIMEOUT = 600
 MANIM_ROLE = "manim_video"
 
 
-def configured_model(llm):
+def configured_model(llm, *, request_scope=None):
     """Resolve once for cache identity, while the runtime owns all credentials."""
     catalog = llm.call(IPCMethod.CATALOG)
     selection = catalog.get("roles", {}).get(MANIM_ROLE)
@@ -41,17 +44,24 @@ def configured_model(llm):
         ):
             raise RuntimeError("Manim 视频角色选择的模型仅支持文本，无法审核渲染截图。")
         limit = payload["max_tokens"]
-        reply = llm.call(
-            IPCMethod.GENERATE,
-            role=MANIM_ROLE,
-            messages=messages,
-            max_tokens=min(limit, model.get("maxTokens") or limit),
-            timeout_ms=timeout * 1000,
-            expected_model=qualified,
-            expected_reasoning=effort,
-        )
-        if reply.get("error", {}).get("code") == "generation_timeout":
-            raise GenerationTimeout(timeout)
+        request_id = f"manim-{uuid4().hex}"
+        with request_scope(request_id) if request_scope else nullcontext():
+            reply = llm.call(
+                IPCMethod.GENERATE,
+                role=MANIM_ROLE,
+                session_id=request_id,
+                messages=messages,
+                max_tokens=min(limit, model.get("maxTokens") or limit),
+                timeout_ms=timeout * 1000,
+                expected_model=qualified,
+                expected_reasoning=effort,
+            )
+        if error := reply.get("error"):
+            if isinstance(error, dict):
+                if error.get("code") == "generation_timeout":
+                    raise GenerationTimeout(timeout)
+                error = error.get("message") or error.get("code") or error
+            raise RuntimeError(str(error))
         return {
             "usage": reply.get("usage", {}),
             "choices": [

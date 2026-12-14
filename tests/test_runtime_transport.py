@@ -205,6 +205,11 @@ def test_user_group_selectors(tmp_path, monkeypatch, override):
     catalog = {"providers": [{"id": "ualice_lecture"}, {"id": "ubob_lecture"}]}
     monkeypatch.setattr(runtime, "_raw_call", lambda method, **params: catalog)
     with user_context("alice"):
+        from plugins.settings.store import SettingsStore
+
+        SettingsStore(user_settings_path(tmp_path, "alice")).set(
+            "llm.use_personal", True
+        )
         result = runtime.call(
             IPCMethod.CONFIGURE, user_id="alice", models=models, roles=roles
         )

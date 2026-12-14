@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Save } from "@lucide/vue";
-import { computed, onMounted, reactive, ref, shallowRef } from "vue";
+import { computed, reactive, ref, shallowRef } from "vue";
 import { requestJson } from "../../api/client";
 import type {
   JsonObject,
@@ -16,12 +16,18 @@ import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
 import SettingsLayout from "../../components/SettingsLayout.vue";
 import { settingsSections } from "../../core/pluginRegistry";
-import { useViewUpdates } from "../../core/viewUpdates";
+import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 
 const schema = shallowRef<SettingsGroup[]>([]);
 const values = reactive<JsonObject>({});
 const busy = ref(false);
+const loaded = ref(false);
+const beginRead = useLatestRequest(busy);
+const personalKey = "llm.use_personal";
+const personal = computed(() =>
+  schema.value.flatMap((group) => group.items).find((item) => item.key === personalKey),
+);
 const error = ref("");
 const selectedCategory = ref("");
 const groups = computed(() =>
@@ -31,6 +37,7 @@ const groups = computed(() =>
       items: group.items.filter(
         (item) =>
           (item.key !== "notes.chunks_enabled" || appStore.can("notes.generate")) &&
+          item.key !== personalKey &&
           !item.hidden &&
           item.type !== "action" &&
           isVisible(item),
@@ -90,10 +97,49 @@ function applySettings(response: SettingsResponse): void {
     }
 }
 async function load(): Promise<void> {
-  if (!appStore.can("settings.personal.read")) return;
-  applySettings(await requestJson<SettingsResponse>("GET", "/api/settings"));
+  if (busy.value || !appStore.can("settings.personal.read")) return;
+  const current = beginRead();
+  try {
+    const response = await requestJson<SettingsResponse>("GET", "/api/settings");
+    if (!current()) return;
+    if (!loaded.value) {
+      applySettings(response);
+      loaded.value = true;
+      error.value = "";
+    } else {
+      for (const key of ["notes.chunks_enabled", personalKey]) {
+        if (key in response.values) values[key] = response.values[key] ?? null;
+      }
+    }
+  } catch (cause) {
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
+  }
+}
+async function setPersonal(enabled: boolean): Promise<void> {
+  if (
+    !loaded.value ||
+    busy.value ||
+    personal.value?.readonly ||
+    !canEdit(personalKey) ||
+    !appStore.can("settings.personal.read") ||
+    !appStore.can("llm.catalog.read")
+  )
+    return;
+  busy.value = true;
+  error.value = "";
+  try {
+    const response = await requestJson<SettingsResponse>("PUT", "/api/settings", {
+      values: { [personalKey]: enabled },
+    });
+    values[personalKey] = response.values[personalKey] === true;
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    busy.value = false;
+  }
 }
 async function save(): Promise<void> {
+  if (!loaded.value || busy.value) return;
   if (!appStore.can("settings.personal.read") || !appStore.can("settings.personal.write")) return;
   busy.value = true;
   error.value = "";
@@ -101,7 +147,14 @@ async function save(): Promise<void> {
     const payload: JsonObject = {};
     for (const group of schema.value)
       for (const item of group.items) {
-        if (item.readonly || item.type === "action" || !canEdit(item.key)) continue;
+        if (
+          item.key === personalKey ||
+          item.hidden ||
+          item.readonly ||
+          item.type === "action" ||
+          !canEdit(item.key)
+        )
+          continue;
         payload[item.key] = values[item.key] ?? null;
         if (item.type === "json")
           payload[item.key] = JSON.parse(payload[item.key] as string) as JsonValue;
@@ -114,20 +167,7 @@ async function save(): Promise<void> {
     busy.value = false;
   }
 }
-onMounted(() => {
-  void load().catch((cause: Error) => {
-    error.value = cause instanceof Error ? cause.message : String(cause);
-  });
-});
-useViewUpdates(
-  async () => {
-    if (!appStore.can("settings.personal.read")) return;
-    const response = await requestJson<SettingsResponse>("GET", "/api/settings");
-    if ("notes.chunks_enabled" in response.values)
-      values["notes.chunks_enabled"] = response.values["notes.chunks_enabled"];
-  },
-  (event) => event.type === "settings.updated",
-);
+useViewUpdates(load, (event) => event.type === "settings.updated");
 </script>
 
 <template>
@@ -139,7 +179,7 @@ useViewUpdates(
         :icon="Save"
         variant="primary"
         type="button"
-        :disabled="busy"
+        :disabled="busy || !loaded"
         @click="save"
         >保存设置</AppButton
       >
@@ -169,7 +209,7 @@ useViewUpdates(
               :id="`setting-${item.key}`"
               type="checkbox"
               :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-              :disabled="item.readonly || !canEdit(item.key)"
+              :disabled="busy || item.readonly || !canEdit(item.key)"
             >
             <AppSelect
               v-else-if="item.type === 'select'"
@@ -178,7 +218,7 @@ useViewUpdates(
               :model-value="values[item.key] as JsonPrimitive"
               @update:model-value="values[item.key] = $event"
               :options="item.options"
-              :disabled="item.readonly || !canEdit(item.key)"
+              :disabled="busy || item.readonly || !canEdit(item.key)"
               :aria-label="item.label"
             />
             <textarea
@@ -188,7 +228,7 @@ useViewUpdates(
               :value="String(values[item.key] ?? '')"
               @input="values[item.key] = ($event.target as HTMLTextAreaElement).value"
               :placeholder="item.placeholder"
-              :readonly="item.readonly || !canEdit(item.key)"
+              :readonly="busy || item.readonly || !canEdit(item.key)"
             />
             <input
               v-else
@@ -198,7 +238,7 @@ useViewUpdates(
               :type="item.type === 'int' || item.type === 'float' ? 'number' : 'text'"
               :step="item.type === 'float' ? 'any' : undefined"
               :placeholder="item.placeholder"
-              :readonly="item.readonly || !canEdit(item.key)"
+              :readonly="busy || item.readonly || !canEdit(item.key)"
             >
             <template #status>
               <small v-if="item.nullable && !hasValue(values[item.key])" class="nullable"
@@ -209,7 +249,21 @@ useViewUpdates(
         </section>
       </AppPanel>
       <KeepAlive>
-        <component v-if="activeSection" :is="activeSection.component" :key="activeSection.id" />
+        <component
+          v-if="activeSection"
+          :is="activeSection.component"
+          :key="activeSection.id"
+          v-bind="
+            activeSection.id === 'llm'
+              ? {
+                  usePersonal: values[personalKey] === true,
+                  personalDisabled:
+                    !loaded || busy || !!personal?.readonly || !canEdit(personalKey),
+                  onSetPersonal: setPersonal,
+                }
+              : {}
+          "
+        />
       </KeepAlive>
     </SettingsLayout>
   </main>

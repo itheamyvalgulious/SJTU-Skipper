@@ -54,7 +54,7 @@ function switchMode(next: LoginMode): void {
 }
 
 async function sendCode(): Promise<void> {
-  if (sendingCode.value || cooldown.value > 0) return;
+  if (busy.value || sendingCode.value || cooldown.value > 0) return;
   if (!emailValid.value) {
     error.value = "请输入后缀为 @sjtu.edu.cn 的邮箱地址。";
     return;
@@ -91,7 +91,7 @@ async function submitCanvas(): Promise<void> {
 }
 
 async function submitEmail(): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || sendingCode.value) return;
   if (!emailValid.value) {
     error.value = "请输入后缀为 @sjtu.edu.cn 的邮箱地址。";
     return;
@@ -260,7 +260,7 @@ onUnmounted(() => {
           variant="primary"
           :icon="KeyRound"
           :busy="busy"
-          :disabled="!emailValid || !code.trim() || busy"
+          :disabled="!emailValid || !code.trim() || busy || sendingCode"
           class="submit-btn"
           data-testid="email-login-submit"
         >

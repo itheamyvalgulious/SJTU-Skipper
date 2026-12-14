@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import re
 import secrets
 import time
@@ -24,6 +23,7 @@ from core.db.central import (
 )
 from core.permissions import PermissionService
 from integrations.sjtu_canvas_assistant.config import _clean_base_url
+from integrations.sjtu_canvas_assistant.exceptions import ConfigError
 
 from .email_sender import EmailSender, SmtpConfig, build_smtp_sender
 
@@ -182,10 +182,12 @@ class AuthService:
     def set_email_sender(self, sender: EmailSender) -> None:
         self._email_sender = sender
 
+    def _authorize_login(self, roles: frozenset[str]) -> None:
+        if not self.permissions.resolve(roles, "account.login").allowed:
+            raise AuthError("无登录权限．", status_code=403)
+
     def _session(self, user: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         granted = self.permissions.granted(frozenset(user["roles"]))
-        if "account.login" not in granted:
-            raise AuthError("无登录权限．", status_code=403)
         return self.issue_token(user["id"]), {
             "user": user,
             "permissions": sorted(granted),
@@ -211,18 +213,23 @@ class AuthService:
         token = (canvas_token or "").strip()
         if not token:
             raise AuthError("请填写 Canvas Token。", status_code=400)
-        base_url = _clean_base_url(canvas_base_url or self.default_canvas_base_url)
+        try:
+            base_url = _clean_base_url(canvas_base_url or self.default_canvas_base_url)
+        except ConfigError as exc:
+            raise AuthError(str(exc), status_code=400) from exc
         identity = self._verifier(token, base_url)
-        user = self.db.upsert_canvas_user(
-            identity.canvas_user_id,
-            login_id=identity.login_id,
-            display_name=identity.display_name,
-            canvas_base_url=base_url,
-            canvas_token=token,
-            initial_stt=self.initial_stt_credits,
-            initial_llm=self.initial_llm_credits,
-        )
-        return self._session(user)
+        with self.permissions.lock:
+            user = self.db.upsert_canvas_user(
+                identity.canvas_user_id,
+                login_id=identity.login_id,
+                display_name=identity.display_name,
+                canvas_base_url=base_url,
+                canvas_token=token,
+                authorize=self._authorize_login,
+                initial_stt=self.initial_stt_credits,
+                initial_llm=self.initial_llm_credits,
+            )
+            return self._session(user)
 
     def send_email_code(
         self,
@@ -232,26 +239,27 @@ class AuthService:
     ) -> dict[str, Any]:
         normalized = normalize_sjtu_email(email)
         ts = time.time() if now is None else float(now)
-        existing = self.db.get_email_code(normalized)
-        if (
-            existing is not None
-            and ts - existing["last_sent_at"] < self.email_resend_cooldown_seconds
-        ):
-            raise RateLimitError("验证码发送过于频繁，请稍后再试。")
         code = f"{secrets.randbelow(1_000_000):06d}"
+        digest = hash_email_code(normalized, code)
+        if not self.db.save_email_code(
+            normalized,
+            digest,
+            expires_at=ts + self.email_code_ttl_seconds,
+            now=ts,
+            cooldown=self.email_resend_cooldown_seconds,
+        ):
+            raise RateLimitError()
         ttl_minutes = max(1, int(self.email_code_ttl_seconds // 60))
         subject = self.email_subject
         body = (
             f"您的 SJTU-Skipper 登录验证码为：{code}\n"
             f"验证码 {ttl_minutes} 分钟内有效，请勿泄露给他人。"
         )
-        self._email_sender(normalized, subject, body)
-        self.db.save_email_code(
-            normalized,
-            hash_email_code(normalized, code),
-            expires_at=ts + self.email_code_ttl_seconds,
-            now=ts,
-        )
+        try:
+            self._email_sender(normalized, subject, body)
+        except Exception:
+            self.db.cancel_email_delivery(normalized, digest, ts)
+            raise
         return {
             "ok": True,
             "email": normalized,
@@ -271,31 +279,23 @@ class AuthService:
         if not clean_code:
             raise AuthError("请输入邮箱验证码。", status_code=400)
         ts = time.time() if now is None else float(now)
-        record = self.db.get_email_code(normalized)
-        if record is None or ts > record["expires_at"]:
-            if record is not None:
-                self.db.delete_email_code(normalized)
-            raise AuthError("验证码无效或已过期，请重新获取。", status_code=401)
-        if record["attempts"] >= self.email_max_attempts:
-            self.db.delete_email_code(normalized)
-            raise AuthError("验证码错误次数过多，请重新获取。", status_code=401)
-        expected_hash = hash_email_code(normalized, clean_code)
-        if not hmac.compare_digest(record["code_hash"], expected_hash):
-            attempts = self.db.increment_email_code_attempts(normalized)
-            if attempts >= self.email_max_attempts:
-                self.db.delete_email_code(normalized)
-                raise AuthError("验证码错误次数过多，请重新获取。", status_code=401)
-            raise AuthError("验证码错误，请重新输入。", status_code=401)
-
-        self.db.delete_email_code(normalized)
-        user = self.db.upsert_email_user(
+        if not self.db.consume_email_code(
             normalized,
-            initial_stt=self.initial_stt_credits,
-            initial_llm=self.initial_llm_credits,
-        )
-        return self._session(user)
+            hash_email_code(normalized, clean_code),
+            now=ts,
+            max_attempts=self.email_max_attempts,
+        ):
+            raise AuthError("验证码无效或已过期，请重新获取．", status_code=401)
+        with self.permissions.lock:
+            user = self.db.upsert_email_user(
+                normalized,
+                authorize=self._authorize_login,
+                initial_stt=self.initial_stt_credits,
+                initial_llm=self.initial_llm_credits,
+            )
+            return self._session(user)
 
-    def authenticate_token(self, raw_token: str | None) -> dict[str, Any] | None:
+    def session_identity(self, raw_token: str | None) -> tuple[str, int] | None:
         if not raw_token:
             return None
         try:
@@ -306,7 +306,11 @@ class AuthService:
         subject = token.claims["sub"]
         if not isinstance(subject, str) or not subject:
             return None
-        return self.db.get_user(subject)
+        return subject, token.claims["exp"]
+
+    def authenticate_token(self, raw_token: str | None) -> dict[str, Any] | None:
+        identity = self.session_identity(raw_token)
+        return self.db.get_user(identity[0]) if identity else None
 
     def assert_scope_access(self, user_id: str, scope_kind: str, scope_id: str) -> None:
         if self.db.scope_owned_by_others(user_id, scope_kind, scope_id):

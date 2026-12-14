@@ -28,6 +28,7 @@ async function load(): Promise<void> {
   preferences.value = await requestJson<PreferencesResponse>("GET", "/api/preferences");
 }
 async function run(action: () => Promise<void>): Promise<void> {
+  if (busy.value) return;
   busy.value = true;
   error.value = "";
   try {

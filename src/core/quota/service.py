@@ -44,20 +44,31 @@ class QuotaService:
             self._on_change(user_id, balances)
         return balances
 
-    def _has_account(self, user_id: str) -> bool:
-        return self.db.get_user(user_id) is not None
-
     def get_balances(self, user_id: str | None = None) -> dict[str, int]:
-        uid = user_id or get_current_user_id()
-        if not uid or not self._has_account(uid):
-            return {"stt": 0, "llm": 0}
-        return self.db.get_balances(uid)
+        uid = get_current_user_id() if user_id is None else user_id
+        return self.db.get_balances(uid) if uid else {"stt": 0, "llm": 0}
 
     def get_balance(self, bucket: CreditBucket, user_id: str | None = None) -> int:
-        uid = user_id or get_current_user_id()
-        if not uid or not self._has_account(uid):
-            return 0
-        return self.db.get_balance(uid, bucket)
+        uid = get_current_user_id() if user_id is None else user_id
+        return self.db.get_balance(uid, bucket) if uid else 0
+
+    def _settle(
+        self,
+        user_id: str | None,
+        bucket: CreditBucket,
+        amount: int,
+        reason: str,
+        ref_key: str,
+    ) -> int:
+        uid = get_current_user_id() if user_id is None else user_id
+        if not uid:
+            raise PermissionError("Missing usage owner")
+        charged = self.db.debit_usage(
+            uid, bucket, amount, reason=reason, ref_key=ref_key
+        )
+        if charged:
+            self._notify(uid)
+        return charged
 
     # -------------------------------------------------------------------- STT
 
@@ -71,12 +82,7 @@ class QuotaService:
         """Return True if STT may proceed, or False when `stt` quota is exhausted (triggering pure-visual degradation)."""
         if is_byok:
             return True
-        uid = user_id or get_current_user_id()
-        if not uid or not self._has_account(uid):
-            # Unregistered synthetic user in isolated unit tests without central user row
-            return True
-        balance = self.db.get_balance(uid, "stt")
-        return balance >= max(1, int(min_seconds))
+        return self.get_balance("stt", user_id) >= max(1, int(min_seconds))
 
     def charge_stt_seconds(
         self,
@@ -89,20 +95,8 @@ class QuotaService:
         """Deduct actual transcribed audio seconds from `stt` bucket after a chunk succeeds."""
         if is_byok or duration_seconds <= 0:
             return 0
-        uid = user_id or get_current_user_id()
-        if not uid or not self._has_account(uid):
-            return 0
         seconds = max(1, math.ceil(float(duration_seconds) - 1e-6))
-        self.db.adjust_credits(
-            uid,
-            "stt",
-            -seconds,
-            reason="stt_transcribe",
-            ref_key=ref_key,
-            allow_clamp_zero=True,
-        )
-        self._notify(uid)
-        return seconds
+        return self._settle(user_id, "stt", seconds, "stt_transcribe", ref_key)
 
     # -------------------------------------------------------------- LLM / VLM
 
@@ -116,10 +110,7 @@ class QuotaService:
         """Raise :class:`QuotaExceededError` if a non-BYOK LLM/VLM call has insufficient credits."""
         if is_byok:
             return
-        uid = user_id or get_current_user_id()
-        if not uid or not self._has_account(uid):
-            return
-        balance = self.db.get_balance(uid, "llm")
+        balance = self.get_balance("llm", user_id)
         if balance < max(1, int(min_credits)):
             raise QuotaExceededError("llm", balance)
 
@@ -151,24 +142,12 @@ class QuotaService:
         """Deduct credits for a completed platform LLM/VLM call (never called on failure)."""
         if is_byok:
             return 0
-        uid = user_id or get_current_user_id()
-        if not uid or not self._has_account(uid):
-            return 0
         credits = self.compute_llm_credits(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
         )
-        self.db.adjust_credits(
-            uid,
-            "llm",
-            -credits,
-            reason=reason,
-            ref_key=ref_key,
-            allow_clamp_zero=True,
-        )
-        self._notify(uid)
-        return credits
+        return self._settle(user_id, "llm", credits, reason, ref_key)
 
     # ------------------------------------------------------------ Admin / CLI
 
@@ -185,7 +164,7 @@ class QuotaService:
             self.db.adjust_credits(
                 user_id,
                 bucket,
-                int(delta),
+                delta,
                 reason=reason,
                 ref_key=ref_key,
                 allow_clamp_zero=False,
@@ -206,7 +185,7 @@ class QuotaService:
         self.db.set_credits(
             user_id,
             bucket,
-            int(balance),
+            balance,
             reason=reason,
             ref_key=ref_key,
         )

@@ -4,15 +4,16 @@ import { computed, ref, watch } from "vue";
 import { requestJson } from "../../api/client";
 import type { BoardEntry, VlmFeedResponse } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
-import { useViewUpdates } from "../../core/viewUpdates";
+import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 
 const classId = computed(() => appStore.state.selectedClassId);
 const feed = ref<VlmFeedResponse>({ class_id: "", entries: [], items: [] });
 const error = ref("");
+const beginRead = useLatestRequest(classId);
 async function refresh() {
   if (!appStore.can("vlm.board.read")) return;
-  const requestedClassId = classId.value;
+  const current = beginRead();
   if (!classId.value) {
     feed.value = { class_id: "", entries: [], items: [] };
     return;
@@ -22,14 +23,14 @@ async function refresh() {
       "GET",
       `/api/vlm/${encodeURIComponent(classId.value)}`,
     );
+    if (!current() || result.class_id !== classId.value) return;
     error.value = "";
-    if (requestedClassId !== classId.value) return;
     feed.value = result;
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
-const { schedule } = useViewUpdates(
+const { invalidate } = useViewUpdates(
   refresh,
   (event) =>
     event.type === "vlm.updated" &&
@@ -42,7 +43,11 @@ function imageUrl(entry: BoardEntry): string | null {
   const query = entry.step_id ? `?step_id=${encodeURIComponent(entry.step_id)}` : "";
   return `/api/files/${encodeURIComponent(classId.value)}/${encodeURIComponent(phase)}/${file.split("/").map(encodeURIComponent).join("/")}${query}`;
 }
-watch(classId, schedule, { immediate: true });
+watch(classId, () => {
+  feed.value = { class_id: "", entries: [], items: [] };
+  error.value = "";
+  invalidate();
+});
 </script>
 <template>
   <main v-if="appStore.can('vlm.board.read')" class="debug-page">

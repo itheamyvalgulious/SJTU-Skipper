@@ -16,8 +16,7 @@ THINKING_LEVELS = frozenset(
 )
 
 
-def is_multi_user_uid(uid: str | None) -> bool:
-    return bool(uid)
+USE_PERSONAL_LLM = "llm.use_personal"
 
 
 def namespace_provider_id(uid: str, provider_id: str) -> str:
@@ -96,6 +95,10 @@ def validate_byok_provider_definition(
 ) -> str:
     clean_id = assert_provider_id_allowed(uid, provider_id)
     auth_mode = str(definition.get("auth") or "apiKey")
+    if auth_mode not in ("apiKey", "none", "oauth"):
+        raise ValueError("Invalid provider authentication mode")
+    if definition.get("apiKey"):
+        raise ValueError("Save personal API keys with the credentials service")
     if auth_mode == "oauth" and clean_id not in (platform_oauth_providers or set()):
         raise ValueError(
             "BYOK 提供方仅支持 API Key 或无鉴权模式，不支持 OAuth（OpenCode OAuth 为平台共享）"
@@ -187,6 +190,7 @@ def resolve_user_role_selector(
     if "/" not in target_base:
         return None, f"Invalid model selector: {target_base}"
     prov_id, model_id = target_base.split("/", 1)
+    prov_id = assert_provider_id_allowed(uid, prov_id)
     prov_def = available_providers.get(prov_id)
     if prov_def is None:
         return None, f"No configured model matches {target_base}"

@@ -10,6 +10,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,10 @@ from .context import (
 from .events import EventBus
 from .meta import MetaRegistry
 from .permissions import PermissionService, PermissionSpec
+from .scheduler import PhaseWorkspace, Scope
+from .scheduler.engine import _factory_owner
 from .services import ServiceRegistry
+from .workspace import checked_path
 
 
 class PluginError(RuntimeError):
@@ -55,6 +59,11 @@ class Plugin:
 # Scoped registries share manager state and attach plugin ownership for teardown.
 
 
+def _check_owner(owner: str, requested: str | None) -> None:
+    if requested and requested != owner:
+        raise PluginError(f"Plugin {owner!r} cannot act for {requested!r}")
+
+
 class _ScopedEvents(EventBus):
     __slots__ = ("_scope_plugin_id",)
 
@@ -71,6 +80,7 @@ class _ScopedEvents(EventBus):
         priority: int = 0,
         once: bool = False,
     ) -> Any:
+        _check_owner(self._scope_plugin_id, plugin_id)
         return super().on(
             event_type,
             handler,
@@ -78,6 +88,10 @@ class _ScopedEvents(EventBus):
             priority=priority,
             once=once,
         )
+
+    def remove_plugin(self, plugin_id: str) -> None:
+        _check_owner(self._scope_plugin_id, plugin_id)
+        super().remove_plugin(self._scope_plugin_id)
 
 
 class _ScopedMeta(MetaRegistry):
@@ -88,7 +102,16 @@ class _ScopedMeta(MetaRegistry):
         self._scope_plugin_id = plugin_id
 
     def register(self, name: str, provider: Any, *, plugin_id: str = "") -> None:
-        super().register(name, provider, plugin_id=plugin_id or self._scope_plugin_id)
+        _check_owner(self._scope_plugin_id, plugin_id)
+        super().register(name, provider, plugin_id=self._scope_plugin_id)
+
+    def unregister(self, name: str, *, plugin_id: str | None = None) -> None:
+        _check_owner(self._scope_plugin_id, plugin_id)
+        super().unregister(name, plugin_id=self._scope_plugin_id)
+
+    def remove_plugin(self, plugin_id: str) -> None:
+        _check_owner(self._scope_plugin_id, plugin_id)
+        super().remove_plugin(self._scope_plugin_id)
 
 
 class _ScopedServices(ServiceRegistry):
@@ -99,22 +122,25 @@ class _ScopedServices(ServiceRegistry):
         self._scope_ctx = ctx
 
     def get(self, name: str) -> Any | None:
-        self._scope_ctx._check_access(name)
-        return super().get(name)
-
-    def call(self, name: str, method: str, *args: Any, **kwargs: Any) -> Any:
-        self._scope_ctx._check_access(name)
-        return super().call(name, method, *args, **kwargs)
+        with self._lock:
+            self._scope_ctx._check_access(name)
+            return super().get(name)
 
     def register(self, name: str, obj: Any, *, plugin_id: str = "") -> None:
-        if not plugin_id or plugin_id == self._scope_ctx.plugin_id:
-            self._scope_ctx.register_service(name, obj)
-            return
-        super().register(name, obj, plugin_id=plugin_id)
+        _check_owner(self._scope_ctx.plugin_id, plugin_id)
+        self._scope_ctx.register_service(name, obj)
+
+    def unregister(self, name: str, *, plugin_id: str | None = None) -> None:
+        _check_owner(self._scope_ctx.plugin_id, plugin_id)
+        super().unregister(name, plugin_id=self._scope_ctx.plugin_id)
+
+    def remove_plugin(self, plugin_id: str) -> list[str]:
+        _check_owner(self._scope_ctx.plugin_id, plugin_id)
+        return super().remove_plugin(self._scope_ctx.plugin_id)
 
 
 def _scoped_events(bus: Any, plugin_id: str) -> Any:
-    if not plugin_id or bus is None or isinstance(bus, _ScopedEvents):
+    if not plugin_id or bus is None:
         return bus
     if isinstance(bus, EventBus):
         return _ScopedEvents(bus, plugin_id)
@@ -122,7 +148,7 @@ def _scoped_events(bus: Any, plugin_id: str) -> Any:
 
 
 def _scoped_meta(meta: Any, plugin_id: str) -> Any:
-    if not plugin_id or meta is None or isinstance(meta, _ScopedMeta):
+    if not plugin_id or meta is None:
         return meta
     if isinstance(meta, MetaRegistry):
         return _ScopedMeta(meta, plugin_id)
@@ -157,12 +183,7 @@ class PluginContext:
     def __post_init__(self) -> None:
         self.events = _scoped_events(self.events, self.plugin_id)
         self.meta = _scoped_meta(self.meta, self.plugin_id)
-        if (
-            self.plugin_id
-            and self.services is not None
-            and isinstance(self.services, ServiceRegistry)
-            and not isinstance(self.services, _ScopedServices)
-        ):
+        if self.plugin_id and isinstance(self.services, ServiceRegistry):
             self.services = _ScopedServices(self.services, self)
 
     def _check_access(self, name: str) -> None:
@@ -172,7 +193,7 @@ class PluginContext:
         owner = self.services.owner(name)
         if not owner or owner in ("<injected>", self.plugin_id):
             return
-        if owner in allowed or name in allowed:
+        if owner in allowed:
             return
         raise PluginError(
             f"Plugin '{self.plugin_id}' cannot access service '{name}' owned by "
@@ -180,12 +201,10 @@ class PluginContext:
         )
 
     def service(self, name: str) -> Any | None:
-        self._check_access(name)
-        return ServiceRegistry.get(self.services, name)
+        return self.services.get(name)
 
     def require(self, name: str) -> Any:
-        self._check_access(name)
-        return ServiceRegistry.require(self.services, name)
+        return self.services.require(name)
 
     def register_service(self, name: str, obj: Any) -> None:
         declared = tuple(self.declared_provides)
@@ -205,17 +224,23 @@ class PluginContext:
         self.logger.log(level, f"{message} {extra}".rstrip())
 
     def user_dir(self, user_id: str | None = None) -> Path:
-        path = user_root_dir(self.data_dir, user_id)
+        path = checked_path(self.data_dir, user_root_dir(self.data_dir, user_id))
         path.mkdir(parents=True, exist_ok=True)
         return path
 
     def class_dir(self, class_id: str, *, user_id: str | None = None) -> Path:
-        path = user_classes_dir(self.data_dir, user_id) / class_id
+        path = checked_path(
+            self.data_dir,
+            user_classes_dir(self.data_dir, user_id) / Scope(id=class_id).id,
+        )
         path.mkdir(parents=True, exist_ok=True)
         return path
 
     def course_dir(self, course_id: str, *, user_id: str | None = None) -> Path:
-        path = user_courses_dir(self.data_dir, user_id) / course_id
+        path = checked_path(
+            self.data_dir,
+            user_courses_dir(self.data_dir, user_id) / Scope(id=course_id).id,
+        )
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -227,12 +252,9 @@ class PluginContext:
         scope_kind: str = "class",
         user_id: str | None = None,
     ) -> Path:
-        base = (
-            self.course_dir(class_id, user_id=user_id)
-            if scope_kind == "course"
-            else self.class_dir(class_id, user_id=user_id)
-        )
-        path = base / "phases" / phase
+        scope = Scope.model_validate({"kind": scope_kind, "id": class_id})
+        workspace = PhaseWorkspace(self.data_dir, scope, phase, user_id=user_id)
+        path = checked_path(self.data_dir, workspace.workspace_dir)
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -278,7 +300,9 @@ def _module_from_file(path: Path) -> Any:
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
     try:
-        spec.loader.exec_module(module)
+        # A same-size edit can retain the bytecode cache timestamp.
+        code = compile(resolved.read_bytes(), str(resolved), "exec", dont_inherit=True)
+        exec(code, vars(module))  # noqa: S102 - Load the selected Python plugin from source.
     except Exception as exc:
         sys.modules.pop(module_name, None)
         raise PluginError(f"importing plugin file {resolved} failed: {exc}") from exc
@@ -337,6 +361,17 @@ def resolve_plugin_spec(
     return _instantiate(classes[0], text if looks_like_path else head), text
 
 
+def _lifecycle_operation(method):
+    """Serialize changes to the graph without blocking registry reads during setup."""
+
+    @wraps(method)
+    def invoke(self, *args, **kwargs):
+        with self._lifecycle:
+            return method(self, *args, **kwargs)
+
+    return invoke
+
+
 class PluginManager:
     """Topologically loads plugins declared with ``requires``."""
 
@@ -363,7 +398,9 @@ class PluginManager:
         self._order: list[str] = []
         self._loaded: list[str] = []
         self._lock = threading.RLock()
+        self._lifecycle = threading.RLock()
 
+    @_lifecycle_operation
     def register(
         self,
         plugin: Plugin | type[Plugin],
@@ -374,8 +411,8 @@ class PluginManager:
             plugin = plugin()
         if not isinstance(plugin, Plugin):
             raise PluginError(f"{plugin!r} is not a Plugin")
-        if not plugin.id:
-            raise PluginError(f"plugin {plugin!r} has no id")
+        if not plugin.id or plugin.id == "<injected>":
+            raise PluginError(f"Invalid plugin id: {plugin.id!r}")
         with self._lock:
             if plugin.id in self._plugins:
                 raise PluginError(f"duplicate plugin id {plugin.id!r}")
@@ -403,7 +440,16 @@ class PluginManager:
     def _setup(self, plugin: Plugin) -> None:
         ctx = self._make_context(plugin)
         self._permissions.register(plugin.id, plugin.permissions)
-        plugin.setup(ctx)
+        token = _factory_owner.set(plugin.id)
+        try:
+            plugin.setup(ctx)
+        finally:
+            _factory_owner.reset(token)
+        missing = [
+            name for name in plugin.provides if self._services.owner(name) != plugin.id
+        ]
+        if missing:
+            raise PluginError(f"Plugin {plugin.id!r} did not register {missing!r}")
 
     @staticmethod
     def _predecessors(plugin: Plugin, plugins: dict[str, Plugin]) -> list[str]:
@@ -469,17 +515,21 @@ class PluginManager:
             return list(self._loaded)
 
     def get(self, plugin_id: str) -> Plugin | None:
-        return self._plugins.get(plugin_id)
+        with self._lock:
+            return self._plugins.get(plugin_id)
 
     def origin(self, plugin_id: str) -> str | None:
-        return self._origins.get(plugin_id)
-
-    def load(self) -> list[str]:
-        order = self._sort()
         with self._lock:
+            return self._origins.get(plugin_id)
+
+    @_lifecycle_operation
+    def load(self) -> list[str]:
+        with self._lock:
+            order = self._sort()
             self._order = order
-            self._loaded = []
         for pid in order:
+            if pid in self._loaded:
+                continue
             plugin = self._plugins[pid]
             try:
                 self._setup(plugin)
@@ -490,18 +540,21 @@ class PluginManager:
                     logging.getLogger("lecture_agent.plugins").exception(
                         "plugin %s teardown after setup failure failed", pid
                     )
-                self.teardown()
                 self._cleanup_plugin(pid)
+                self.teardown()
                 raise PluginError(f"plugin {pid!r} setup failed: {exc}") from exc
             with self._lock:
                 self._loaded.append(pid)
-        return order
+        return list(order)
 
+    @_lifecycle_operation
     def load_plugin(self, plugin_or_spec: Plugin | type[Plugin] | str) -> Plugin:
         """Register and load one plugin while the runtime is already running."""
 
         plugin, origin = resolve_plugin_spec(plugin_or_spec)
         pid = plugin.id
+        if not pid or pid == "<injected>":
+            raise PluginError(f"Invalid plugin id: {pid!r}")
         with self._lock:
             existing = self._plugins.get(pid)
             if existing is not None:
@@ -515,14 +568,10 @@ class PluginManager:
                     self._origins[pid] = origin
 
         def _rollback() -> None:
-            with self._lock:
-                self._plugins.pop(pid, None)
-                self._origins.pop(pid, None)
-                self._loaded = [item for item in self._loaded if item != pid]
-            try:
-                self._order = self._sort()
-            except PluginError:
-                self._order = [item for item in self._order if item != pid]
+            if existing is None:
+                with self._lock:
+                    self._plugins.pop(pid, None)
+                    self._origins.pop(pid, None)
 
         with self._lock:
             loaded = set(self._loaded)
@@ -551,23 +600,6 @@ class PluginManager:
             _rollback()
             raise PluginError(f"plugin {pid!r} setup failed: {exc}") from exc
 
-        unregistered = [
-            name for name in plugin.provides if self._services.get(name) is None
-        ]
-        if unregistered:
-            try:
-                plugin.teardown()
-            except Exception:
-                logging.getLogger("lecture_agent.plugins").exception(
-                    "plugin %s teardown after service validation failed", pid
-                )
-            self._cleanup_plugin(pid)
-            _rollback()
-            raise PluginError(
-                f"plugin {pid!r} declared provides={plugin.provides!r} but never "
-                f"registered {unregistered!r}"
-            )
-
         with self._lock:
             if pid not in self._loaded:
                 self._loaded.append(pid)
@@ -577,6 +609,7 @@ class PluginManager:
                 pass
         return plugin
 
+    @_lifecycle_operation
     def unload(self, plugin_id: str, *, cascade: bool = False) -> list[str]:
         """Unload a loaded plugin (optionally with its hard dependents)."""
 
@@ -611,7 +644,7 @@ class PluginManager:
                 logging.getLogger("lecture_agent.plugins").exception(
                     "plugin %s teardown failed", plugin_id
                 )
-        self._cleanup_plugin(plugin_id)
+            self._cleanup_plugin(plugin_id)
         with self._lock:
             self._plugins.pop(plugin_id, None)
             self._origins.pop(plugin_id, None)
@@ -623,6 +656,7 @@ class PluginManager:
         removed.append(plugin_id)
         return removed
 
+    @_lifecycle_operation
     def reload(self, plugin_id: str) -> Plugin:
         """Hot-reload one plugin from the spec it was resolved from."""
 
@@ -636,37 +670,43 @@ class PluginManager:
                     f"plugin '{plugin_id}' was registered programmatically and "
                     "cannot be reloaded"
                 )
-            dependents = [
-                pid
-                for pid in self._loaded
-                if pid != plugin_id and plugin_id in self._plugins[pid].requires
-            ]
-            order = list(self._order)
-        dependents.sort(key=lambda pid: order.index(pid) if pid in order else 0)
-        dependent_plugins = [
-            self._plugins[pid] for pid in dependents if pid in self._plugins
-        ]
+            replacement, _ = resolve_plugin_spec(origin, reload_module=True)
+            if replacement.id != plugin_id:
+                raise PluginError(f"Reload changed the id of plugin {plugin_id!r}")
+            affected = {plugin_id}
+            saved = [(plugin, origin)]
+            for pid in self._loaded:
+                dependent = self._plugins[pid]
+                if pid not in affected and affected.intersection(dependent.requires):
+                    affected.add(pid)
+                    saved.append((dependent, self._origins.get(pid)))
+
+        def restore(provider: Plugin) -> None:
+            for original, source in saved:
+                item = provider if original is plugin else original
+                self.register(item, origin=source)
+                self.load_plugin(item)
 
         self.unload(plugin_id, cascade=True)
-
-        new_plugin, _ = resolve_plugin_spec(origin, reload_module=True)
-        loaded = self.load_plugin(new_plugin)
-        for dependent in dependent_plugins:
-            try:
-                self.load_plugin(dependent)
-            except PluginError:
-                logging.getLogger("lecture_agent.plugins").exception(
-                    "failed to restore plugin %s after reloading %s",
-                    dependent.id,
-                    plugin_id,
-                )
-        return loaded
+        try:
+            restore(replacement)
+        except Exception:
+            for item, _ in reversed(saved):
+                self.unload(item.id, cascade=True)
+            restore(plugin)
+            raise
+        return replacement
 
     def _cleanup_plugin(self, pid: str) -> None:
         self._permissions.unregister(pid)
         if self._scheduler is not None:
-            self._scheduler.unregister_pools(pid)
             self._scheduler.unregister_phase_factories(pid)
+            try:
+                self._scheduler.unregister_pools(pid)
+            except Exception:
+                logging.getLogger("lecture_agent.plugins").exception(
+                    "Pool cleanup failed for plugin %s", pid
+                )
         self._bus.remove_plugin(pid)
         self._meta.remove_plugin(pid)
         agent = self._services.get("agent")
@@ -698,6 +738,7 @@ class PluginManager:
                     "settings cleanup failed for plugin %s", pid
                 )
 
+    @_lifecycle_operation
     def teardown(self) -> None:
         with self._lock:
             loaded = list(reversed(self._loaded))

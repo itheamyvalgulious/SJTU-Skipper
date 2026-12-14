@@ -112,10 +112,6 @@ def _record(plugin, context: dict[str, Any]) -> dict[str, Any]:
     if isinstance(evidence, str) and evidence.strip() in messages[-index]:
         return _error(LearningError("请转写判断依据，不得直接引用学生消息．"))
     record_id = values.get("id")
-    if record_id is not None and (
-        type(record_id) is not int or not 1 <= record_id < 1 << 63
-    ):
-        return _error(LearningError("记录 ID 无效．"))
     try:
         saved = plugin._service.upsert(
             values.get("topic"), values.get("level"), evidence, record_id=record_id

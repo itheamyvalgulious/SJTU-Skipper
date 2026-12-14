@@ -74,11 +74,47 @@ function can(permission: string): boolean {
 }
 
 let allowedKinds: readonly string[] = [];
-function allowedPage(page: OpenPage): boolean {
-  return (
-    allowedKinds.includes(page.kind) &&
-    (page.kind !== "reader" || page.props.scopeKind !== "course" || can("semester.review.read"))
-  );
+function navigationPage(value: unknown): OpenPage | undefined {
+  if (!value || typeof value !== "object") return;
+  const { id, title, kind, props } = value as Partial<OpenPage>;
+  if (
+    typeof id !== "string" ||
+    !id.trim() ||
+    typeof title !== "string" ||
+    typeof kind !== "string" ||
+    !allowedKinds.includes(kind) ||
+    !props ||
+    typeof props !== "object" ||
+    Array.isArray(props)
+  )
+    return;
+  const keys: (keyof OpenPage["props"])[] = [];
+  if (kind === "reader") {
+    if (
+      props.scopeKind !== undefined &&
+      props.scopeKind !== "course" &&
+      props.scopeKind !== "class"
+    )
+      return;
+    const course = props.scopeKind === "course" || (!props.classId && !!props.courseId);
+    if (course && (!can("semester.review.read") || !(props.courseId || props.classId))) return;
+    keys.push("classId", "courseId", "scopeKind", "activeKey");
+  } else if (kind === "class-player") {
+    if (!props.classId) return;
+    keys.push("classId", "courseId", "courseTitle");
+  } else if (kind === "agent-log") {
+    if (!props.sessionId || !props.agentId) return;
+    keys.push("sessionId", "agentId");
+  }
+  const clean: OpenPage["props"] = {};
+  for (const key of keys) {
+    const item = props[key];
+    if (item === undefined) continue;
+    if (typeof item !== "string" || (!item.trim() && key !== "courseId" && key !== "courseTitle"))
+      return;
+    Object.assign(clean, { [key]: item });
+  }
+  return { id, title, kind, props: clean };
 }
 
 let nextToastId = 1;
@@ -87,25 +123,9 @@ let defaultClassId = "";
 let stopNavigation: (() => void) | undefined;
 let restoreNavigation: (() => void) | undefined;
 let restoringNavigation = false;
-const navigationProps: Record<keyof OpenPage["props"], true> = {
-  classId: true,
-  courseId: true,
-  courseTitle: true,
-  scopeKind: true,
-  activeKey: true,
-  sessionId: true,
-  agentId: true,
-};
-
 function navigationUrl(): URL {
   const url = new URL(location.href);
-  const pages = state.openPages.map((page) => ({
-    ...page,
-    props: Object.fromEntries(
-      Object.entries(page.props).filter(([key]) => Object.hasOwn(navigationProps, key)),
-    ),
-  }));
-  url.searchParams.set("pages", JSON.stringify(pages));
+  url.searchParams.set("pages", JSON.stringify(state.openPages));
   if (state.activePageId) url.searchParams.set("page", state.activePageId);
   else url.searchParams.delete("page");
   if (state.selectedCourseId) url.searchParams.set("course", state.selectedCourseId);
@@ -167,20 +187,24 @@ function applySchedulerProgress(scheduler: SchedulerState, update: SchedulerProg
   }
 }
 
+let bootstrapRequest = 0;
+let quotaRequest = 0;
+let schedulerRequest = 0;
+let indexGeneration = 0;
 let agentEnabled = false;
 let indexRequest: Promise<void> | undefined;
 let indexChanged = false;
 
 async function loadLogSessions(): Promise<void> {
-  const user = state.user;
+  const current = indexGeneration;
   do {
     indexChanged = false;
     try {
       const sessions = await requestJson<AgentLogSession[]>("GET", "/api/agent/logs");
-      if (user !== state.user || !agentEnabled) return;
+      if (current !== indexGeneration || !agentEnabled) return;
       state.agentLogSessions = sessions;
     } catch (cause) {
-      if (user !== state.user || !agentEnabled) return;
+      if (current !== indexGeneration || !agentEnabled) return;
       toast(cause instanceof Error ? cause.message : String(cause), "error");
     }
   } while (indexChanged);
@@ -214,10 +238,13 @@ function handleWs(event: WsEvent): void {
     void refreshAgentLogSessions();
   }
   if (can("scheduler.state.read") && event.type === "scheduler.updated") {
+    ++schedulerRequest;
     state.schedulerState = event.payload;
   } else if (can("scheduler.state.read") && event.type === "scheduler.progress") {
+    ++schedulerRequest;
     applySchedulerProgress(state.schedulerState, event.payload);
   } else if (can("account.quota.read") && event.type === "quota.updated") {
+    ++quotaRequest;
     state.credits = event.payload.credits;
   }
   if (event.type === "toast") {
@@ -241,7 +268,11 @@ function loadRecentClasses(uid: string): void {
       ? parsed
           .filter(
             (item): item is RecentClassItem =>
-              Boolean(item) && typeof item.classId === "string" && typeof item.title === "string",
+              Boolean(item) &&
+              typeof item.classId === "string" &&
+              !!item.classId.trim() &&
+              typeof item.title === "string" &&
+              typeof item.courseId === "string",
           )
           .slice(0, 5)
       : [];
@@ -280,12 +311,21 @@ function removeRecentClasses(classIds: Iterable<string>): void {
 function selectClass(classId: string, courseId?: string): void {
   state.selectedClassId = classId;
   const course = courseId || state.classes.find((item) => item.class_id === classId)?.course_id;
-  if (course) state.selectedCourseId = course;
+  state.selectedCourseId = course ?? "";
 }
 
 function restoreSelection(params: URLSearchParams): void {
   state.selectedCourseId = "";
-  selectClass(params.get("class") ?? defaultClassId, params.get("course") ?? undefined);
+  const page = activePage.value;
+  const courseReader =
+    page?.kind === "reader" &&
+    (page.props.scopeKind === "course" || (!page.props.classId && !!page.props.courseId));
+  selectClass(
+    params.get("class") ?? (courseReader ? undefined : page?.props.classId) ?? defaultClassId,
+    params.get("course") ??
+      page?.props.courseId ??
+      (courseReader ? page?.props.classId : undefined),
+  );
   if (!state.selectedCourseId) {
     state.selectedCourseId = state.classes.find((item) => item.course_id)?.course_id ?? "";
   }
@@ -298,13 +338,19 @@ const activeSession = computed(() => {
 });
 watch(
   [
+    () => state.activePageId,
     () => activePage.value?.props.classId,
     () => activePage.value?.props.courseId,
     () => activeSession.value?.class_id,
     () => activeSession.value?.scope_kind,
   ],
-  ([classId, courseId, sessionScope, sessionKind]) => {
-    if (restoringNavigation && new URL(location.href).searchParams.has("course")) return;
+  ([, classId, courseId, sessionScope, sessionKind]) => {
+    if (restoringNavigation && (!sessionScope || new URL(location.href).searchParams.has("course")))
+      return;
+    if (activePage.value?.props.scopeKind === "course") {
+      state.selectedCourseId = courseId || classId || "";
+      return;
+    }
     if (sessionScope) {
       if (sessionKind === "course") state.selectedCourseId = sessionScope;
       else selectClass(sessionScope);
@@ -320,9 +366,11 @@ export const appStore = {
   state,
   activePage,
   async loadBootstrap(): Promise<BootstrapResponse | null> {
+    const current = ++bootstrapRequest;
     state.authRequired = false;
     try {
       const data = await requestJson<BootstrapResponse>("GET", "/api/bootstrap");
+      if (current !== bootstrapRequest) return null;
       if (!data.permissions.includes("account.login")) {
         this.clearSession();
         return null;
@@ -334,11 +382,14 @@ export const appStore = {
       agentEnabled = data.plugins.includes("agent") && can("agent.log.read");
       state.schedulerState = can("scheduler.state.read") ? data.scheduler : emptyScheduler();
       state.user = data.user;
-      if (can("input.course.read") && can("input.media.read")) loadRecentClasses(data.user.id);
+      if (data.plugins.includes("input") && can("input.course.read") && can("input.media.read")) {
+        loadRecentClasses(data.user.id);
+      } else state.recentClasses = [];
       state.credits = can("account.quota.read") ? (data.credits ?? null) : null;
       state.authenticated = true;
       return data;
     } catch (error) {
+      if (current !== bootstrapRequest) return null;
       if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
         if (!state.authRequired) this.clearSession();
         return null;
@@ -364,11 +415,14 @@ export const appStore = {
     });
   },
   async logout(): Promise<void> {
+    const current = ++bootstrapRequest;
+    this.disconnectWebSocket();
     try {
       await requestJson("POST", "/api/auth/logout");
     } catch {
       /* Clear local session regardless of network errors. */
     }
+    if (current !== bootstrapRequest) return;
     const url = new URL(location.href);
     for (const key of ["pages", "page", "class", "course"]) url.searchParams.delete(key);
     history.replaceState(null, "", url);
@@ -378,6 +432,13 @@ export const appStore = {
     this.disposeNavigation();
     cancelSessionRequests();
     clearRegistrations();
+    ++indexGeneration;
+    ++quotaRequest;
+    ++schedulerRequest;
+    indexRequest = undefined;
+    indexChanged = false;
+    state.paletteOpen = false;
+    state.toasts = [];
     state.agentLogSessions = [];
     state.openPages = [];
     state.activePageId = "";
@@ -388,41 +449,42 @@ export const appStore = {
     WsClient.scheduleReconnect();
   },
   clearSession(authRequired = true): void {
+    ++bootstrapRequest;
     this.disconnectWebSocket();
-    this.disposeNavigation();
-    cancelSessionRequests();
-    state.permissions.clear();
-    state.plugins = [];
-    allowedKinds = [];
-    clearRegistrations();
-    agentEnabled = false;
-    indexRequest = undefined;
-    indexChanged = false;
-    state.agentLogSessions = [];
-    state.classes = [];
-    state.recentClasses = [];
-    defaultClassId = "";
-    state.paletteOpen = false;
-    state.toasts = [];
+    this.resetWorkspace();
+    this.clearAccess();
     state.user = null;
-    state.credits = null;
-    state.schedulerState = emptyScheduler();
-    state.openPages = [];
-    state.activePageId = "";
-    state.selectedClassId = "";
-    state.selectedCourseId = "";
     state.authenticated = false;
     state.authRequired = authRequired;
   },
+  clearAccess(): void {
+    state.permissions.clear();
+    state.plugins = [];
+    agentEnabled = false;
+    state.classes = [];
+    state.recentClasses = [];
+    defaultClassId = "";
+    state.credits = null;
+    state.schedulerState = emptyScheduler();
+  },
   async refreshQuota(): Promise<void> {
     if (!can("account.quota.read")) return;
+    const current = ++quotaRequest;
     try {
-      state.credits = await requestJson<CreditBalances>("GET", "/api/quota");
+      const credits = await requestJson<CreditBalances>("GET", "/api/quota");
+      if (current === quotaRequest && can("account.quota.read")) state.credits = credits;
     } catch {
       /* Ignore transient refresh failures. */
     }
   },
-  connectWebSocket(onAccountChange: () => void): void {
+  async refreshScheduler(): Promise<void> {
+    if (!can("scheduler.state.read")) return;
+    const current = ++schedulerRequest;
+    const scheduler = await requestJson<SchedulerState>("GET", "/api/scheduler/state");
+    if (current === schedulerRequest && can("scheduler.state.read"))
+      state.schedulerState = scheduler;
+  },
+  connectWebSocket(onAccountChange: (invalidated: boolean) => void): void {
     if (ws) return;
     ws = new WsClient((connected) => {
       state.connected = connected;
@@ -445,31 +507,44 @@ export const appStore = {
         owner && owner !== state.user?.id
           ? new URLSearchParams()
           : new URL(location.href).searchParams;
-      let value: OpenPage[] = [];
+      let value: unknown;
       try {
         value = JSON.parse(params.get("pages") ?? "[]");
       } catch {
-        /* Ignore malformed navigation data. */
+        value = null;
       }
-      const restored = (Array.isArray(value) ? value : []).filter(
-        (page) =>
-          page?.props &&
-          allowedPage(page) &&
-          (page.kind !== "agent-log" || (page.props?.sessionId && page.props.agentId)),
-      );
-      state.openPages = restored.map((page) =>
-        page.kind === "agent-log"
-          ? (state.openPages.find((old) => old.id === page.id) ?? page)
-          : page,
-      );
+      let clean = (owner && owner !== state.user?.id) || !Array.isArray(value);
+      const restored: OpenPage[] = [];
+      const ids = new Set<string>();
+      for (const item of Array.isArray(value) ? value : []) {
+        const page = navigationPage(item);
+        if (!page || ids.has(page.id)) {
+          clean = true;
+          continue;
+        }
+        ids.add(page.id);
+        if (
+          Object.keys(item).length !== 4 ||
+          Object.keys(item.props).length !== Object.keys(page.props).length
+        )
+          clean = true;
+        const existing =
+          page.kind === "agent-log" &&
+          state.openPages.find(
+            (old) =>
+              old.kind === page.kind &&
+              old.id === page.id &&
+              old.props.sessionId === page.props.sessionId &&
+              old.props.agentId === page.props.agentId,
+          );
+        restored.push(existing || page);
+      }
+      state.openPages = restored;
       const active = params.get("page");
       state.activePageId =
         restored.find((page) => page.id === active)?.id ?? restored.at(-1)?.id ?? "";
       restoreSelection(params);
-      const clean =
-        (owner && owner !== state.user?.id) ||
-        restored.length !== value?.length ||
-        (active && active !== state.activePageId);
+      if (active !== null && active !== state.activePageId) clean = true;
       if (clean || owner !== state.user?.id) {
         history.replaceState(
           { userId: state.user?.id },
@@ -495,6 +570,8 @@ export const appStore = {
   },
   disposeNavigation(): void {
     stopNavigation?.();
+    restoringNavigation = false;
+    allowedKinds = [];
     stopNavigation = undefined;
     if (restoreNavigation) {
       window.removeEventListener("popstate", restoreNavigation);
@@ -507,16 +584,23 @@ export const appStore = {
   selectCourse(courseId: string): void {
     state.selectedCourseId = courseId;
   },
-  openPage(page: OpenPage): void {
-    if (!allowedPage(page)) return;
+  openPage(input: OpenPage): void {
+    const page = navigationPage(input);
+    if (!page) return;
     const existing = state.openPages.findIndex((candidate) => candidate.id === page.id);
-    if (existing >= 0) state.openPages.splice(existing, 1, page);
-    else state.openPages.push(page);
+    if (existing >= 0) {
+      const old = state.openPages[existing];
+      if (old?.kind === "agent-log" && page.kind === old.kind) Object.assign(old, page);
+      else state.openPages.splice(existing, 1, page);
+    } else state.openPages.push(page);
     state.activePageId = page.id;
     if (page.kind === "class-player" && page.props.classId) {
       recordRecentClass({
         classId: page.props.classId,
-        courseId: page.props.courseId ?? state.selectedCourseId ?? "",
+        courseId:
+          page.props.courseId ||
+          state.classes.find((item) => item.class_id === page.props.classId)?.course_id ||
+          "",
         title: page.title || page.props.classId,
       });
     }

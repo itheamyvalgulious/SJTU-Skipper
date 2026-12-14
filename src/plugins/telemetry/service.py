@@ -111,11 +111,14 @@ class GaugeHandle(_MetricHandle):
             key = self._key
 
             def observe(_options: Any) -> Iterable[Observation]:
-                callbacks = tuple(
-                    handle._callback
-                    for handle in service._gauges.get(key, ())
-                    if handle._callback is not None
-                )
+                with service._lock:
+                    if provider is not service._meter_provider:
+                        return
+                    callbacks = tuple(
+                        handle._callback
+                        for handle in service._gauges.get(key, ())
+                        if handle._callback is not None
+                    )
                 for callback in callbacks:
                     for value, attributes in callback():
                         yield Observation(value, attributes)
@@ -186,7 +189,7 @@ class TelemetryScope:
     def _span_attributes(
         attributes: Mapping[str, Any] | None,
     ) -> dict[str, Any] | None:
-        uid = get_current_user_id(default=None)
+        uid = get_current_user_id()
         if not uid and attributes is None:
             return None
         merged = dict(attributes or {})
@@ -282,10 +285,10 @@ class TelemetryService:
 
     def _register(self, handle: _MetricHandle) -> None:
         with self._lock:
+            handle._bind(self._meter_provider)
             self._handles.append(handle)
             if isinstance(handle, GaugeHandle):
                 self._gauges.setdefault(handle._key, []).append(handle)
-            handle._bind(self._meter_provider)
 
     @staticmethod
     def _shutdown_providers(providers: Iterable[Any]) -> None:
@@ -298,7 +301,7 @@ class TelemetryService:
     def _build_providers(config: TelemetryConfig) -> tuple[Any, Any, Any]:
         if not config.enabled or not config.endpoint.strip():
             return None, None, None
-        endpoint = config.endpoint.rstrip("/")
+        endpoint = config.endpoint.strip().rstrip("/")
         resource = Resource({"service.name": config.service_name})
         tracer = meter = logger = None
         with ExitStack() as cleanup:
@@ -346,20 +349,35 @@ class TelemetryService:
                 if config == self._config:
                     return
             providers = self._build_providers(config)
-            with self._lock:
-                old = (
-                    self._tracer_provider,
-                    self._meter_provider,
-                    self._logger_provider,
-                )
-                self._tracer_provider, self._meter_provider, self._logger_provider = (
-                    providers
-                )
-                self._config = config
-                self._bound_gauges.clear()
-                for handle in self._handles:
-                    handle._bind(self._meter_provider)
-                listeners = tuple(callback for _, callback in self._listeners)
+            with ExitStack() as cleanup:
+                cleanup.callback(self._shutdown_providers, providers)
+                with self._lock:
+                    old = (
+                        self._tracer_provider,
+                        self._meter_provider,
+                        self._logger_provider,
+                    )
+                    gauges = self._bound_gauges
+                    instruments = [handle._instrument for handle in self._handles]
+                    self._bound_gauges = {}
+                    try:
+                        for handle in self._handles:
+                            handle._bind(providers[1])
+                    except Exception:
+                        self._bound_gauges = gauges
+                        for handle, instrument in zip(
+                            self._handles, instruments, strict=True
+                        ):
+                            handle._instrument = instrument
+                        raise
+                    (
+                        self._tracer_provider,
+                        self._meter_provider,
+                        self._logger_provider,
+                    ) = providers
+                    self._config = config
+                    listeners = tuple(callback for _, callback in self._listeners)
+                    cleanup.pop_all()
             self._shutdown_providers(old)
             for callback in listeners:
                 callback(config)

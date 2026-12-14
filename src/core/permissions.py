@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from threading import RLock
@@ -26,11 +25,30 @@ def default_roles() -> dict[str, dict[str, Decision]]:
     return {"user": {}, "root": {}, "disable": {}}
 
 
-def validate_permission_name(name: str) -> None:
-    if not isinstance(name, str) or not re.fullmatch(
-        r"[a-z][a-z0-9_]*(?:.[a-z][a-z0-9_]*)+", name
-    ):
-        raise ValueError(f"Invalid permission name: {name}")
+def validate_role_name(name: str) -> None:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Empty role name")
+
+
+def parse_roles(raw: object) -> dict[str, dict[str, Decision]]:
+    if not isinstance(raw, dict) or not default_roles().keys() <= raw.keys():
+        raise ValueError("roles must include user, root and disable")
+    result = {}
+    for name, overrides in raw.items():
+        validate_role_name(name)
+        if not isinstance(overrides, dict):
+            raise TypeError(f"Expected a mapping for roles.{name}")
+        if any(not isinstance(key, str) or not key.strip() for key in overrides):
+            raise ValueError(f"Invalid permission key for role {name!r}")
+        result[name] = {key: Decision(value) for key, value in overrides.items()}
+    return result
+
+
+def serialize_roles(roles: dict[str, dict[str, Decision]]) -> dict[str, dict[str, str]]:
+    return {
+        role: {key: value.value for key, value in row.items()}
+        for role, row in roles.items()
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,26 +112,30 @@ class PermissionService:
         self._specs = {s.name: s for s in _CORE}
         self._owners: dict[str, tuple[PermissionSpec, ...]] = {}
 
+        self.revision = 0
+
     def notify(self, user_id: str | None = None) -> None:
-        if self.bus is not None:
-            self.bus.emit("access.updated", user_id=user_id)
+        with self.lock:
+            self.revision += 1
+            if self.bus is not None:
+                self.bus.emit("access.updated", user_id=user_id)
 
     def register(self, owner: str, specs: tuple[PermissionSpec, ...]) -> None:
         if not specs:
             return
         with self.lock:
             namespace = owner.replace("-", "_")
+            if owner in self._owners:
+                raise ValueError(f"{owner}: permissions already registered")
             names = set(self._specs)
             for spec in specs:
-                try:
-                    validate_permission_name(spec.name)
-                except ValueError as exc:
-                    raise ValueError(f"{owner}: {exc}") from exc
                 if (
                     namespace in {"admin", "account", "scheduler"}
-                    or spec.name.split(".")[0] != namespace
-                    or spec.name in names
+                    or not isinstance(spec.name, str)
+                    or spec.name.partition(".")[0] != namespace
+                    or not spec.name.partition(".")[2]
                     or not isinstance(spec.user, Decision)
+                    or spec.name in names
                 ):
                     raise ValueError(
                         f"{owner}: invalid or duplicate permission {spec.name}"
@@ -197,8 +219,6 @@ class PermissionService:
         before: dict[str, dict[str, Decision]],
         roles: dict[str, dict[str, Decision]],
     ) -> dict[str, Any]:
-        from core.role_config import save_roles, validate_role_name
-
         with self.lock:
             if before != self.matrix()["roles"]:
                 raise RoleConflict
@@ -211,6 +231,7 @@ class PermissionService:
                     raise ValueError("Incomplete permission matrix")
                 overrides = self.roles.get(role, {}).copy()
                 for name, value in cells.items():
+                    value = Decision(value)
                     if value == before.get(role, {}).get(name):
                         continue
                     if value == self._specs[name].initial(role):
@@ -219,8 +240,7 @@ class PermissionService:
                         overrides[name] = value
                 updated[role] = overrides
             if self.config is not None:
-                save_roles(self.config, updated)
-                self.config.roles = updated
+                self.config.save_roles(updated)
             self.roles = updated
             self.notify()
             return self.matrix()

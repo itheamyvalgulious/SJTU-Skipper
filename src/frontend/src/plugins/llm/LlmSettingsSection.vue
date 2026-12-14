@@ -16,6 +16,8 @@ import {
 import {
   computed,
   inject,
+  onActivated,
+  onDeactivated,
   onMounted,
   onUnmounted,
   reactive,
@@ -44,6 +46,8 @@ import { resolveSchema } from "../../components/schemaForm";
 import { viewActiveKey } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 
+defineProps<{ usePersonal: boolean; personalDisabled: boolean }>();
+const emit = defineEmits<{ setPersonal: [enabled: boolean] }>();
 type ProviderConnection = Omit<LlmProviderDefinition, "models" | "modelOverrides">;
 type ModelExtensions = Omit<LlmModelsDefinition, "providers">;
 
@@ -240,11 +244,21 @@ const missingModels = computed(() => {
   const known = new Set(selectedProvider.value?.models.map((model) => model.id) ?? []);
   return (discovered[modelProvider.value] ?? []).filter((model) => !known.has(model.id));
 });
-const active = inject(viewActiveKey, readonly(ref(true)));
+const visible = inject(viewActiveKey, readonly(ref(true)));
+const selected = ref(true);
+onActivated(() => {
+  selected.value = true;
+});
+onDeactivated(() => {
+  selected.value = false;
+});
+const active = computed(() => visible.value && selected.value);
 let loginTimer: ReturnType<typeof setInterval> | undefined;
+let disposed = false;
 function syncLoginTimer(): void {
   if (loginTimer) clearInterval(loginTimer);
   loginTimer = undefined;
+  if (disposed) return;
   if (
     active.value &&
     appStore.can("admin.panel.open") &&
@@ -507,6 +521,7 @@ onMounted(() => {
   void run(load);
 });
 onUnmounted(() => {
+  disposed = true;
   if (loginTimer) clearInterval(loginTimer);
 });
 </script>
@@ -525,6 +540,15 @@ onUnmounted(() => {
         @click="run(load)"
       />
     </header>
+    <AppFormField id="llm-use-personal" label="使用个人 LLM 配置" checkbox>
+      <input
+        id="llm-use-personal"
+        type="checkbox"
+        :checked="usePersonal"
+        :disabled="personalDisabled || busy || !canConfigure"
+        @click.prevent="emit('setPersonal', !usePersonal)"
+      >
+    </AppFormField>
     <div class="settings-tabs" role="tablist" aria-label="LLM 设置">
       <AppButton
         v-for="item in tabs"

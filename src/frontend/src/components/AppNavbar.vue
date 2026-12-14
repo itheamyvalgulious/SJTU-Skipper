@@ -51,7 +51,10 @@ const right = computed(() => tabs.some((tab) => tab.side === "right"));
 const recent = computed(() => pages.some((page) => page.id === "class-player"));
 const remote = computed(() => pages.some((page) => page.id === "manual-play"));
 const upload = computed(
-  () => appStore.can("input.recording.upload") && appStore.can("prepare.run"),
+  () =>
+    appStore.state.plugins.includes("input") &&
+    appStore.can("input.recording.upload") &&
+    appStore.can("prepare.run"),
 );
 const menuGroups = computed(() =>
   groups.filter(({ id }) => {
@@ -62,12 +65,13 @@ const menuGroups = computed(() =>
 
 const uploadInput = ref<HTMLInputElement | null>(null);
 const uploading = ref(false);
-const recentClasses = computed(() => appStore.state.recentClasses.slice(0, 5));
+const recentClasses = computed(() => (recent.value ? appStore.state.recentClasses : []));
 
 function openPage(page: PageRegistration): void {
   appStore.openPage({ id: page.id, title: page.title, kind: page.id, props: {} });
 }
 function openRecentClass(item: RecentClassItem): void {
+  if (!recent.value) return;
   appStore.selectClass(item.classId, item.courseId || undefined);
   appStore.openPage({
     id: `class:${item.classId}`,
@@ -110,7 +114,7 @@ async function handleLocalUpload(event: Event): Promise<void> {
     formData.append("auto_note", String(appStore.can("notes.generate")));
     const result = await uploadMultipart<{ class_id: string }>("/api/input/upload", formData);
     window.dispatchEvent(new Event("input:refresh"));
-    if (recent.value) appStore.selectClass(result.class_id);
+    if (appStore.can("input.course.read")) appStore.selectClass(result.class_id);
     appStore.openPage({
       id: `class:${result.class_id}`,
       title,
@@ -119,6 +123,7 @@ async function handleLocalUpload(event: Event): Promise<void> {
     });
     appStore.toast(`已上传并加入默认课程：${title}`);
   } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") return;
     appStore.toast(error instanceof Error ? error.message : String(error), "error");
   } finally {
     uploading.value = false;

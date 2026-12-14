@@ -48,7 +48,7 @@ class PreferenceService:
         self._plugin = plugin
 
     def list_all(self) -> PreferenceList:
-        store = self._plugin.store
+        confirmed, pending = self._plugin.store.snapshot()
 
         def value(item: Preference | None) -> PreferenceValue | None:
             return (
@@ -60,7 +60,7 @@ class PreferenceService:
         return {
             "confirmed": [
                 {"id": key, "text": item.text, "scopes": sorted(item.scopes)}
-                for key, item in store.items()
+                for key, item in confirmed
             ],
             "pending": [
                 {
@@ -68,7 +68,7 @@ class PreferenceService:
                     "before": value(item.before),
                     "after": value(item.after),
                 }
-                for item in store.suggestions()
+                for item in pending
             ],
         }
 
@@ -77,7 +77,11 @@ class PreferenceService:
         return {"ok": True}
 
     def resolve(self, pref_id: str, accept: bool) -> dict[str, bool]:
-        self._plugin.store.resolve(pref_id, accept=accept)
+        self._plugin.store.resolve(
+            pref_id,
+            accept=accept,
+            allow_delete=self._plugin.ctx.can("preference.entry.delete"),
+        )
         return {"ok": True}
 
     def delete(self, pref_id: str) -> dict[str, bool]:

@@ -220,12 +220,18 @@ class NotesPipeline:
             if self._closed:
                 raise RuntimeError("Notes service is closed")
             prepare = self._phase(class_id, "prepare")
-            if prepare is None:
+            if (
+                prepare is None
+                or prepare.meta.get("cancelled")
+                or prepare.meta.get("failed")
+            ):
+                prepare = None
                 prepare_root = PhaseWorkspace(self.ctx.data_dir, class_id, "prepare")
                 chunk_paths = {
                     name
                     for name in prepare_root.list_files()
-                    if name.startswith("chunks/") and name.endswith(".md")
+                    if name.startswith("chunks/")
+                    and name.rsplit("/", 1)[-1] in NOTE_HEADERS
                 }
             else:
                 chunk_paths = {
@@ -234,7 +240,10 @@ class NotesPipeline:
                     for step in group.steps
                     for name in step.writes
                     if name == "chunks"
-                    or (name.startswith("chunks/") and name.endswith(".md"))
+                    or (
+                        name.startswith("chunks/")
+                        and name.rsplit("/", 1)[-1] in NOTE_HEADERS
+                    )
                 }
             material_reads = (
                 FileSpec(phase="prepare", path="transcript.jsonl"),
@@ -548,6 +557,8 @@ class NotesPipeline:
 
         try:
             result = self.agent.run(session.id, prompt, on_event=on_event)
+            if self._closed or ctx.is_cancelled():
+                raise RuntimeError("Note generation cancelled")
             if result.error:
                 raise RuntimeError(result.error)
             if review and not result.review_passed:
@@ -562,7 +573,8 @@ class NotesPipeline:
             self.agent.close(session.id)
 
     def _chunk(self, ctx, index, start, end, context_start, records):
-        if end is None:
+        open_end = end is None
+        if open_end:
             end = max(
                 (float(row.get("end") or row.get("start") or 0) for row in records),
                 default=0,
@@ -571,7 +583,7 @@ class NotesPipeline:
         for row in records:
             lo = float(row.get("start") or 0)
             hi = float(row.get("end") or lo)
-            if start <= lo < end:
+            if start <= lo and (open_end or lo < end):
                 core.append(row)
             elif lo < start and hi > context_start:
                 context.append(row)
@@ -617,6 +629,8 @@ class NotesPipeline:
         index = []
         chunk_root = ctx.workspace.path("chunks", phase="prepare")
         for path in sorted(chunk_root.glob("*/*.md")):
+            if path.name not in NOTE_HEADERS or not path.is_file(follow_symlinks=False):
+                continue
             logical = "chunks/" + path.relative_to(chunk_root).as_posix()
             files[logical] = path
             index.append(logical)
@@ -710,23 +724,21 @@ class NotesPipeline:
         }
 
     def stop(self, class_id):
-        uid = require_user_id()
-        with self._lock:
-            sessions = [
-                sid
-                for sid, owner in self._active.items()
-                if owner == (uid, str(class_id))
-            ]
-        for session in sessions:
-            self.agent.cancel(session)
-        self.ctx.scheduler.cancel_phase(class_id, "note", user_id=uid)
+        # The prepare phase owns chunk writers, even for the same class.
+        self.ctx.scheduler.cancel_phase(class_id, "note", user_id=require_user_id())
         return {"ok": True}
 
     def source_path(self, class_id):
         path = PhaseWorkspace(self.ctx.data_dir, class_id, "note").resolve(
             "lecture_source.md"
         )
-        return path if path.is_file() else None
+        return (
+            path
+            if path.is_file(follow_symlinks=False)
+            and path.resolve()
+            == self.ctx.data_dir.resolve() / path.relative_to(self.ctx.data_dir)
+            else None
+        )
 
     @staticmethod
     def note_files(kind=NotePublication.FINAL):

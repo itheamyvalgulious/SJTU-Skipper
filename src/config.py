@@ -4,11 +4,12 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from applog import LogLevel, parse_log_level
 
 if TYPE_CHECKING:
+    from core.config_store import ConfigStore
     from core.permissions import Decision
 
 
@@ -43,9 +44,8 @@ class AppConfig:
     enable_vlm: bool = True
     enable_notes: bool = True
     enable_semester: bool = True
-    config_file: Path | None = None
+    store: ConfigStore | None = field(default=None, repr=False)
     roles: dict[str, dict[str, Decision]] = field(default_factory=_initial_roles)
-    config_source: str | None = field(default=None, repr=False)
     cookie_secure: bool = True
     session_ttl_seconds: float = 7 * 86400.0
     initial_stt_credits: int = 36000
@@ -67,6 +67,22 @@ class AppConfig:
     platform_llm: dict[str, Any] = field(default_factory=dict)
     server_settings: dict[str, Any] = field(default_factory=dict)
     user_defaults: dict[str, Any] = field(default_factory=dict)
+
+    def save_roles(self, roles: dict[str, dict[str, Decision]]) -> None:
+        from core.permissions import serialize_roles
+
+        if self.store:
+            self.store.save("roles", serialize_roles(roles))
+        self.roles = roles
+
+    def save_section(
+        self,
+        key: Literal["server_settings", "platform_llm", "telemetry"],
+        data: dict[str, Any],
+    ) -> None:
+        if self.store:
+            self.store.save(key, data)
+        setattr(self, key, data)
 
     def resolve(self) -> AppConfig:
         self.data_dir = Path(self.data_dir).expanduser().resolve()
@@ -112,7 +128,7 @@ class AppConfig:
             pass
 
 
-def _coerce_bool(value: Any, default: bool) -> bool:
+def coerce_bool(value: Any, default: bool) -> bool:
     if value is None:
         return default
     if isinstance(value, bool):
@@ -134,11 +150,15 @@ def load_config(
 ) -> AppConfig:
     """Build an :class:`AppConfig` exclusively from ``./config.yaml`` (or *config_file*)."""
 
-    from core.role_config import load_document
+    from core.config_store import ConfigStore
+    from core.permissions import parse_roles
 
     candidate = Path(config_file) if config_file else PROJECT_ROOT / "config.yaml"
-    cfg = AppConfig(config_file=candidate.resolve())
-    loaded = load_document(cfg)
+    store = ConfigStore(candidate.resolve())
+    cfg = AppConfig(store=store)
+    loaded = store.document()
+    if "roles" in loaded:
+        cfg.roles = parse_roles(loaded["roles"])
     if loaded:
         server_section = _as_dict(loaded, "server")
         auth_section = _as_dict(loaded, "auth")
@@ -155,19 +175,19 @@ def load_config(
             cfg.log_level = parse_log_level(server_section["log_level"])
         if "plugins" in server_section and isinstance(server_section["plugins"], list):
             cfg.plugins = [str(item) for item in server_section["plugins"]]
-        cfg.enable_input = _coerce_bool(
+        cfg.enable_input = coerce_bool(
             server_section.get("enable_input"), cfg.enable_input
         )
-        cfg.enable_stt = _coerce_bool(server_section.get("enable_stt"), cfg.enable_stt)
-        cfg.enable_vlm = _coerce_bool(server_section.get("enable_vlm"), cfg.enable_vlm)
-        cfg.enable_notes = _coerce_bool(
+        cfg.enable_stt = coerce_bool(server_section.get("enable_stt"), cfg.enable_stt)
+        cfg.enable_vlm = coerce_bool(server_section.get("enable_vlm"), cfg.enable_vlm)
+        cfg.enable_notes = coerce_bool(
             server_section.get("enable_notes"), cfg.enable_notes
         )
-        cfg.enable_semester = _coerce_bool(
+        cfg.enable_semester = coerce_bool(
             server_section.get("enable_semester"), cfg.enable_semester
         )
 
-        cfg.cookie_secure = _coerce_bool(
+        cfg.cookie_secure = coerce_bool(
             auth_section.get("cookie_secure"), cfg.cookie_secure
         )
         if "session_ttl_seconds" in auth_section:
@@ -205,11 +225,11 @@ def load_config(
                 str(email_section["subject"]).strip() or cfg.email_subject
             )
         if "smtp_use_ssl" in email_section:
-            cfg.smtp_use_ssl = _coerce_bool(
+            cfg.smtp_use_ssl = coerce_bool(
                 email_section["smtp_use_ssl"], cfg.smtp_use_ssl
             )
         if "dev_mode" in email_section:
-            cfg.email_dev_mode = _coerce_bool(
+            cfg.email_dev_mode = coerce_bool(
                 email_section["dev_mode"], cfg.email_dev_mode
             )
 
@@ -227,4 +247,6 @@ def load_config(
 
     cfg.resolve()
     cfg.ensure_dirs()
+    if "roles" not in loaded:
+        cfg.save_roles(cfg.roles)
     return cfg

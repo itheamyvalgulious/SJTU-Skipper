@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.context import user_context
 from core.scheduler import GroupChannel, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
 from plugins.stt.errors import STTError
@@ -104,6 +105,7 @@ class StreamingProvider:
 
 
 @pytest.mark.parametrize("short", [False, True])
+@user_context("u-alice")
 def test_recording_stream_reads_prepared_audio(tmp_path, monkeypatch, short):
     provider = StreamingProvider(short)
     monkeypatch.setattr(
@@ -160,6 +162,7 @@ def test_recording_stream_reads_prepared_audio(tmp_path, monkeypatch, short):
 
 @pytest.mark.parametrize("offline", [False, True])
 @pytest.mark.parametrize("stalled", [False, True])
+@user_context("u-alice")
 def test_finish_wait_respects_stream_mode(tmp_path, monkeypatch, stalled, offline):
     provider = StreamingProvider()
     clock = [0.0]
@@ -248,6 +251,7 @@ def test_finish_wait_respects_stream_mode(tmp_path, monkeypatch, stalled, offlin
         plugin.teardown()
 
 
+@user_context("u-alice")
 def test_batch_provider_reuses_connection_for_prepared_audio(tmp_path, monkeypatch):
     calls = []
     closed = []
@@ -309,6 +313,7 @@ def test_batch_provider_reuses_connection_for_prepared_audio(tmp_path, monkeypat
         plugin.teardown()
 
 
+@user_context("u-alice")
 def test_live_cancellation_interrupts_receiver_and_channel_wait(tmp_path, monkeypatch):
     opened = threading.Event()
     provider = StreamingProvider()
@@ -351,6 +356,7 @@ def test_live_cancellation_interrupts_receiver_and_channel_wait(tmp_path, monkey
 
 @pytest.mark.parametrize("seconds", [0, 0.1])
 @pytest.mark.parametrize("streaming", [False, True])
+@user_context("u-alice")
 def test_live_silence_and_empty_eof_publish_committed_readiness(
     tmp_path, monkeypatch, seconds, streaming
 ):
@@ -414,11 +420,20 @@ def test_live_silence_and_empty_eof_publish_committed_readiness(
             channel.close()
             plugin.run_stt_live(ctx)
         expected = (
-            [{"class_id": "lecture", "end": seconds, "final": False}]
+            [
+                {
+                    "user_id": "u-alice",
+                    "class_id": "lecture",
+                    "end": seconds,
+                    "final": False,
+                }
+            ]
             if seconds or streaming
             else []
         )
-        expected.append({"class_id": "lecture", "end": seconds, "final": True})
+        expected.append(
+            {"user_id": "u-alice", "class_id": "lecture", "end": seconds, "final": True}
+        )
         assert updates == expected
         assert progress[-1] == {
             "completed": seconds,

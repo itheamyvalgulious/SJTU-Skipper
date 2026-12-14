@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from core.class_material import render
+from core.context import user_context
 from core.lecture import source_id
 from core.scheduler import FileSpec, GroupChannel, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
@@ -22,6 +23,11 @@ from tests.support import FakeSettings, plugin_context
 @pytest.fixture
 def media(tmp_path):
     ctx = plugin_context(tmp_path, "input", services={"settings": FakeSettings()})
+    from types import SimpleNamespace
+
+    ctx.permissions = SimpleNamespace(
+        can=lambda uid, key: uid == "student" and key == "input.media.read"
+    )
     plugin = InputPlugin()
     plugin.setup(ctx)
     try:
@@ -31,13 +37,13 @@ def media(tmp_path):
 
 
 def _meta(tmp_path, **values):
-    path = tmp_path / "users/default/classes/lecture/meta.json"
+    path = tmp_path / "users/student/classes/lecture/meta.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"class_id": "lecture", **values}), encoding="utf-8")
 
 
 def _source(tmp_path, pipeline):
-    path = tmp_path / "users/default/classes/lecture/phases/prepare/visual.jsonl"
+    path = tmp_path / "users/student/classes/lecture/phases/prepare/visual.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps({"start": 59.5, "end": 60.75, "text": "图示：两圆相交"}) + "\n"
@@ -59,6 +65,7 @@ def _source(tmp_path, pipeline):
         return workspace.path("lecture_source.md").read_text()
 
 
+@user_context("student")
 def test_recording_windows(tmp_path, note_env, media):
     pipeline, ctx, _, _ = note_env
     original = _source(tmp_path, pipeline)
@@ -94,11 +101,14 @@ def _call(handler, **params):
     return handler({"class_id": "lecture", "parameters": params})
 
 
+@user_context("student")
 def test_nearest_frame_by_pts(tmp_path, note_env, media):
     _, ctx, agent, _ = note_env
     ctx.services.register("input", media)
     handler = agent.extensions["frames"].tools[0].handler
-    video = _video(tmp_path / "colors.mkv")
+    uploads = tmp_path / "users/student/uploads"
+    uploads.mkdir(parents=True)
+    video = _video(uploads / "colors.mkv")
     _meta(tmp_path, sources=["missing", str(video)])
     for timestamp, actual, color in [
         (0, 0, (255, 0, 0)),
@@ -128,12 +138,13 @@ def test_nearest_frame_by_pts(tmp_path, note_env, media):
         assert _call(handler, **params)["isError"]
 
 
+@user_context("student")
 def test_cache_and_nonzero_start(tmp_path, media):
     url = "https://example.invalid/recording"
     _meta(tmp_path, videos=["video-id"], sources=[url])
     path = (
         tmp_path
-        / "users/default/classes/lecture/phases/prepare/media"
+        / "users/student/classes/lecture/phases/prepare/media"
         / f"{source_id('video-id')}.bin"
     )
     path.parent.mkdir(parents=True)
@@ -146,6 +157,7 @@ def test_cache_and_nonzero_start(tmp_path, media):
         nearest_frame(path, 160)
 
 
+@user_context("student")
 def test_live_requires_archive(tmp_path, note_env, media):
     pipeline, ctx, _, _ = note_env
     handler = frame_extension(ctx).tools[0].handler
@@ -155,7 +167,7 @@ def test_live_requires_archive(tmp_path, note_env, media):
     _meta(tmp_path, mode="live", sources=["https://example.invalid/live"])
     assert _call(handler, **args)["isError"]
     assert " ms" not in _source(tmp_path, pipeline)
-    archive = tmp_path / "users/default/classes/lecture/phases/prepare/media/live.mkv"
+    archive = tmp_path / "users/student/classes/lecture/phases/prepare/media/live.mkv"
     archive.parent.mkdir(parents=True)
     _video(archive)
     assert _call(handler, **args)["details"]["timestamp_ms"] == 40
@@ -163,8 +175,10 @@ def test_live_requires_archive(tmp_path, note_env, media):
     assert "[视频 1：[59500, 60750) ms]" in _source(tmp_path, pipeline)
 
 
+@user_context("student")
 def test_no_video_track_or_bad_media(tmp_path, media):
-    path = tmp_path / "audio.wav"
+    path = tmp_path / "users/student/uploads/audio.wav"
+    path.parent.mkdir(parents=True)
     _meta(tmp_path, sources=[str(path)])
     ctx = plugin_context(tmp_path, "notes", services={"input": media})
     handler = frame_extension(ctx).tools[0].handler

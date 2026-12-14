@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.context import user_context
 from core.scheduler import GroupChannel, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
 from plugins.notes.prompts import NOTE_HEADERS
@@ -51,6 +52,7 @@ class WritingAgent:
     "pool,maximum,expected",
     [(1, 7, 1), (4, 7, 4), (12, 7, 8), (8, 0, 1), (8, 2, 3), (8, -1, 1)],
 )
+@user_context("student")
 def test_writer_quota(note_env, tmp_path, pool, maximum, expected):
     pipeline, ctx, agent, settings = note_env
     settings.set("notes.max_subagents", maximum)
@@ -75,7 +77,9 @@ def test_writer_quota(note_env, tmp_path, pool, maximum, expected):
         step.quota = writer.quota_fn(step)
         assert step.quota == {"llm": expected}
         chunk = pipeline.chunk_group(0, 0, 60, 0, (), ()).steps[0]
-        live = pipeline.live_step({"class_id": "lecture"}, None, None)
+        live = pipeline.live_step(
+            {"class_id": "lecture", "user_id": workspace.user_id}, None, None
+        )
         assert chunk.quota_fn(step) == live.quota_fn(step) == {"llm": 1}
         ctx.scheduler.set_pool_limit("llm", 2)
         settings.set("notes.max_subagents", 1)
@@ -91,6 +95,7 @@ def test_writer_quota(note_env, tmp_path, pool, maximum, expected):
         assert ("review" in session.meta) == review
 
 
+@user_context("student")
 def test_writer_publishes_only_declared_notes(note_env, tmp_path):
     pipeline, _, agent, _ = note_env
     with StepWorkspace(tmp_path, "lecture", "note", "write") as workspace:
@@ -121,10 +126,10 @@ def test_writer_publishes_only_declared_notes(note_env, tmp_path):
         generated = {name: workspace.path(name).read_bytes() for name in NOTE_HEADERS}
     for name in NOTE_HEADERS:
         assert (
-            tmp_path / "users/default/classes/lecture/phases/note" / name
+            tmp_path / "users/student/classes/lecture/phases/note" / name
         ).read_bytes() == generated[name]
     assert not (
-        tmp_path / "users/default/classes/lecture/phases/note/lecture_source.md"
+        tmp_path / "users/student/classes/lecture/phases/note/lecture_source.md"
     ).exists()
     assert agent.closed == [session.id]
 
@@ -133,6 +138,7 @@ def test_writer_publishes_only_declared_notes(note_env, tmp_path):
     "error,passed",
     [("Provider failed", True), (None, False)],
 )
+@user_context("student")
 def test_writer_failure_closes_session(note_env, tmp_path, error, passed):
     pipeline, _, agent, settings = note_env
     agent.error, agent.review_passed = error, passed
@@ -156,6 +162,7 @@ def test_writer_failure_closes_session(note_env, tmp_path, error, passed):
     assert not pipeline._active
 
 
+@user_context("student")
 def test_header_only_notes_are_rejected(note_env, tmp_path):
     pipeline, _, agent, _ = note_env
     agent.body = ""
@@ -176,6 +183,7 @@ def test_header_only_notes_are_rejected(note_env, tmp_path):
             pipeline._final(ctx, None)
 
 
+@user_context("student")
 def test_revision_agent_receives_previous_published_notes(
     note_env, tmp_path, monkeypatch
 ):

@@ -112,6 +112,9 @@ export class Workspace {
         mutableName: dynamic && !readOnly,
       });
     }
+    for (const name of readonly) {
+      if (!declarations.has(name)) throw new Error(`Unknown read-only file: ${name}`);
+    }
     const old = this.entries(true);
     this.declarations = declarations;
     const sources = this.entries(false);

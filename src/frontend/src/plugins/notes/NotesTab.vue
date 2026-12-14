@@ -15,7 +15,7 @@ import AppDropdown from "../../components/AppDropdown.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
 import AppSplitButton from "../../components/AppSplitButton.vue";
-import { useViewUpdates } from "../../core/viewUpdates";
+import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 
 import {
@@ -27,6 +27,8 @@ import {
 
 type Doc = DocEntry;
 const classId = computed(() => appStore.state.selectedClassId);
+const beginRead = useLatestRequest(classId);
+const beginAction = useLatestRequest(classId);
 const logSteps = computed(() =>
   !appStore.can("agent.log.read")
     ? []
@@ -43,7 +45,10 @@ const notePhase = computed(() =>
   !appStore.can("scheduler.state.read")
     ? undefined
     : appStore.state.schedulerState.phases.find(
-        (phase) => phase.class_id === classId.value && phase.phase === "note",
+        (phase) =>
+          phase.scope.kind === "class" &&
+          phase.scope.id === classId.value &&
+          phase.phase === "note",
       ),
 );
 const docs = ref<Doc[]>([]);
@@ -60,12 +65,14 @@ const loading = ref(false);
 const busy = ref(false);
 const error = ref("");
 const instruction = ref("");
+const beginSettings = useLatestRequest(classId);
 const scopeSettings = shallowRef<SettingDefinition[]>([]);
 const scopes = ref<Record<string, JsonPrimitive>>({});
 const savingScope = ref(false);
-async function loadScopes(): Promise<void> {
+async function loadScopes(current: () => boolean): Promise<void> {
   if (!appStore.can("settings.personal.read") || !appStore.can("notes.generate")) return;
   const result = await requestJson<SettingsResponse>("GET", "/api/settings");
+  if (!current()) return;
   scopeSettings.value = result.groups
     .flatMap((group) => group.items)
     .filter(
@@ -94,6 +101,7 @@ async function setScope(key: string, value: string | number | boolean | null): P
   }
 }
 async function refresh(): Promise<void> {
+  const current = beginRead();
   if (!appStore.can("reader.document.read")) return;
   if (!classId.value) {
     docs.value = [];
@@ -105,34 +113,36 @@ async function refresh(): Promise<void> {
   const requestedClassId = classId.value;
   try {
     const result = await fetchDocuments(requestedClassId);
-    if (requestedClassId !== classId.value) return;
+    if (!current()) return;
     docs.value = result.documents;
     visualOnly.value = result.visualOnly;
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    loading.value = false;
+    if (current()) loading.value = false;
   }
 }
 async function generate(): Promise<void> {
   if (!appStore.can("notes.generate")) return;
-  if (!classId.value) return;
+  if (busy.value || !classId.value) return;
+  const current = beginAction();
   busy.value = true;
   error.value = "";
   try {
     await requestJson("POST", `/api/notes/${encodeURIComponent(classId.value)}/generate`, {
       instruction: instruction.value.trim() || null,
     } satisfies NoteGenerateRequest);
-    await refresh();
+    if (current()) await refresh();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (current()) busy.value = false;
   }
 }
 async function deleteNotes(): Promise<void> {
   if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.output.clear")) return;
-  if (!classId.value) return;
+  if (busy.value || !classId.value) return;
+  const current = beginAction();
   busy.value = true;
   error.value = "";
   try {
@@ -140,23 +150,24 @@ async function deleteNotes(): Promise<void> {
       "DELETE",
       `/api/scheduler/classes/${encodeURIComponent(classId.value)}/phases/note/output`,
     );
-    await refresh();
+    if (current()) await refresh();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (current()) busy.value = false;
   }
 }
-const { schedule } = useViewUpdates(
+const { invalidate } = useViewUpdates(
   async () => {
+    const current = beginSettings();
     if (!scopeSettings.value.length) {
       try {
-        await loadScopes();
+        await loadScopes(current);
       } catch (cause) {
-        error.value = cause instanceof Error ? cause.message : String(cause);
+        if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
       }
     }
-    await refresh();
+    if (current()) await refresh();
   },
   (event) =>
     (event.type === "reader.updated" || event.type === "scheduler.updated") &&
@@ -166,8 +177,12 @@ watch(
   classId,
   () => {
     docs.value = [];
+    loading.value = false;
+    busy.value = false;
+    instruction.value = "";
+    error.value = "";
     visualOnly.value = false;
-    schedule();
+    invalidate();
   },
   { immediate: true },
 );

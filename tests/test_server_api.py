@@ -174,6 +174,7 @@ def test_bootstrap_settings_llm_learning_preferences_and_files(tmp_path: Path) -
         for keys in (
             [
                 "stt.enabled",
+                "stt.use_personal",
                 "stt.provider",
                 "stt.api_key",
                 "stt.google.credentials_json",
@@ -453,7 +454,8 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
         ),
         plugins=builtin_plugins(AppConfig(data_dir=tmp_path)),
     )
-    media = tmp_path / "lecture.mp4"
+    media = tmp_path / "users/u-api/uploads/lecture.mp4"
+    media.parent.mkdir(parents=True, exist_ok=True)
     media.write_bytes(b"local-video")
     meta = tmp_path / "users" / "u-api" / "classes" / "class" / "meta.json"
     meta.parent.mkdir(parents=True)

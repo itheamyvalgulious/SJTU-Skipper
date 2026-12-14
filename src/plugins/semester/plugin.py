@@ -27,6 +27,7 @@ from typing import Any
 from uuid import uuid4
 
 from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
 from core.agent_extensions import AgentExtension, AgentExtensionTool
 from core.agent_types import AgentEventType, AgentToolName, IPCMethod
@@ -105,13 +106,42 @@ def extract_material_text(filename: str, data: bytes) -> str:
         raise ValueError(f"不支持的资料格式 {ext!r}，仅支持 .md、.txt、.pdf")
     if ext in {".md", ".txt"}:
         return data.decode("utf-8", errors="replace").strip()
-    reader = PdfReader(io.BytesIO(data))
     pages: list[str] = []
-    for idx, page in enumerate(reader.pages, start=1):
-        txt = (page.extract_text() or "").strip()
-        if txt:
-            pages.append(f"### Page {idx}\n\n{txt}")
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        for idx, page in enumerate(reader.pages, start=1):
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                pages.append(f"### Page {idx}\n\n{txt}")
+    except PyPdfError as exc:
+        raise ValueError("无法读取 PDF．请检查文件是否损坏或加密．") from exc
     return "\n\n".join(pages).strip()
+
+
+def _save_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        temp.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _note_body(path: Path) -> str:
+    if not path.is_file(follow_symlinks=False):
+        return ""
+    text = path.read_text("utf-8").strip()
+    return (
+        text
+        if any(
+            line.strip() and not line.lstrip().startswith("#")
+            for line in text.splitlines()
+        )
+        else ""
+    )
 
 
 class SemesterService:
@@ -190,8 +220,7 @@ class SemesterPlugin(Plugin):
         self.settings = ctx.require("settings")
         self.agent = ctx.require("agent")
         self._lock = threading.RLock()
-        self._active_sessions: dict[str, tuple[str, str]] = {}
-        self._session_courses: dict[str, tuple[str, str]] = {}
+        self._active_sessions: dict[str, StepContext] = {}
         self._closed = False
 
         for role, title in (
@@ -258,8 +287,8 @@ class SemesterPlugin(Plugin):
         with self._lock:
             self._closed = True
             sessions = tuple(self._active_sessions.items())
-        for sid, (uid, _) in sessions:
-            with user_context(uid):
+        for sid, ctx in sessions:
+            with user_context(ctx.user_id):
                 self.agent.cancel(sid)
         self.agent.unregister_extensions(self.id)
 
@@ -267,35 +296,52 @@ class SemesterPlugin(Plugin):
 
     def _materials_dir(self, uid: str, course_id: str) -> Path:
         Scope(kind="course", id=course_id)
-        return user_courses_dir(self.ctx.data_dir, uid) / course_id / "materials"
+        directory = user_courses_dir(self.ctx.data_dir, uid) / course_id / "materials"
+        if directory.resolve() != self.ctx.data_dir.resolve() / directory.relative_to(
+            self.ctx.data_dir
+        ):
+            raise ValueError("Invalid course directory")
+        return directory
 
     def _manifest_path(self, uid: str, course_id: str) -> Path:
         return self._materials_dir(uid, course_id) / "manifest.json"
 
     def _read_manifest(self, uid: str, course_id: str) -> list[dict[str, Any]]:
         mpath = self._manifest_path(uid, course_id)
-        if not mpath.is_file():
-            return []
+        if mpath.is_symlink():
+            raise ValueError("Invalid material manifest path")
         try:
             data = json.loads(mpath.read_text("utf-8"))
-            return list(data) if isinstance(data, list) else []
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return []
+        if not isinstance(data, list):
+            raise TypeError("Invalid material manifest")
+        for item in data:
+            if not isinstance(item, dict) or not all(
+                isinstance(item.get(key), str) and item[key]
+                for key in ("id", "name", "raw_file", "extracted_file")
+            ):
+                raise ValueError("Invalid material entry")
+            for key in ("raw_file", "extracted_file"):
+                path = mpath.parent / item[key]
+                if (
+                    path.name != item[key]
+                    or path.name == ".."
+                    or path.is_symlink()
+                    or path == mpath
+                ):
+                    raise ValueError("Invalid material path")
+        return data
 
     def _write_manifest(
         self, uid: str, course_id: str, items: list[dict[str, Any]]
     ) -> None:
-        mdir = self._materials_dir(uid, course_id)
-        mdir.mkdir(parents=True, exist_ok=True)
-        (mdir / "manifest.json").write_text(
-            json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        _save_json(self._manifest_path(uid, course_id), items)
 
     def _register_course_scope(self, uid: str, course_id: str) -> None:
         db = self.ctx.service("central_db")
-        if db is not None:
-            with suppress(Exception):
-                db.register_scope(uid, "course", course_id)
+        if db is not None and not db.owns_scope(uid, "course", course_id):
+            db.register_scope(uid, "course", course_id)
 
     def list_materials(self, course_id: str) -> dict[str, Any]:
         uid = require_user_id()
@@ -325,8 +371,6 @@ class SemesterPlugin(Plugin):
 
         raw_rel = f"{mat_id}_{safe_name}"
         ext_rel = f"{mat_id}.extracted.md"
-        (mdir / raw_rel).write_bytes(content)
-        (mdir / ext_rel).write_text(extracted, encoding="utf-8")
 
         entry = {
             "id": mat_id,
@@ -342,13 +386,23 @@ class SemesterPlugin(Plugin):
         with self._lock:
             manifest = self._read_manifest(uid, course_id)
             manifest.append(entry)
-            self._write_manifest(uid, course_id, manifest)
-        return {"ok": True, "material": entry, "materials": manifest}
+            try:
+                (mdir / raw_rel).write_bytes(content)
+                (mdir / ext_rel).write_text(extracted, encoding="utf-8")
+                self._write_manifest(uid, course_id, manifest)
+            except Exception:
+                (mdir / raw_rel).unlink(missing_ok=True)
+                (mdir / ext_rel).unlink(missing_ok=True)
+                raise
+        return {
+            "ok": True,
+            "material": entry,
+            "materials": manifest if self.ctx.can("semester.material.read") else [],
+        }
 
     def delete_material(self, course_id: str, material_id: str) -> dict[str, Any]:
         uid = require_user_id()
         Scope(kind="course", id=course_id)
-        clean_mid = re.sub(r"[^A-Za-z0-9_-]", "", material_id or "")
         mdir = self._materials_dir(uid, course_id)
         with self._lock:
             manifest = self._read_manifest(uid, course_id)
@@ -356,19 +410,20 @@ class SemesterPlugin(Plugin):
                 (
                     x
                     for x in manifest
-                    if x.get("id") == clean_mid or x.get("filename") == material_id
+                    if x["id"] == material_id or x.get("filename") == material_id
                 ),
                 None,
             )
             if target is None:
                 raise KeyError(f"Material not found: {material_id}")
-            for key in ("raw_file", "extracted_file"):
-                fname = target.get(key)
-                if fname:
-                    (mdir / str(fname)).unlink(missing_ok=True)
             manifest = [x for x in manifest if x is not target]
             self._write_manifest(uid, course_id, manifest)
-        return {"ok": True, "materials": manifest}
+            for key in ("raw_file", "extracted_file"):
+                (mdir / target[key]).unlink(missing_ok=True)
+        return {
+            "ok": True,
+            "materials": manifest if self.ctx.can("semester.material.read") else [],
+        }
 
     # ------------------------------- Course Class Discovery & Auto-Prepare Plan
 
@@ -383,7 +438,12 @@ class SemesterPlugin(Plugin):
                     m = json.loads(meta_file.read_text("utf-8"))
                 except (OSError, ValueError):
                     continue
-                cid = str(m.get("class_id") or meta_file.parent.name)
+                if not isinstance(m, dict):
+                    continue
+                cid = meta_file.parent.name
+                if m.get("class_id") and str(m["class_id"]) != cid:
+                    continue
+                m["class_id"] = cid
                 if explicit_ids is not None:
                     if cid in explicit_ids:
                         classes_by_id[cid] = m
@@ -415,17 +475,14 @@ class SemesterPlugin(Plugin):
     @staticmethod
     def _class_has_usable_material(user_cls_root: Path) -> bool:
         note_md = user_cls_root / "phases" / "note" / "note_knowledge.md"
-        if note_md.is_file() and note_md.stat().st_size > 0:
+        if _note_body(note_md):
             return True
         prep = user_cls_root / "phases" / "prepare"
-        if any(
-            p.is_file() and p.stat().st_size > 0
-            for p in prep.glob("chunks/*/note_knowledge.md")
-        ):
+        if any(_note_body(p) for p in prep.glob("chunks/*/note_knowledge.md")):
             return True
         for raw_name in ("transcript.jsonl", "visual.jsonl"):
             rp = prep / raw_name
-            if rp.is_file() and rp.stat().st_size > 0:
+            if any(str(row.get("text") or "").strip() for row in read_log(rp)):
                 return True
         return False
 
@@ -437,11 +494,18 @@ class SemesterPlugin(Plugin):
         class_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         uid = require_user_id()
+        if self._closed:
+            raise RuntimeError("The semester service is closed")
         course_scope = Scope(kind="course", id=course_id)
         self._register_course_scope(uid, course_id)
 
         discovered = self._discover_course_classes(uid, course_id, class_ids)
-        cids = [str(item.get("class_id") or item.get("id")) for item in discovered]
+        cids = []
+        for item in discovered:
+            cid = Scope(id=str(item.get("class_id") or item.get("id") or "")).id
+            if str(item.get("course_id") or course_id) != course_id:
+                raise ValueError("The class does not belong to this course")
+            cids.append(cid)
         materials = self._read_manifest(uid, course_id)
         if not cids and not materials:
             raise ValueError(
@@ -450,6 +514,9 @@ class SemesterPlugin(Plugin):
 
         snap = self.ctx.scheduler.user_snapshot(uid)
         active_by_key = {(p.scope.kind, p.scope.id, p.phase): p for p in snap.phases}
+        existing_review = active_by_key.get(("course", course_id, "semester"))
+        if existing_review and existing_review.state != TaskState.COMPLETED:
+            raise RuntimeError("A semester review is already active")
         prepare = self.ctx.service("prepare")
         auto_prepared: list[str] = []
         await_deps: list[PhaseDep] = []
@@ -458,8 +525,11 @@ class SemesterPlugin(Plugin):
         if prepare is not None:
             classes = user_classes_dir(self.ctx.data_dir, uid)
             for cid in cids:
-                existing = active_by_key.get(("class", cid, "prepare"))
-                if existing is not None and existing.state != TaskState.COMPLETED:
+                if any(
+                    (phase := active_by_key.get(("class", cid, name))) is not None
+                    and phase.state != TaskState.COMPLETED
+                    for name in ("prepare", "note")
+                ):
                     continue
                 if not self._class_has_usable_material(classes / cid):
                     missing.add(cid)
@@ -556,6 +626,18 @@ class SemesterPlugin(Plugin):
                 )
             )
 
+        def collect_quota(ctx):
+            limit = next(
+                (
+                    pool["limit"]
+                    for pool in self.ctx.scheduler.list_pools()
+                    if pool["id"] == "llm"
+                ),
+                1,
+            )
+            count = len(class_ids) + len(self._read_manifest(ctx.user_id, course_id))
+            return {"llm": min(4, limit, max(1, count))}
+
         collect_group = StepGroupSpec(
             "collect",
             (
@@ -565,7 +647,7 @@ class SemesterPlugin(Plugin):
                     title="并行提取知识点",
                     reads=tuple(cross_reads),
                     writes=("knowledge_index.json", "knowledge_index.md"),
-                    quota_fn=lambda ctx: {"llm": 1},
+                    quota_fn=collect_quota,
                     meta={"title": "并行提取知识点"},
                 ),
             ),
@@ -595,18 +677,14 @@ class SemesterPlugin(Plugin):
 
     def _call_llm(
         self,
-        ctx_or_uid: StepContext | str,
+        ctx: StepContext,
         *,
         role: str,
         system_prompt: str,
         user_prompt: str,
         temperature: float = 0.2,
     ) -> str:
-        uid = (
-            ctx_or_uid.user_id
-            if isinstance(ctx_or_uid, StepContext)
-            else str(ctx_or_uid)
-        )
+        uid = ctx.user_id
         req_id = f"sem-{role}-{uuid4().hex[:12]}"
         quota = self.ctx.service("quota")
         manual_quota = quota is not None and not getattr(
@@ -614,15 +692,26 @@ class SemesterPlugin(Plugin):
         )
         if manual_quota:
             quota.precheck_llm(user_id=uid)
-        with user_context(uid):
-            resp = self.ctx.llm.call(
-                IPCMethod.GENERATE,
-                role=role,
-                session_id=req_id,
-                temperature=temperature,
-                system_prompt=system_prompt,
-                messages=[{"role": "user", "content": user_prompt}],
-            )
+
+        def cancel():
+            with user_context(uid):
+                self.ctx.llm.cancel(req_id)
+
+        remove_cancel = ctx.on_cancel(cancel)
+        try:
+            with user_context(uid):
+                if self._closed or ctx.is_cancelled():
+                    raise RuntimeError("Semester review cancelled")
+                resp = self.ctx.llm.call(
+                    IPCMethod.GENERATE,
+                    role=role,
+                    session_id=req_id,
+                    temperature=temperature,
+                    system_prompt=system_prompt,
+                    messages=[{"role": "user", "content": user_prompt}],
+                )
+        finally:
+            remove_cancel()
         if err := resp.get("error"):
             msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
             raise RuntimeError(f"{role} 调用失败: {msg}")
@@ -640,7 +729,10 @@ class SemesterPlugin(Plugin):
                 reason=f"semester_{role}",
                 ref_key=req_id,
             )
-        return str(resp.get("content") or "")
+        content = str(resp.get("content") or "").strip()
+        if not content or resp.get("finish_reason", "stop") != "stop":
+            raise RuntimeError(f"Incomplete response from {role}")
+        return content
 
     def _cache_path(self, uid: str, course_id: str) -> Path:
         return user_courses_dir(self.ctx.data_dir, uid) / course_id / "kp_cache.json"
@@ -686,20 +778,13 @@ class SemesterPlugin(Plugin):
         """Follow strict priority: full note > chunk notes > raw transcript/visual logs."""
         c_scope = Scope(kind="class", id=cid)
         full_note = ctx.workspace.path("note_knowledge.md", phase="note", scope=c_scope)
-        if full_note.is_file():
-            txt = full_note.read_text("utf-8").strip()
-            if any(
-                ln.strip() and not ln.lstrip().startswith("#")
-                for ln in txt.splitlines()
-            ):
-                return "full_note", txt
+        if txt := _note_body(full_note):
+            return "full_note", txt
 
         chunk_dir = ctx.workspace.path("chunks", phase="prepare", scope=c_scope)
         if chunk_dir.is_dir():
             chunk_texts = [
-                p.read_text("utf-8").strip()
-                for p in sorted(chunk_dir.glob("*/note_knowledge.md"))
-                if p.is_file()
+                _note_body(p) for p in sorted(chunk_dir.glob("*/note_knowledge.md"))
             ]
             combined_chunks = "\n\n".join(t for t in chunk_texts if t)
             if combined_chunks:
@@ -725,9 +810,11 @@ class SemesterPlugin(Plugin):
         uid = ctx.user_id
         cache_file = self._cache_path(uid, course_id)
         cache: dict[str, dict[str, Any]] = {}
-        if cache_file.is_file():
+        if cache_file.is_file(follow_symlinks=False):
             try:
-                cache = dict(json.loads(cache_file.read_text("utf-8")))
+                stored = json.loads(cache_file.read_text("utf-8"))
+                if isinstance(stored, dict):
+                    cache = stored
             except (OSError, ValueError):
                 cache = {}
 
@@ -766,7 +853,10 @@ class SemesterPlugin(Plugin):
             ext_p = mdir / str(mat.get("extracted_file") or "")
             if not ext_p.is_file():
                 continue
-            txt = ext_p.read_text("utf-8").strip()
+            try:
+                txt = ext_p.read_text("utf-8").strip()
+            except FileNotFoundError:
+                continue
             if not txt:
                 continue
             sources_to_extract.append(
@@ -777,10 +867,7 @@ class SemesterPlugin(Plugin):
                     "title": mat["name"],
                     "tier": "uploaded_material",
                     "text": txt,
-                    "sha256": str(
-                        mat.get("sha256")
-                        or hashlib.sha256(txt.encode("utf-8")).hexdigest()
-                    ),
+                    "sha256": hashlib.sha256(txt.encode("utf-8")).hexdigest(),
                 }
             )
 
@@ -791,8 +878,6 @@ class SemesterPlugin(Plugin):
         ctx.report_progress(0, total, "sources")
         cache_hits = 0
         extracted_entries: dict[int, dict[str, Any]] = {}
-        lock = threading.Lock()
-        done_count = 0
 
         def extract_one(
             idx: int, src: dict[str, Any]
@@ -803,7 +888,13 @@ class SemesterPlugin(Plugin):
             if (
                 isinstance(cached, dict)
                 and cached.get("sha256") == digest
-                and cached.get("points")
+                and isinstance(cached.get("points"), list)
+                and cached["points"]
+                and all(
+                    isinstance(point, dict)
+                    and {"topic", "summary", "category", "citation"} <= point.keys()
+                    for point in cached["points"]
+                )
             ):
                 return (
                     idx,
@@ -818,19 +909,21 @@ class SemesterPlugin(Plugin):
                     },
                     True,
                 )
-            prompt = (
-                f"来源标识：`{sid}`（标题：{src['title']}，来源层级：{src['tier']}）\n\n"
-                "请提取该来源的全部关键定义、定理、证明核心思路、典型例题与考核通知：\n\n"
-                f"{src['text'][:32000]}"
-            )
-            raw_resp = self._call_llm(
-                ctx,
-                role="semester_extract",
-                system_prompt=EXTRACT_SYSTEM_PROMPT,
-                user_prompt=prompt,
-                temperature=0.1,
-            )
-            points = self._parse_points(raw_resp, sid)
+            points = []
+            for offset in range(0, len(src["text"]), 32000):
+                prompt = (
+                    f"来源标识：`{sid}`（标题：{src['title']}，来源层级：{src['tier']}）\n\n"
+                    "请提取以下内容中的定义、定理、证明思路、例题与考核通知：\n\n"
+                    f"{src['text'][offset : offset + 32000]}"
+                )
+                raw_resp = self._call_llm(
+                    ctx,
+                    role="semester_extract",
+                    system_prompt=EXTRACT_SYSTEM_PROMPT,
+                    user_prompt=prompt,
+                    temperature=0.1,
+                )
+                points.extend(self._parse_points(raw_resp, sid))
             return (
                 idx,
                 {
@@ -845,31 +938,30 @@ class SemesterPlugin(Plugin):
                 False,
             )
 
-        with ThreadPoolExecutor(max_workers=min(4, max(1, total))) as pool:
+        with ThreadPoolExecutor(
+            max_workers=min(ctx.quota.get("llm", 1), total)
+        ) as pool:
             futures = [
                 pool.submit(extract_one, idx, src)
                 for idx, src in enumerate(sources_to_extract)
             ]
-            for fut in as_completed(futures):
-                idx, entry, hit = fut.result()
-                with lock:
+            try:
+                for fut in as_completed(futures):
+                    if ctx.is_cancelled() or self._closed:
+                        return
+                    idx, entry, hit = fut.result()
                     extracted_entries[idx] = entry
-                    if hit:
-                        cache_hits += 1
-                    cache[entry["source_id"]] = {
-                        "sha256": entry["sha256"],
-                        "title": entry["title"],
-                        "tier": entry["tier"],
-                        "points": entry["points"],
-                    }
-                    done_count += 1
-                    cur = done_count
-                ctx.report_progress(cur, total, "sources")
+                    cache_hits += int(hit)
+                    ctx.report_progress(len(extracted_entries), total, "sources")
+            finally:
+                for future in futures:
+                    future.cancel()
 
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(
-            json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        for entry in extracted_entries.values():
+            cache[entry["source_id"]] = {
+                key: entry[key] for key in ("sha256", "title", "tier", "points")
+            }
+        _save_json(cache_file, cache)
 
         ordered_sources = [extracted_entries[i] for i in sorted(extracted_entries)]
         index_data = {
@@ -908,13 +1000,13 @@ class SemesterPlugin(Plugin):
 
     def _load_expanded_raw_window(
         self,
-        uid: str,
-        course_id: str,
+        ctx: StepContext,
         source_id: str,
         start_sec: float | None,
         end_sec: float | None,
     ) -> str:
         raw = source_id.strip()
+        uid, course_id = ctx.user_id, ctx.scope.id
         if raw.startswith("material:"):
             mat_id = raw.split(":", 1)[1].strip()
             mdir = self._materials_dir(uid, course_id)
@@ -926,13 +1018,17 @@ class SemesterPlugin(Plugin):
             return ""
 
         cid = raw.split(":", 1)[1].strip() if raw.startswith("class:") else raw
-        prep_ws = PhaseWorkspace(self.ctx.data_dir, cid, "prepare", user_id=uid)
+        scope = Scope(id=cid)
+        if not any(spec.scope == scope for spec in ctx.workspace.reads):
+            return ""
         records: list[dict[str, Any]] = []
         for stream, fname in (
             ("transcript", "transcript.jsonl"),
             ("visual", "visual.jsonl"),
         ):
-            for row in read_log(prep_ws.resolve(fname)):
+            for row in read_log(
+                ctx.workspace.path(fname, phase="prepare", scope=scope)
+            ):
                 if str(row.get("text") or "").strip():
                     records.append({**row, "stream": stream, "origin": cid})
         if records:
@@ -943,27 +1039,21 @@ class SemesterPlugin(Plugin):
                 windowed = [
                     r
                     for r in records
-                    if lo <= float(r.get("start") or 0.0) <= hi
-                    or lo <= float(r.get("end") or r.get("start") or 0.0) <= hi
+                    if float(r.get("start") or 0.0) <= hi
+                    and float(r.get("end") or r.get("start") or 0.0) >= lo
                 ]
-                if windowed:
-                    records = windowed
+                records = windowed
             return render(records)[:24000]
 
-        note_p = PhaseWorkspace(self.ctx.data_dir, cid, "note", user_id=uid).resolve(
-            "note_knowledge.md"
-        )
-        if note_p.is_file():
-            return note_p.read_text("utf-8")[:24000]
-        return ""
+        fallback = self._resolve_class_best_source(ctx, cid)
+        return fallback[1][:24000] if fallback else ""
 
     def _handle_recall_tool(self, context: dict[str, Any]) -> dict[str, Any]:
-        sid = str(context.get("session_id") or "")
-        base_sid = sid.removesuffix("-review")
+        sid = context.get("owner_session_id") or context["session_id"]
         with self._lock:
-            owner = self._session_courses.get(base_sid)
-        uid = owner[0] if owner else require_user_id()
-        course_id = owner[1] if owner else str(context.get("class_id") or "")
+            ctx = self._active_sessions.get(sid)
+        if ctx is None or ctx.user_id != require_user_id() or ctx.is_cancelled():
+            raise PermissionError("Inactive semester session")
 
         params = context.get("parameters") or {}
         source_id = str(params.get("source_id") or "").strip()
@@ -977,8 +1067,7 @@ class SemesterPlugin(Plugin):
             }
 
         raw_window = self._load_expanded_raw_window(
-            uid,
-            course_id,
+            ctx,
             source_id,
             float(start_sec) if start_sec is not None else None,
             float(end_sec) if end_sec is not None else None,
@@ -1001,7 +1090,7 @@ class SemesterPlugin(Plugin):
             f"## 展开的原始记录窗口\n\n{raw_window}"
         )
         answer = self._call_llm(
-            uid,
+            ctx,
             role="semester_recall",
             system_prompt=RECALL_SUBAGENT_SYSTEM_PROMPT,
             user_prompt=sub_prompt,
@@ -1064,10 +1153,13 @@ class SemesterPlugin(Plugin):
                     **({"review": review_cfg} if review_cfg else {}),
                 },
             )
-            self._active_sessions[session.id] = (ctx.user_id, course_id)
-            self._session_courses[session.id] = (ctx.user_id, course_id)
+            self._active_sessions[session.id] = ctx
 
-        remove_cancel = ctx.on_cancel(lambda: self.agent.cancel(session.id))
+        def cancel():
+            with user_context(ctx.user_id):
+                self.agent.cancel(session.id)
+
+        remove_cancel = ctx.on_cancel(cancel)
 
         def on_event(event):
             if ctx.is_cancelled():
@@ -1083,6 +1175,8 @@ class SemesterPlugin(Plugin):
 
         try:
             res = self.agent.run(session.id, prompt, on_event=on_event)
+            if ctx.is_cancelled() or self._closed:
+                raise RuntimeError("Semester review cancelled")
             if res.error:
                 raise RuntimeError(res.error)
             if review_cfg and not res.review_passed:
@@ -1095,16 +1189,16 @@ class SemesterPlugin(Plugin):
                 raise RuntimeError("The semester review agent produced no body text")
             self.ctx.events.emit(
                 "reader.updated",
+                user_id=ctx.user_id,
                 scope_kind="course",
                 course_id=course_id,
                 class_id=course_id,
             )
         finally:
             remove_cancel()
-            self.agent.close(session.id)
             with self._lock:
                 self._active_sessions.pop(session.id, None)
-                self._session_courses.pop(session.id, None)
+            self.agent.close(session.id)
 
     def status(self, course_id: str) -> dict[str, Any]:
         uid = require_user_id()
@@ -1124,19 +1218,13 @@ class SemesterPlugin(Plugin):
             "course_id": course_id,
             "has_published": published.is_file(),
             "phase": phase.model_dump() if phase else None,
-            "materials": self._read_manifest(uid, course_id),
+            "materials": self._read_manifest(uid, course_id)
+            if self.ctx.can("semester.material.read")
+            else [],
         }
 
     def stop(self, course_id: str) -> dict[str, Any]:
         uid = require_user_id()
-        with self._lock:
-            sids = [
-                sid
-                for sid, owner in self._active_sessions.items()
-                if owner == (uid, course_id)
-            ]
-        for sid in sids:
-            self.agent.cancel(sid)
         self.ctx.scheduler.cancel_phase(
             Scope(kind="course", id=course_id), "semester", user_id=uid
         )

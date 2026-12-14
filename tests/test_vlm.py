@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from core.context import user_context
 from plugins.vlm.fusion import fuse_frames
 from plugins.vlm.plugin import VideoFrame
 from plugins.vlm.prompts import (
@@ -131,6 +132,7 @@ class TestTrivialBoardText:
         ({"error": {"code": "other", "message": "Unknown error"}}, ""),
     ],
 )
+@user_context("student")
 def test_recognition_publishes_only_complete_nonblank_output(
     tmp_path, response, expected
 ):

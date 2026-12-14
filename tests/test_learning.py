@@ -45,6 +45,7 @@ def learning(tmp_path):
         plugin.teardown()
 
 
+@user_context("student")
 def test_learning_merge_edit_delete_and_reload(learning):
     service, plugin, _ = learning
     first = service.upsert("Binary Search", "unfamiliar", "Cannot derive the bounds")
@@ -70,6 +71,7 @@ def test_learning_merge_edit_delete_and_reload(learning):
         assert service.records() == other_records
 
 
+@user_context("student")
 def test_upsert_selects_first_normalized_topic_and_preserves_order(learning):
     _, plugin, _ = learning
     store = plugin.store
@@ -127,6 +129,7 @@ def test_vectors_follow_topic_changes_and_record_deletion(tmp_path):
         engine.dispose()
 
 
+@user_context("student")
 def test_vector_spaces_remain_independent_after_reopen(learning):
     _, plugin, _ = learning
     store = plugin.store
@@ -150,6 +153,7 @@ def test_vector_spaces_remain_independent_after_reopen(learning):
         assert store.indexed_records(space, generation) == [(record, bytes([index]))]
 
 
+@user_context("student")
 def test_rebuild_rejects_in_flight_search_results(learning):
     service, plugin, _ = learning
     record_id = service.upsert("Alpha", "understand", "A")["id"]
@@ -179,6 +183,7 @@ def test_rebuild_rejects_in_flight_search_results(learning):
         ("Topic", "understand", ""),
     ],
 )
+@user_context("student")
 def test_invalid_assessment_does_not_modify_store(learning, topic, level, evidence):
     service, _, _ = learning
     with pytest.raises(ValueError):
@@ -186,6 +191,7 @@ def test_invalid_assessment_does_not_modify_store(learning, topic, level, eviden
     assert service.records() == []
 
 
+@user_context("student")
 def test_keyword_search_is_case_insensitive_and_limited(learning):
     service, _, _ = learning
     service.upsert("Binary Search", "understand", "Loop invariant")
@@ -201,6 +207,7 @@ def test_keyword_search_is_case_insensitive_and_limited(learning):
     )
 
 
+@user_context("student")
 def test_vector_index_reuse_and_invalidation(learning, monkeypatch):
     service, plugin, settings = learning
     settings.set_many(
@@ -230,6 +237,7 @@ def test_vector_index_reuse_and_invalidation(learning, monkeypatch):
     assert calls[-1] == ["Alpha", "Beta"]
 
 
+@user_context("student")
 def test_embedding_failure_uses_explicit_keywords_only(learning, monkeypatch):
     service, plugin, settings = learning
     service.upsert("Alpha", "understand", "Evidence")
@@ -249,6 +257,7 @@ def test_embedding_failure_uses_explicit_keywords_only(learning, monkeypatch):
     assert service.search("query", keywords=["Alpha"])[0]["topic"] == "Alpha"
 
 
+@user_context("student")
 def test_exact_topic_outranks_evidence_match(learning):
     service, _, _ = learning
     service.upsert("Another topic", "understand", "Uses binary search")
@@ -256,6 +265,7 @@ def test_exact_topic_outranks_evidence_match(learning):
     assert service.search("binary search", limit=1)[0]["topic"] == "Binary Search"
 
 
+@user_context("student")
 def test_agent_can_search_and_record_supported_learning(learning):
     service, plugin, _ = learning
     agent = plugin.ctx.require("agent")
@@ -287,6 +297,7 @@ def test_agent_can_search_and_record_supported_learning(learning):
     assert [tool.name for tool in reviewer.tools] == ["learning_search"]
 
 
+@user_context("student")
 def test_embedding_space_mismatch_is_not_hidden_by_keywords(learning, monkeypatch):
     service, plugin, settings = learning
     service.upsert("Alpha", "understand", "Evidence")

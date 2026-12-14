@@ -37,12 +37,15 @@ class Catalog:
         self._lock = threading.RLock()
         self._users: dict[SJTUCatalog, int] = {}
         self._retired: set[SJTUCatalog] = set()
+        self._closed = False
 
     def _cached(
         self, key: tuple[Any, ...], ttl: float, loader: Callable[[SJTUCatalog], T]
     ) -> T:
         now = time.monotonic()
         with self._lock:
+            if self._closed:
+                raise InputError("The catalog is closed.")
             hit = self._cache.get(key)
             if hit is not None and now - hit[0] < ttl:
                 return hit[1]
@@ -118,6 +121,11 @@ class Catalog:
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
+        self.reset()
+
+    def reset(self) -> None:
+        with self._lock:
             cat, self._sjt_cat = self._sjt_cat, None
             self._cache.clear()
             if cat is not None and self._users.get(cat, 0):
@@ -125,6 +133,3 @@ class Catalog:
                 cat = None
         if cat is not None:
             cat.close()
-
-    def reset(self) -> None:
-        self.close()

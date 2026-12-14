@@ -42,7 +42,7 @@ class Consumer(Plugin):
 
 def test_topological_order_and_services(tmp_path) -> None:
     log: list[str] = []
-    cfg = load_config(data_dir=tmp_path)
+    cfg = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
     runtime = build_runtime(cfg, plugins=[Consumer(log), Recorder(log)])
     runtime.start()
     try:
@@ -67,7 +67,7 @@ def test_cycle_is_rejected(tmp_path) -> None:
         id = "b"
         requires = ("a",)
 
-    cfg = load_config(data_dir=tmp_path)
+    cfg = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
     runtime = build_runtime(cfg, plugins=[A(log), B(log)])
     with pytest.raises(PluginError):
         runtime.plugins.load()
@@ -80,7 +80,7 @@ def test_missing_dependency_is_rejected(tmp_path) -> None:
         id = "a"
         requires = ("nope",)
 
-    cfg = load_config(data_dir=tmp_path)
+    cfg = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
     runtime = build_runtime(cfg, plugins=[A(log)])
     with pytest.raises(PluginError):
         runtime.plugins.load()
@@ -97,7 +97,7 @@ def test_setup_failure_rolls_back(tmp_path) -> None:
             self.log.append("setup:bad")
             raise RuntimeError("boom")
 
-    cfg = load_config(data_dir=tmp_path)
+    cfg = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
     runtime = build_runtime(cfg, plugins=[Recorder(log), Bad(log)])
     with pytest.raises(PluginError):
         runtime.start()
@@ -107,7 +107,7 @@ def test_setup_failure_rolls_back(tmp_path) -> None:
 
 def test_duplicate_plugin_id_rejected(tmp_path) -> None:
     log: list[str] = []
-    cfg = load_config(data_dir=tmp_path)
+    cfg = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
     runtime = build_runtime(cfg, plugins=[Recorder(log)])
     with pytest.raises(PluginError):
         runtime.add_plugin(Recorder(log))

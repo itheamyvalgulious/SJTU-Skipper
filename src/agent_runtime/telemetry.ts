@@ -32,7 +32,7 @@ export function configureTelemetry(config: TelemetryConfig): Promise<void> {
   const applyConfiguration = async () => {
     await shutdownProviders();
     if (!config.enabled || !config.endpoint.trim()) return;
-    const baseUrl = config.endpoint.replace(/\/+$/, "");
+    const baseUrl = config.endpoint.trim().replace(/\/+$/, "");
     const resource = resourceFromAttributes({ "service.name": config.service_name });
     if (config.traces) {
       traceProvider = new TracerProvider({
@@ -115,6 +115,12 @@ export function hasModelPricing(model: Model<Api>): boolean {
   );
 }
 
+// Personal provider IDs contain the user ID. Only spans can identify the user.
+function metricProvider(provider: string, userId?: string | null): string {
+  const prefix = `u${userId}_`;
+  return userId && provider.startsWith(prefix) ? provider.slice(prefix.length) : provider;
+}
+
 export function createSessionTelemetry(options: {
   sessionId: string;
   role: string;
@@ -144,7 +150,7 @@ export function createSessionTelemetry(options: {
       const metricAttributes = {
         ...metricBaseAttributes,
         "gen_ai.operation.name": event.operation,
-        "gen_ai.provider.name": event.provider,
+        "gen_ai.provider.name": event.provider && metricProvider(event.provider, options.userId),
         "gen_ai.request.model": event.model,
       };
       const tokens = meter.createHistogram("gen_ai.client.token.usage", { unit: "{token}" });
@@ -181,7 +187,7 @@ export function recordModelCall(options: {
   const { message } = options;
   const baseAttrs = {
     "gen_ai.operation.name": options.operation,
-    "gen_ai.provider.name": message.provider,
+    "gen_ai.provider.name": metricProvider(message.provider, options.userId),
     "gen_ai.request.model": options.requestedModel,
     "sjtu_skipper.role": options.role,
     ...(options.classId !== null ? { "sjtu_skipper.class_id": options.classId } : {}),

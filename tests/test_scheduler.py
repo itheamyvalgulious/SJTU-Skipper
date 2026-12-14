@@ -372,16 +372,23 @@ def test_workspace_skips_symlinks_in_directory_inputs(tmp_path: Path) -> None:
     (graphs / "alias.tex").symlink_to("nested/real.tex")
     (graphs / "linked-dir").symlink_to("nested")
     shared.resolve("linked-root").symlink_to("tikz-graphs")
-    reads = (
-        FileSpec(phase="note", path="tikz-graphs"),
-        FileSpec(phase="note", path="linked-root"),
-    )
+    reads = (FileSpec(phase="note", path="tikz-graphs"),)
 
     with StepWorkspace(tmp_path, "class", "note", "write", reads=reads) as ws:
         staged = ws.path("tikz-graphs")
         assert (staged / "nested" / "real.tex").read_bytes() == b"source"
         assert {child.name for child in staged.iterdir()} == {"nested"}
-        assert not ws.path("linked-root").exists()
+    with (
+        pytest.raises(ValueError),
+        StepWorkspace(
+            tmp_path,
+            "class",
+            "note",
+            "write",
+            reads=(FileSpec(phase="note", path="linked-root"),),
+        ),
+    ):
+        pass
 
 
 @user_context("u-alice")

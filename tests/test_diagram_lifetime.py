@@ -3,12 +3,14 @@ from types import SimpleNamespace
 import pytest
 
 from core.agent_types import AgentEvent, AgentEventType
+from core.context import user_context
 from core.scheduler import GroupChannel, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
 from plugins.notes import diagrams, frames
 from plugins.notes.prompts import NOTE_HEADERS
 
 
+@user_context("student")
 def test_preview_lifetime(note_env, tmp_path, monkeypatch):
     pipeline, ctx, agent, _ = note_env
     recording = tmp_path / "demo.mp4"
@@ -44,7 +46,7 @@ def test_preview_lifetime(note_env, tmp_path, monkeypatch):
     snapshot = tmp_path / "snapshot.tex"
     groups, _ = pipeline._plan("demo")
     step = groups[-1].steps[0]
-    published = tmp_path / "users/default/classes/demo/phases/note"
+    published = tmp_path / "users/student/classes/demo/phases/note"
     published.mkdir(parents=True)
     (published / "lecture_source.md").write_text("x")
 

@@ -17,7 +17,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
-from config import AppConfig
+from config import AppConfig, load_config
 from core.runtime import build_runtime
 from plugins.llm_core.plugin import LLMPlugin
 from plugins.settings import SettingsPlugin
@@ -148,8 +148,8 @@ telemetry:
     )
 
     runtime = build_runtime(
-        AppConfig(data_dir=tmp_path / "data"),
-        plugins=[SettingsPlugin(), TelemetryPlugin(config_file=yaml_file)],
+        load_config(data_dir=tmp_path / "data", config_file=yaml_file),
+        plugins=[SettingsPlugin(), TelemetryPlugin()],
     )
     runtime.start()
     try:

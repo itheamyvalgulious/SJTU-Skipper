@@ -23,13 +23,14 @@ process.env.PI_CODING_AGENT_DIR = root;
 // SDK imports read environment settings. Load them only after environment isolation.
 const [
   { Runtime },
-  { IpcResponseType, credentialsSchema },
+  { IpcResponseType, runtimeBootstrapSchema, validate },
   { configureTelemetry, shutdownTelemetry },
 ] = await Promise.all([import("./runtime"), import("./schemas"), import("./telemetry")]);
-const bootstrap = JSON.parse(
-  await readFile(path.join(root, "bootstrap.json"), "utf8"),
-) as RuntimeBootstrap;
-bootstrap.credentials = credentialsSchema.assert(bootstrap.credentials);
+const bootstrap: RuntimeBootstrap = validate(
+  runtimeBootstrapSchema,
+  JSON.parse(await readFile(path.join(root, "bootstrap.json"), "utf8")),
+  "runtime bootstrap",
+);
 if (bootstrap.telemetry) await configureTelemetry(bootstrap.telemetry);
 type RuntimeFrame =
   | ({ type: "callback"; id: string } & CallbackRequest)

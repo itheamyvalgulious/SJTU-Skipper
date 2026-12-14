@@ -97,6 +97,11 @@ def _norm_topic(topic: str) -> str:
     return " ".join(topic.lower().split())
 
 
+def _validate_id(record_id: int) -> None:
+    if type(record_id) is not int or not 1 <= record_id < 1 << 63:
+        raise LearningError("记录 ID 无效．")
+
+
 class LearningStore:
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -119,6 +124,7 @@ class LearningStore:
 
     @staticmethod
     def _find(session: Session, record_id: int) -> _AssessmentRow:
+        _validate_id(record_id)
         row = session.get(_AssessmentRow, record_id)
         if row is None:
             raise LearningError("学情记录已删除．")
@@ -177,6 +183,7 @@ class LearningStore:
             return record_id, False
 
     def remove(self, record_id: int) -> None:
+        _validate_id(record_id)
         with self._lock, transaction(self._get_engine(), write=True) as session:
             removal = (
                 delete(_AssessmentRow)

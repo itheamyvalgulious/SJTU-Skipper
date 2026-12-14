@@ -12,6 +12,7 @@ def _persistent_files(tmp_path):
     return {f for f in tmp_path.rglob("*") if not f.name.endswith(("-wal", "-shm"))}
 
 
+@user_context("writer")
 def test_agent_step_log_exists_only_until_close(tmp_path):
     final_block = {
         "id": "text-1",
@@ -74,6 +75,7 @@ def test_agent_step_log_exists_only_until_close(tmp_path):
         runtime.stop()
 
 
+@user_context("writer")
 def test_same_step_sessions_are_independent(tmp_path):
     def script(sdk, params):
         yield {

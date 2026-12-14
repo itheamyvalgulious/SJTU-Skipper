@@ -133,6 +133,8 @@ class MediaDownloader:
     ) -> DownloadHandle:
         from .media_cache import MediaCache
 
+        if stop_event is not None and stop_event.is_set():
+            raise OSError("cancelled")
         dest = Path(dest)
         # A recording is renamed from ``.part`` to ``dest`` only after every
         # byte arrived.  Reuse it instead of downloading the same class again
@@ -206,9 +208,9 @@ class DownloadHandle:
             return DownloadResult(
                 None, self._cache.progress.received, False, self._cache.error
             )
-        if not self.path.exists():
+        if not self._cache.published:
             return DownloadResult(None, 0, False, "cancelled")
-        return DownloadResult(self.path, self.path.stat().st_size, True)
+        return DownloadResult(self.path, self._cache.total, True)
 
     def close(self) -> None:
         if self._cache is not None:

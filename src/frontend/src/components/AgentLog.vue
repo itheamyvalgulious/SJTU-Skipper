@@ -212,7 +212,7 @@ async function sendMessage() {
     if (sequence === submission && id === props.sessionId) busy.value = false;
   }
 }
-const { schedule } = useViewUpdates(
+const { schedule, active } = useViewUpdates(
   refresh,
   (event) => event.type === "agent.log.updated" && event.payload.session_id === props.sessionId,
 );
@@ -221,7 +221,7 @@ watch(
   () => {
     clearSession();
     selectedAgentId.value = props.agentId ?? props.sessionId;
-    void refresh();
+    if (active.value) void refresh();
   },
   { immediate: true },
 );

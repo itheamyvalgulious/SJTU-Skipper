@@ -49,6 +49,7 @@ function moveDrag(event: PointerEvent): void {
   const pages = appStore.state.openPages;
   const from = pages.findIndex((page) => page.id === draggedId.value);
   const to = pages.findIndex((page) => page.id === target.dataset.pageId);
+  if (from < 0 || to < 0) return;
   const rect = target.getBoundingClientRect();
   const insertion = to + (event.clientX >= rect.x + rect.width / 2 ? 1 : 0);
   const destination = insertion - (from < insertion ? 1 : 0);
@@ -66,7 +67,8 @@ function finishDrag(event: PointerEvent): void {
 }
 
 function selectPage(id: string): void {
-  if (!moved) appStore.state.activePageId = id;
+  if (!moved && appStore.state.openPages.some((page) => page.id === id))
+    appStore.state.activePageId = id;
 }
 
 function handleCloseCurrent(): void {

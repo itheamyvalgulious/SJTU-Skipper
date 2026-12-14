@@ -43,6 +43,9 @@ watch(
 );
 
 async function run(action: "load" | "roles" | "credits") {
+  if (busy.value || !appStore.can("admin.users.read")) return;
+  if (action === "roles" && !canAssign.value) return;
+  if (action === "credits" && !appStore.can("admin.credits.adjust")) return;
   busy.value = true;
   error.value = notice.value = "";
   try {
@@ -71,7 +74,8 @@ async function run(action: "load" | "roles" | "credits") {
       notice.value = `用户 #${target.id} 余额：STT ${result.credits.stt} 秒，LLM ${result.credits.llm}`;
     }
     ++recordsRevision.value;
-    if (action !== "load") await appStore.loadBootstrap();
+    if (action === "credits" && target?.id === appStore.state.user?.id)
+      await appStore.refreshQuota();
   } catch (cause) {
     error.value = String(cause);
   } finally {

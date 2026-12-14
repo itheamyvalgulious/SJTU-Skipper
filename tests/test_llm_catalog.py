@@ -370,7 +370,7 @@ def test_configuration_preserves_complete_definitions(catalog):
     assert saved["roles"]["compaction"] == saved["roles"]["note_writer"]
     assert catalog._runtime().calls[-2:] == [
         (IPCMethod.CONFIGURE, definitions),
-        (IPCMethod.CATALOG, {}),
+        (IPCMethod.CATALOG, {"editing": True}),
     ]
     catalog.set_provider("lecture", headers={"X-Route": "updated"})
     expected = deepcopy(definitions)

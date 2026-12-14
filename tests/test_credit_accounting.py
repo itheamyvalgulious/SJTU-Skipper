@@ -417,11 +417,12 @@ def test_platform_charges_and_exemptions(tmp_path: Path, monkeypatch) -> None:
             stt_plugin.run_stt_chunk(ctx, 10.0, 25.0)
         assert rt.quota.get_balance("stt", uid) == 90
 
-        # 3. BYOK STT (user sets stt.api_key or cloud provider) -> deducts 0 seconds!
         should_fail_stt = False
         with user_context(uid):
             settings.set("stt.api_key", "user-own-stt-key")
-            assert stt_plugin.is_byok() is True
+            assert not stt_plugin.is_byok()
+            settings.set("stt.use_personal", True)
+            assert stt_plugin.is_byok()
             with StepWorkspace(
                 tmp_path, "lec1", "prepare", "stt_0002", user_id=uid
             ) as ws:
@@ -439,6 +440,13 @@ def test_platform_charges_and_exemptions(tmp_path: Path, monkeypatch) -> None:
                     CancellationEvent(),
                 )
                 stt_plugin.run_stt_chunk(ctx, 25.0, 37.0)
+            settings.set("stt.use_personal", False)
+            assert not stt_plugin.is_byok()
+            assert settings.get("stt.api_key") == "user-own-stt-key"
+            settings.set("stt.provider", "google")
+            assert not stt_plugin.is_byok()
+            settings.set("stt.use_personal", True)
+            assert stt_plugin.is_byok()
         assert rt.quota.get_balance("stt", uid) == 90
 
         # 4. VLM call succeeds -> deducts 150 llm credits (500 -> 350); failed VLM call deducts 0!
@@ -564,7 +572,8 @@ def test_exhausted_stt_produces_visual_notes(tmp_path: Path, monkeypatch) -> Non
 
         import subprocess
 
-        local_mp4 = tmp_path / "lecture_with_audio.mp4"
+        local_mp4 = tmp_path / "users" / uid / "uploads" / "lecture_with_audio.mp4"
+        local_mp4.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             [
                 "ffmpeg",

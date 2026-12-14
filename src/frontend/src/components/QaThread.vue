@@ -41,6 +41,8 @@ const error = ref("");
 async function action(id: string, type: "collapse" | "delete", collapsed?: boolean): Promise<void> {
   if (!appStore.can("ask.question.read")) return;
   if (!appStore.can(type === "collapse" ? "ask.question.collapse" : "ask.question.delete")) return;
+  if (busy.value !== null) return;
+  error.value = "";
   busy.value = id;
   try {
     const url = `/api/ask/${encodeURIComponent(props.classId)}/${encodeURIComponent(id)}`;
@@ -73,7 +75,7 @@ async function action(id: string, type: "collapse" | "delete", collapsed?: boole
           v-if="appStore.can('ask.question.collapse')"
           variant="text"
           type="button"
-          :disabled="busy === item.id"
+          :disabled="busy !== null"
           :icon="item.collapsed ? ChevronDown : ChevronUp"
           icon-only
           :aria-label="item.collapsed ? '展开回答' : '收起回答'"
@@ -84,7 +86,7 @@ async function action(id: string, type: "collapse" | "delete", collapsed?: boole
           v-if="appStore.can('ask.question.delete')"
           variant="text"
           type="button"
-          :disabled="busy === item.id"
+          :disabled="busy !== null"
           :icon="Trash2"
           @click.stop="action(item.id, 'delete')"
         >

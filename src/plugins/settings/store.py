@@ -24,7 +24,6 @@ from typing import Any, Literal
 
 from config import AppConfig
 from core.context import require_user_id, validate_user_id
-from core.role_config import save_section
 from core.settings_spec import SettingsSpec
 
 logger = logging.getLogger("lecture_agent.plugins.settings")
@@ -255,17 +254,13 @@ class SettingsService:
         store: SettingsStore | UserSettingsStoreRegistry,
         *,
         config: AppConfig | None = None,
-        user_defaults: Mapping[str, Any] | None = None,
         emit: Callable[..., Any] | None = None,
         logger_: logging.Logger | None = None,
-        seed_env: bool = True,
     ) -> None:
         self._store = store
         self._emit = emit
         self._logger = logger_ or logger
-        self._seed_env = seed_env
         self._config = config or AppConfig()
-        self._user_defaults: dict[str, Any] = dict(user_defaults or {})
         self._specs: dict[str, SettingsSpec] = {}
         self._owners: dict[str, str] = {}
         self._listeners: list[Listener] = []
@@ -399,10 +394,11 @@ class SettingsService:
             self._config.server_settings[spec.key] = spec.coerce(
                 self._config.server_settings[spec.key]
             )
-        defaults_map = self._user_defaults if spec.scope == "user" else {}
-        if spec.key in defaults_map:
+        if spec.scope == "user" and spec.key in self._config.user_defaults:
             try:
-                spec = replace(spec, default=spec.coerce(defaults_map[spec.key]))
+                spec = replace(
+                    spec, default=spec.coerce(self._config.user_defaults[spec.key])
+                )
             except (TypeError, ValueError):
                 self._logger.warning(
                     "ignoring invalid %s default from config.yaml", spec.key
@@ -411,11 +407,8 @@ class SettingsService:
             self._specs[spec.key] = spec
             if plugin_id:
                 self._owners[spec.key] = plugin_id
-        # Seed environment-backed settings only for single-file stores (not shared multi-user registries,
-        # where per-user secrets like CANVAS_TOKEN must never leak across accounts).
         if (
-            self._seed_env
-            and not isinstance(self._store, UserSettingsStoreRegistry)
+            not isinstance(self._store, UserSettingsStoreRegistry)
             and spec.env
             and not self._store.has(spec.key)
         ):
@@ -477,7 +470,7 @@ class SettingsService:
         return spec.default if spec is not None else None
 
     def set(self, key: str, value: Any) -> Any:
-        return self.set_many({key: value}).get(key, value)
+        return self.set_many({key: value})[key]
 
     def set_many(
         self,
@@ -538,8 +531,7 @@ class SettingsService:
                     else:
                         updated[key] = value
                 if updated != self._config.server_settings:
-                    save_section(self._config, "server_settings", updated)
-                    self._config.server_settings = updated
+                    self._config.save_section("server_settings", updated)
 
         combined = {**pending_user, **pending_server}
         for key, new in combined.items():

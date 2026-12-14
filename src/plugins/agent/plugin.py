@@ -219,7 +219,7 @@ class AgentService:
                 if child:
                     session = self._sessions.get(child[1])
                     address = child[2]
-            if session is None:
+            if session is None or session.cancelled.is_set():
                 raise KeyError(f"Extension callback session is not live: {session_id}")
             if address == "review":
                 if not session.meta.get("review"):
@@ -352,8 +352,8 @@ class AgentService:
             system_prompt=prompt,
             workspace=ws,
             tools=names,
-            compaction=dict(compaction or {}),
-            meta=dict(meta or {}),
+            compaction=copy.deepcopy(dict(compaction or {})),
+            meta=copy.deepcopy(dict(meta or {})),
             student_source=student_source,
             class_id=class_id,
             scope_kind=scope_kind,
@@ -389,13 +389,17 @@ class AgentService:
     def compact(self, session_id: str) -> dict[str, Any]:
         if not session_id:
             return {"ok": False, "reason": "session is required"}
-        if self._session(session_id) is None:
+        session = self._session(session_id)
+        if session is None or session.cancelled.is_set() or not session.runtime_ready:
             return {"ok": False, "reason": "agent session is not live"}
+        if not session.lock.acquire(blocking=False):
+            return {"ok": False, "reason": "Session is busy"}
         try:
-            result = self._runtime.call(IPCMethod.COMPACT, session_id=session_id)
-            return result if isinstance(result, dict) else {"ok": True}
+            return self._runtime.call(IPCMethod.COMPACT, session_id=session_id)
         except (RuntimeError, OSError, ValueError) as exc:
             return {"ok": False, "reason": str(exc)}
+        finally:
+            session.lock.release()
 
     def message(self, session_id: str, message: str) -> dict[str, Any]:
         if not session_id or not message.strip():
@@ -535,9 +539,13 @@ class AgentService:
                 if session.cancelled.is_set():
                     raise RuntimeError("Agent run cancelled")
                 if not session.runtime_ready:
+                    # The runtime can retain the failed conversation under the same ID.
+                    self._runtime.call(IPCMethod.CLOSE_SESSION, session_id=session_id)
                     self._create_runtime_session(session)
                 session.step = 0
                 self._emit(AgentEventType.RUN_STARTED, session, 0, on_event)
+                if session.cancelled.is_set():
+                    raise RuntimeError("Agent run cancelled")
                 completed = False
                 for frame in self._runtime.stream(
                     IPCMethod.RUN,
@@ -634,6 +642,8 @@ class AgentService:
                     raise RuntimeError("Agent runtime ended without a result")
                 if session.cancelled.is_set():
                     result.error = "Agent run cancelled"
+                    result.finish_reason = FinishReason.ABORTED
+                    result.review_passed = False
                 elif manual_quota and not result.error:
                     quota.charge_llm_usage(
                         user_id=session.user_id,
@@ -652,7 +662,13 @@ class AgentService:
                     "Agent cancellation failed for %s", session_id
                 )
             session.runtime_ready = False
-            result.error = str(exc)
+            result.error = str(exc) or type(exc).__name__
+            result.finish_reason = (
+                FinishReason.ABORTED
+                if session.cancelled.is_set()
+                else FinishReason.ERROR
+            )
+            result.review_passed = False
         finally:
             try:
                 with user_context(session.user_id):
@@ -729,6 +745,7 @@ class AgentPlugin(Plugin):
         for evt_name, evt_desc in [
             (AgentEventType.RUN_STARTED, "Agent run started"),
             (AgentEventType.RUN_READY, "Agent run accepts messages"),
+            (AgentEventType.EXECUTION, "Agent execution updated"),
             (AgentEventType.DELTA, "Streaming text delta"),
             (AgentEventType.REASONING, "Streaming reasoning delta"),
             (AgentEventType.MESSAGE, "Assistant message received"),
@@ -757,5 +774,7 @@ class AgentPlugin(Plugin):
                         )
             with self.service._lock:
                 self.service._logs.clear()
+            if self.service._callbacks_ready:
+                self.service._runtime.set_callback_handler(None)
         self.service = None
         self.ctx = None

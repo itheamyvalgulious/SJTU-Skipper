@@ -54,7 +54,6 @@ __all__ = [
     "EventType",
     "FileSpec",
     "GroupChannel",
-    "LLMProxy",
     "MediaKind",
     "MetaRegistry",
     "PhaseKey",
@@ -65,7 +64,6 @@ __all__ = [
     "PluginManager",
     "PoolDefinition",
     "ProcessingMode",
-    "Runtime",
     "SchedulerEngine",
     "SchedulerStateSnapshot",
     "ServiceError",
@@ -80,6 +78,5 @@ __all__ = [
     "StepWorkspace",
     "Subscription",
     "TaskState",
-    "build_runtime",
     "resolve_plugin_spec",
 ]

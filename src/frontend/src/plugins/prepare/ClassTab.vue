@@ -6,7 +6,7 @@ import type { SettingsResponse, StartClassRequest } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
 import AppFormField from "../../components/AppFormField.vue";
 import AppPanel from "../../components/AppPanel.vue";
-import { useViewUpdates } from "../../core/viewUpdates";
+import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 import PrepareProgress from "./PrepareProgress.vue";
 
@@ -16,10 +16,19 @@ const error = ref("");
 const autoNote = ref(true);
 const chunksEnabled = ref<boolean | null>(null);
 const savingChunks = ref(false);
+const beginSettings = useLatestRequest();
 async function loadChunkSetting(): Promise<void> {
   if (!appStore.can("settings.personal.read") || !appStore.can("notes.generate")) return;
-  const settings = await requestJson<SettingsResponse>("GET", "/api/settings");
-  chunksEnabled.value = (settings.values["notes.chunks_enabled"] as boolean | undefined) ?? null;
+  if (savingChunks.value) return;
+  const current = beginSettings();
+  try {
+    const settings = await requestJson<SettingsResponse>("GET", "/api/settings");
+    if (current())
+      chunksEnabled.value =
+        (settings.values["notes.chunks_enabled"] as boolean | undefined) ?? null;
+  } catch (cause) {
+    if (current()) appStore.toast(cause instanceof Error ? cause.message : String(cause), "error");
+  }
 }
 async function setChunksEnabled(event: Event): Promise<void> {
   if (
@@ -28,6 +37,8 @@ async function setChunksEnabled(event: Event): Promise<void> {
     !appStore.can("notes.generate")
   )
     return;
+  if (savingChunks.value) return;
+  const current = beginSettings();
   savingChunks.value = true;
   try {
     const settings = await requestJson<SettingsResponse>("PUT", "/api/settings", {
@@ -35,6 +46,7 @@ async function setChunksEnabled(event: Event): Promise<void> {
     });
     chunksEnabled.value = settings.values["notes.chunks_enabled"] as boolean;
   } catch (cause) {
+    if (!current()) return;
     appStore.toast(cause instanceof Error ? cause.message : String(cause), "error");
     (event.target as HTMLInputElement).checked = chunksEnabled.value === true;
   } finally {
@@ -42,6 +54,8 @@ async function setChunksEnabled(event: Event): Promise<void> {
   }
 }
 const classId = computed(() => appStore.state.selectedClassId);
+const beginRead = useLatestRequest(classId);
+const beginAction = useLatestRequest(classId);
 const title = computed(
   () => selection.value?.title ?? String(prepare.value?.meta.title ?? classId.value),
 );
@@ -49,13 +63,17 @@ const prepare = computed(() =>
   !appStore.can("scheduler.state.read")
     ? undefined
     : appStore.state.schedulerState.phases.find(
-        (phase) => phase.class_id === classId.value && phase.phase === "prepare",
+        (phase) =>
+          phase.scope.kind === "class" &&
+          phase.scope.id === classId.value &&
+          phase.phase === "prepare",
       ),
 );
 const running = computed(() => !!prepare.value && prepare.value.state !== "completed");
 async function load(): Promise<void> {
   if (!appStore.can("input.course.read")) return;
   const id = classId.value;
+  const current = beginRead();
   selection.value = null;
   error.value = "";
   if (!id) return;
@@ -64,9 +82,9 @@ async function load(): Promise<void> {
       "GET",
       `/api/input/classes/${encodeURIComponent(id)}?resolve_media=false`,
     );
-    if (id === classId.value) selection.value = result;
+    if (current()) selection.value = result;
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
 function openClass(): void {
@@ -80,6 +98,8 @@ function openClass(): void {
 }
 async function cancel(): Promise<void> {
   if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.phase.cancel")) return;
+  if (busy.value || !classId.value) return;
+  const current = beginAction();
   busy.value = true;
   try {
     await requestJson(
@@ -87,31 +107,33 @@ async function cancel(): Promise<void> {
       `/api/scheduler/phases/${encodeURIComponent(classId.value)}/prepare/cancel`,
     );
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (current()) busy.value = false;
   }
 }
 async function start(): Promise<void> {
   if (!appStore.can("prepare.run")) return;
-  if (!classId.value) return;
+  if (busy.value || !classId.value) return;
+  const current = beginAction();
   busy.value = true;
   error.value = "";
   try {
     await requestJson("POST", `/api/prepare/classes/${encodeURIComponent(classId.value)}/start`, {
       auto_note: appStore.can("notes.generate") && autoNote.value,
     } satisfies StartClassRequest);
-    if (!appStore.can("scheduler.state.read")) return;
-    appStore.state.schedulerState = await requestJson("GET", "/api/scheduler/state");
+    if (!current() || !appStore.can("scheduler.state.read")) return;
+    await appStore.refreshScheduler();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (current()) busy.value = false;
   }
 }
 async function clearPrepare(): Promise<void> {
   if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.output.clear")) return;
-  if (!classId.value) return;
+  if (busy.value || !classId.value) return;
+  const current = beginAction();
   busy.value = true;
   error.value = "";
   try {
@@ -120,18 +142,19 @@ async function clearPrepare(): Promise<void> {
       `/api/scheduler/classes/${encodeURIComponent(classId.value)}/phases/prepare/output`,
     );
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (current()) busy.value = false;
   }
 }
-const { schedule } = useViewUpdates(load, () => false);
-watch(classId, schedule, { immediate: true });
-const { schedule: scheduleChunkSetting } = useViewUpdates(
-  loadChunkSetting,
-  (event) => event.type === "settings.updated",
-);
-scheduleChunkSetting();
+const { invalidate } = useViewUpdates(load, () => false);
+watch(classId, () => {
+  selection.value = null;
+  busy.value = false;
+  error.value = "";
+  invalidate();
+});
+useViewUpdates(loadChunkSetting, (event) => event.type === "settings.updated");
 </script>
 
 <template>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from "vue";
+import { computed, onBeforeUnmount, shallowRef, watch } from "vue";
 import type { DocEntry } from "../../api/schemas";
 import AppPanel from "../../components/AppPanel.vue";
 import { headings, parseMarkdown } from "../../components/markdown";
-import { useViewUpdates } from "../../core/viewUpdates";
+import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 import {
   documentGroupKey,
@@ -28,12 +28,13 @@ const toc = computed(() =>
 let markdown = "";
 async function refresh() {
   if (!appStore.can("reader.document.read")) return;
+  const current = beginRead();
   const id = source.value;
   if (!id) return;
   try {
     const { documents } = await fetchDocuments(id);
     if (!appStore.can("reader.document.read")) return;
-    if (id !== source.value) return;
+    if (!current()) return;
     const doc = preferredDocument(groupDocuments(documents));
     if (!doc) {
       fallback.value = undefined;
@@ -41,11 +42,7 @@ async function refresh() {
       return;
     }
     const result = await fetchContent(id, doc);
-    if (
-      id !== source.value ||
-      (doc.key === fallback.value?.doc.key && markdown === result.markdown)
-    )
-      return;
+    if (!current() || (doc.key === fallback.value?.doc.key && markdown === result.markdown)) return;
     markdown = result.markdown;
     fallback.value = {
       doc,
@@ -54,29 +51,33 @@ async function refresh() {
       ),
     };
   } catch (error) {
-    if (id === source.value) {
+    if (current()) {
       fallback.value = undefined;
       appStore.toast(error instanceof Error ? error.message : String(error), "error");
     }
   }
 }
-const { schedule, active } = useViewUpdates(
+const { invalidate, active } = useViewUpdates(
   refresh,
   (event) =>
     (event.type === "reader.updated" || event.type === "scheduler.updated") &&
     !!source.value &&
     (!event.payload.class_id || event.payload.class_id === source.value),
 );
+const beginRead = useLatestRequest(source, active);
 watch(
   [source, active],
   () => {
     fallback.value = undefined;
     markdown = "";
-    if (source.value) schedule();
+    invalidate();
   },
   { immediate: true },
 );
+let stopJump: (() => void) | undefined;
+onBeforeUnmount(() => stopJump?.());
 function jump(id: string) {
+  stopJump?.();
   const selected = fallback.value;
   if (!selected) {
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -84,11 +85,11 @@ function jump(id: string) {
   }
   openDocument(source.value, selected.doc);
   const pageId = appStore.state.activePageId;
-  const stop = watch(
+  stopJump = watch(
     [appStore.activePage, activeToc],
     () => {
       if (appStore.state.activePageId !== pageId) {
-        stop();
+        stopJump?.();
         return;
       }
       if (activeToc.value?.pageId !== pageId || !activeToc.value.items.length) return;

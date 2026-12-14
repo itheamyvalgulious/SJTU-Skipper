@@ -4,6 +4,7 @@ import pytest
 from test_agent import CallbackRuntime, StubLLMPlugin
 
 from config import load_config
+from core.context import user_context
 from core.runtime import build_runtime
 from plugins.agent import AgentPlugin
 from plugins.preference import PreferencePlugin
@@ -21,14 +22,15 @@ def services(tmp_path):
     def start():
         sdk = CallbackRuntime()
         runtime = build_runtime(
-            load_config(data_dir=tmp_path),
+            load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml"),
             llm=sdk,
             plugins=[StubLLMPlugin(), AgentPlugin(), PreferencePlugin()],
         )
         runtime.start()
         return runtime, runtime.services.require("agent"), sdk
 
-    return start
+    with user_context("preference-user"):
+        yield start
 
 
 def request(sdk, session, kind, name, arguments):

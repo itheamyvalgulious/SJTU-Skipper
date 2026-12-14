@@ -70,11 +70,23 @@ def user_scope_dir(
     scope_id: str,
     user_id: str | None = None,
 ) -> Path:
+    validate_scope_id(scope_id)
     if scope_kind == "class":
         return user_classes_dir(data_dir, user_id) / scope_id
     if scope_kind == "course":
         return user_courses_dir(data_dir, user_id) / scope_id
     raise ValueError(f"Unsupported scope kind: {scope_kind!r}")
+
+
+def validate_scope_id(scope_id: str) -> str:
+    if (
+        not isinstance(scope_id, str)
+        or not scope_id
+        or scope_id in {".", ".."}
+        or any(char in scope_id for char in ("/", "\\", "\0"))
+    ):
+        raise ValueError("Invalid scope ID")
+    return scope_id
 
 
 def runtime_shared_dir(data_dir: Path) -> Path:
@@ -94,5 +106,6 @@ __all__ = [
     "user_root_dir",
     "user_scope_dir",
     "user_settings_path",
+    "validate_scope_id",
     "validate_user_id",
 ]

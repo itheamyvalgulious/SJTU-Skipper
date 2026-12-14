@@ -18,7 +18,7 @@ const plugin: FrontendPlugin = {
       permissions: ["manim_video.lecture.read"],
       id: "manim.debug",
       title: "打开 Manim 视频",
-      description: "从已发布讲义生成精简视频。",
+      description: "从已发布讲义生成精简视频．",
       icon: Film,
       run: () =>
         appStore.openPage({

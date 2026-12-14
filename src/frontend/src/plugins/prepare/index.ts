@@ -33,7 +33,7 @@ const plugin: FrontendPlugin = {
       id: "prepare.manual",
       title: "远程 URL 视频",
       icon: Play,
-      description: "从远程 URL 或媒体地址打开课程视频．",
+      description: "从 HTTP 或 HTTPS 地址打开课次视频．",
       run: () =>
         appStore.openPage({
           id: "manual-play",

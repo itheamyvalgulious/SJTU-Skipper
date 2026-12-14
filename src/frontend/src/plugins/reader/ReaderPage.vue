@@ -8,7 +8,7 @@ import AppSelect from "../../components/AppSelect.vue";
 import MarkdownView from "../../components/MarkdownView.vue";
 import QaThread from "../../components/QaThread.vue";
 import { selectionActions } from "../../core/pluginRegistry";
-import { useViewUpdates } from "../../core/viewUpdates";
+import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 import {
   categoryTitle,
@@ -95,11 +95,14 @@ function selectGroup(key: string): void {
 function syncNavigation(): void {
   const doc = selectedDoc.value;
   const page = appStore.state.openPages.find((item) => item.id === props.pageId);
-  if (!doc || !page) return;
+  if (!doc || !page || page.kind !== "reader" || !isActive.value) return;
   page.props.activeKey = doc.key;
   page.title = documentTitle(doc);
 }
-async function loadDocuments(): Promise<void> {
+const beginRefresh = useLatestRequest(classId, effectiveScopeKind, selectedPath, asking, isActive);
+const beginContent = useLatestRequest(classId, effectiveScopeKind, selectedPath, asking);
+const beginQuestion = useLatestRequest(classId, effectiveScopeKind, selectedPath);
+async function loadDocuments(current: () => boolean): Promise<void> {
   if (!appStore.can("reader.document.read")) return;
   if (effectiveScopeKind.value === "course" && !appStore.can("semester.review.read")) return;
   const requestedClassId = classId.value;
@@ -111,7 +114,8 @@ async function loadDocuments(): Promise<void> {
   }
   try {
     const result = await fetchDocuments(requestedClassId, requestedScope);
-    if (requestedClassId !== classId.value || requestedScope !== effectiveScopeKind.value) return;
+    if (!current()) return;
+    error.value = "";
     documents.value = result.documents;
     visualOnly.value = result.visualOnly;
     if (!selectedDoc.value)
@@ -121,8 +125,7 @@ async function loadDocuments(): Promise<void> {
         "";
     syncNavigation();
   } catch (cause) {
-    if (requestedClassId === classId.value && requestedScope === effectiveScopeKind.value)
-      error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
 async function loadContent(): Promise<void> {
@@ -135,10 +138,7 @@ async function loadContent(): Promise<void> {
   }
   const requestedClassId = classId.value;
   const requestedScope = effectiveScopeKind.value;
-  const isCurrent = () =>
-    classId.value === requestedClassId &&
-    effectiveScopeKind.value === requestedScope &&
-    selectedDoc.value?.key === doc.key;
+  const isCurrent = beginContent();
   loading.value = true;
   error.value = "";
   try {
@@ -191,7 +191,16 @@ function captureSelection(): void {
 async function runAction(action: (typeof selectionActions)[number]): Promise<void> {
   if (!appStore.can("ask.question.read") || !appStore.can("ask.question.create")) return;
   const doc = selectedDoc.value;
-  if (!doc || !selectedText.value) return;
+  if (
+    !doc ||
+    !selectedText.value ||
+    content.value.readonly ||
+    !isActive.value ||
+    effectiveScopeKind.value === "course" ||
+    !selectionActions.includes(action) ||
+    !action.permissions.every(appStore.can)
+  )
+    return;
   try {
     await action.run({
       text: selectedText.value,
@@ -212,6 +221,8 @@ async function openAsk(event: Event): Promise<void> {
   if (
     asking.value ||
     !isActive.value ||
+    content.value.readonly ||
+    effectiveScopeKind.value === "course" ||
     detail.classId !== classId.value ||
     detail.targetPath !== selectedDoc.value?.path
   )
@@ -227,7 +238,17 @@ async function openAsk(event: Event): Promise<void> {
 }
 async function submitAsk(): Promise<void> {
   if (!appStore.can("ask.question.read") || !appStore.can("ask.question.create")) return;
-  if (!selectedDoc.value || !question.value.trim()) return;
+  if (
+    !selectedDoc.value ||
+    !question.value.trim() ||
+    !asking.value ||
+    submitting.value ||
+    content.value.readonly ||
+    effectiveScopeKind.value === "course" ||
+    !isActive.value
+  )
+    return;
+  const current = beginQuestion();
   submitting.value = true;
   try {
     await requestJson("POST", `/api/ask/${encodeURIComponent(classId.value)}`, {
@@ -239,14 +260,14 @@ async function submitAsk(): Promise<void> {
       parent_qa_id: parentQaId.value ?? null,
       intensity: intensity.value,
     });
+    if (!current()) return;
     question.value = "";
     asking.value = false;
     selectedText.value = "";
-    await loadContent();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    submitting.value = false;
+    if (current()) submitting.value = false;
   }
 }
 const headingPrefix = computed(() => prefix(props.pageId, selectedPath.value));
@@ -285,18 +306,17 @@ watch(
   { immediate: true },
 );
 async function refresh(): Promise<void> {
-  const previous = selectedPath.value;
   if (asking.value) return;
-  await loadDocuments();
-  if (previous === selectedPath.value) await loadContent();
+  const current = beginRefresh();
+  await loadDocuments(current);
+  if (current() && !error.value) await loadContent();
 }
-const { schedule } = useViewUpdates(
+const { schedule, invalidate } = useViewUpdates(
   refresh,
   (event) =>
     (event.type === "reader.updated" || event.type === "scheduler.updated") &&
     (!event.payload.class_id || event.payload.class_id === classId.value),
 );
-schedule();
 watch(
   () => props.activeKey,
   (key) => {
@@ -314,12 +334,19 @@ watch([selectedPath, classId, effectiveScopeKind], () => {
   currentToc.value = [];
   content.value = emptyContent();
   selectedText.value = "";
+  selectedBlock.value = null;
+  parentQaId.value = undefined;
+  question.value = "";
+  submitting.value = false;
   asking.value = false;
   syncNavigation();
-  schedule();
+  invalidate();
 });
 watch(asking, async (open) => {
-  if (open) return;
+  if (open) {
+    loading.value = false;
+    return;
+  }
   const target = editorTarget.value;
   editorTarget.value = null;
   await nextTick();
@@ -405,7 +432,7 @@ onUnmounted(() => {
               :path="selectedDoc.path"
               :class-id="classId"
               :item-id="id"
-              @refresh="refresh"
+              @refresh="schedule"
             />
           </template>
         </MarkdownView>
@@ -437,6 +464,7 @@ onUnmounted(() => {
           appStore.can('ask.question.read') &&
           appStore.can('ask.question.create') &&
           asking &&
+          isActive &&
           editorTarget
         "
         :to="editorTarget"

@@ -128,13 +128,20 @@ export async function mountEnabledPlugins(
     registerSelectionAction: register(selectionActions),
     registerSettingsSection: register(settingsSections),
   };
-  for (const id of enabledIds) {
-    const load = pluginLoaders[id];
-    if (!load) continue;
-    const module = await load();
+  try {
+    for (const id of new Set(enabledIds)) {
+      if (!Object.hasOwn(pluginLoaders, id)) continue;
+      const load = pluginLoaders[id];
+      if (!load) continue;
+      const module = await load();
+      if (current !== generation) return;
+      if (module.default.id !== id) throw new Error(`Frontend plugin ID mismatch: ${id}`);
+      module.default.setup(context);
+    }
+    tabs.sort((left, right) => (left.order ?? 0) - (right.order ?? 0));
+  } catch (cause) {
     if (current !== generation) return;
-    if (module.default.id !== id) throw new Error(`Frontend plugin ID mismatch: ${id}`);
-    module.default.setup(context);
+    clearRegistrations();
+    throw cause;
   }
-  tabs.sort((left, right) => (left.order ?? 0) - (right.order ?? 0));
 }

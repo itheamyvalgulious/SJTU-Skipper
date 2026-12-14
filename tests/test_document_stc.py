@@ -4,6 +4,7 @@ import pytest
 from test_agent import CallbackRuntime, StubLLMPlugin
 
 from config import load_config
+from core.context import user_context
 from core.runtime import build_runtime
 from plugins.agent import AgentPlugin
 from plugins.document_stc import DocumentSTCPlugin
@@ -16,7 +17,7 @@ from plugins.settings import SettingsPlugin
 def stc_runtime(tmp_path):
     sdk = CallbackRuntime()
     runtime = build_runtime(
-        load_config(data_dir=tmp_path),
+        load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml"),
         llm=sdk,
         plugins=[
             SettingsPlugin(),
@@ -29,7 +30,8 @@ def stc_runtime(tmp_path):
     )
     runtime.start()
     try:
-        yield runtime, runtime.services.require("agent"), sdk
+        with user_context("writer"):
+            yield runtime, runtime.services.require("agent"), sdk
     finally:
         runtime.stop()
 
@@ -171,14 +173,8 @@ def test_custom_dictionary_updates_live_tool(stc_runtime, tmp_path):
     custom = next(issue for issue in issues if issue["match"] == "自定义词")
     assert custom["reason"] == "含义不明确"
     assert custom["suggestion"] == "写明具体对象"
-    from plugins.settings.store import SettingsStore
-
-    assert (
-        SettingsStore(tmp_path / "users" / "default" / "settings.json").get(
-            "document_stc.avoid"
-        )
-        == entries
-    )
+    saved = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
+    assert saved.server_settings["document_stc.avoid"] == entries
     settings.set("document_stc.avoid", [])
     result = callback(
         sdk,

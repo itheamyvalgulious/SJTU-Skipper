@@ -19,12 +19,15 @@ from typing import Any
 from config import AppConfig
 from core.agent_types import IPCMethod, RuntimeFrameType
 from core.byok import (
+    PROVIDER_ID_RE,
+    USE_PERSONAL_LLM,
     assert_provider_id_allowed,
     assert_selector_allowed,
     namespace_provider_id,
     parse_namespaced_provider,
     resolve_user_role_selector,
     rewrite_selector_to_namespaced,
+    split_selector_thinking,
     validate_byok_provider_definition,
 )
 from core.context import (
@@ -32,8 +35,8 @@ from core.context import (
     runtime_shared_dir,
     user_context,
     user_settings_path,
+    validate_user_id,
 )
-from core.role_config import save_section
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +86,6 @@ class RuntimeClient:
         self._closed = False
         self._callback_handler: Callable[[dict[str, Any]], Any] | None = None
         self._roles_lock = threading.RLock()
-        self._roles_sync_lock = threading.Lock()
         self._roles = {
             "default": {"id": "default", "title": "默认", "input": ["text"]},
             "compaction": {
@@ -93,26 +95,11 @@ class RuntimeClient:
             },
         }
         self._role_owners: dict[str, str] = {}
-        self._roles_ready = threading.Event()
-        self._roles_ready.set()
 
     @staticmethod
     def _selector_alias(pattern: str) -> tuple[str | None, str]:
-        pattern = pattern.strip()
-        target, separator, level = pattern.rpartition(":")
-        suffix = ""
-        if separator and level in (
-            "off",
-            "minimal",
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max",
-            "auto",
-        ):
-            pattern = target
-            suffix = f":{level}"
+        pattern, level = split_selector_thinking(pattern)
+        suffix = f":{level}" if level else ""
         if pattern == "*":
             return "default", suffix
         if pattern.startswith("@"):
@@ -199,9 +186,6 @@ class RuntimeClient:
             )
         if not running:
             return
-        self._roles_ready.wait()
-        if self._reader_error is not None:
-            raise RuntimeError(self._reader_error)
         with self._roles_lock:
             _, platform_roles = self._load_platform_llm()
             selectors = self._role_selectors(platform_roles)
@@ -228,7 +212,7 @@ class RuntimeClient:
             or len(set(input)) != len(input)
         ):
             raise ValueError("Role input must contain unique text or image formats")
-        with self._roles_sync_lock:
+        with self._byok_lock:
             if self._closed:
                 raise RuntimeError("Agent runtime is closed")
             with self._roles_lock:
@@ -247,7 +231,7 @@ class RuntimeClient:
                 raise
 
     def unregister_roles(self, owner: str) -> None:
-        with self._roles_sync_lock:
+        with self._byok_lock:
             with self._roles_lock:
                 removed = {
                     role: self._roles[role]
@@ -296,6 +280,8 @@ class RuntimeClient:
         self, cfg: Mapping[str, Any]
     ) -> tuple[dict[str, Any], dict[str, str], str]:
         pid = str(cfg.get("provider_id") or "platform").strip() or "platform"
+        if not PROVIDER_ID_RE.fullmatch(pid) or parse_namespaced_provider(pid):
+            raise ValueError("Invalid platform provider ID")
         base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
         api = (
             str(cfg.get("api") or "openai-completions").strip() or "openai-completions"
@@ -337,7 +323,7 @@ class RuntimeClient:
             models, roles, api_key = self._build_platform_llm_from_config(cfg)
             if models:
                 return {
-                    "provider_id": str(cfg.get("provider_id") or "platform").strip(),
+                    "provider_id": next(iter(models["providers"])),
                     "api_key": api_key,
                     "models": models,
                     "roles": roles,
@@ -376,8 +362,7 @@ class RuntimeClient:
             "models": provider["models"],
             "roles": dict(roles),
         }
-        save_section(self._config, "platform_llm", data)
-        self._config.platform_llm = data
+        self._config.save_section("platform_llm", data)
 
     def get_platform_llm(self) -> dict[str, Any]:
         rec = self._load_platform_llm_record()
@@ -394,72 +379,102 @@ class RuntimeClient:
         }
 
     def update_platform_llm(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        rec = self._load_platform_llm_record()
-        providers = deepcopy(dict((rec["models"] or {}).get("providers") or {}))
-        pid = (
-            str(
-                payload.get("provider_id") or rec.get("provider_id") or "platform"
-            ).strip()
-            or "platform"
-        )
-        current_pdef = dict(providers.get(pid) or {})
-        raw_models = payload.get("models")
-        if isinstance(raw_models, Mapping) and isinstance(
-            raw_models.get("providers"), Mapping
-        ):
-            next_models = deepcopy(dict(raw_models))
-        else:
-            next_pdef = {
-                **current_pdef,
-                "baseUrl": str(
-                    payload.get("base_url") or current_pdef.get("baseUrl") or ""
-                )
-                .strip()
-                .rstrip("/"),
-                "api": str(
-                    payload.get("api")
-                    or current_pdef.get("api")
-                    or "openai-completions"
-                ).strip(),
-                "auth": str(current_pdef.get("auth") or "apiKey"),
-                "models": deepcopy(
-                    list(payload.get("provider_models"))
-                    if isinstance(payload.get("provider_models"), list)
-                    else list(current_pdef.get("models") or [])
-                ),
-            }
-            if not next_pdef["baseUrl"]:
-                raise ValueError("base_url 不能为空")
-            if not next_pdef["models"]:
-                raise ValueError("至少需要配置一个模型")
-            providers[pid] = next_pdef
-            next_models = {"providers": providers}
-        raw_roles = payload.get("roles")
-        next_roles = (
-            {
-                str(k): str(v)
-                for k, v in raw_roles.items()
-                if str(k).strip() and str(v).strip()
-            }
-            if isinstance(raw_roles, Mapping)
-            else dict(rec["roles"])
-        )
-        next_key = payload.get("api_key", rec["api_key"]).strip()
-        self._save_platform_llm(
-            next_models,
-            next_roles,
-            provider_id=pid,
-            api_key=next_key,
-        )
         with self._byok_lock:
-            merged = self._collect_all_multi_user_providers(next_models)
-            if next_key != rec["api_key"] or pid != rec["provider_id"]:
-                if next_key:
-                    self._raw_call(IPCMethod.CREDENTIALS, provider=pid, key=next_key)
-                elif pid == rec["provider_id"]:
-                    self._raw_call(IPCMethod.LOGOUT, provider=pid)
-            self._raw_call(IPCMethod.CONFIGURE, models=merged, roles=next_roles)
-        return self.get_platform_llm()
+            previous = self._load_platform_llm_record()
+            old_id = previous["provider_id"]
+            pid = str(payload.get("provider_id", old_id)).strip()
+            if (
+                not pid
+                or not PROVIDER_ID_RE.fullmatch(pid)
+                or parse_namespaced_provider(pid)
+            ):
+                raise ValueError("Invalid platform provider ID")
+            models = payload.get("models", previous["models"])
+            providers = models.get("providers") if isinstance(models, Mapping) else None
+            if not isinstance(providers, Mapping) or len(providers) != 1:
+                raise ValueError("Configure one platform provider")
+            provider = providers.get(pid, providers.get(old_id))
+            if provider is None:
+                raise ValueError(
+                    "The provider ID does not match the model configuration"
+                )
+            base_url = (
+                str(payload.get("base_url", provider.get("baseUrl") or ""))
+                .strip()
+                .rstrip("/")
+            )
+            api = str(
+                payload.get("api", provider.get("api") or "openai-completions")
+            ).strip()
+            entries = provider.get("models")
+            if not base_url or not api or not isinstance(entries, list) or not entries:
+                raise ValueError("Configure a platform endpoint, API and model list")
+            if any(
+                not isinstance(m, Mapping)
+                or not isinstance(m.get("id"), str)
+                or not m["id"].strip()
+                for m in entries
+            ):
+                raise ValueError("Each platform model needs an ID")
+            roles = dict(payload.get("roles", previous["roles"]))
+            if pid != old_id:
+                roles = {
+                    name: ",".join(
+                        pid + part.strip()[len(old_id) :]
+                        if part.strip().startswith(old_id + "/")
+                        else part.strip()
+                        for part in selector.split(",")
+                    )
+                    for name, selector in roles.items()
+                }
+            roles.setdefault("default", f"{pid}/{entries[0]['id']}")
+            key = payload.get("api_key", previous["api_key"]).strip()
+            candidate, roles, key = self._build_platform_llm_from_config(
+                {
+                    "provider_id": pid,
+                    "base_url": base_url,
+                    "api": api,
+                    "models": entries,
+                    "roles": roles,
+                    "api_key": key,
+                }
+            )
+            selectors = self._role_selectors(roles)
+            for selector in roles.values():
+                for branch in selector.split(","):
+                    if parse_namespaced_provider(branch.strip().partition("/")[0]):
+                        raise ValueError("Platform roles cannot use personal providers")
+            merged = self._collect_all_multi_user_providers(candidate)
+            self._raw_call(IPCMethod.CONFIGURE, models=merged, roles=selectors)
+            changed = key != previous["api_key"] or pid != old_id
+            try:
+                if changed:
+                    self._set_platform_key(pid, key)
+                    if pid != old_id:
+                        self._set_platform_key(old_id, "")
+                self._save_platform_llm(candidate, roles, provider_id=pid, api_key=key)
+            except Exception:
+                if changed:
+                    if pid != old_id:
+                        self._set_platform_key(pid, "")
+                    self._set_platform_key(old_id, previous["api_key"])
+                self._sync_providers(previous["models"], previous["roles"])
+                raise
+            return self.get_platform_llm()
+
+    def _set_platform_key(self, provider: str, key: str) -> None:
+        if key:
+            self._raw_call(IPCMethod.CREDENTIALS, provider=provider, key=key)
+        else:
+            self._raw_call(IPCMethod.LOGOUT, provider=provider)
+
+    def _sync_providers(self, models, roles, **overrides) -> None:
+        self._raw_call(
+            IPCMethod.CONFIGURE,
+            models=self._collect_all_multi_user_providers(models, **overrides),
+            roles=self._role_selectors(roles),
+            allow_unresolved_roles=True,
+        )
 
     def _settings_store(self, uid: str):
         from plugins.settings.store import SettingsStore
@@ -483,9 +498,11 @@ class RuntimeClient:
         )
 
     def _write_user_llm(
-        self, uid: str, models: Mapping[str, Any], roles: Mapping[str, str]
+        self, uid: str, models: Mapping[str, Any] | None, roles: Mapping[str, str]
     ) -> None:
-        payload = {"llm.models": deepcopy(dict(models)), "llm.roles": dict(roles)}
+        payload: dict[str, Any] = {"llm.roles": dict(roles)}
+        if models is not None:
+            payload["llm.models"] = deepcopy(dict(models))
         if self._settings is not None:
             with user_context(uid):
                 self._settings.set_many(payload)
@@ -507,8 +524,15 @@ class RuntimeClient:
         uids: set[str] = set()
         if users_root.is_dir():
             for child in users_root.iterdir():
-                if child.is_dir():
-                    uids.add(child.name)
+                if (
+                    child.is_dir()
+                    and not child.is_symlink()
+                    and (child / "settings.json").is_file()
+                ):
+                    try:
+                        uids.add(validate_user_id(child.name))
+                    except ValueError:
+                        continue
         if override_uid:
             uids.add(override_uid)
         for cred_key in saved_creds:
@@ -552,6 +576,7 @@ class RuntimeClient:
         platform_roles = dict(rec["roles"])
         merged_models = self._collect_all_multi_user_providers(platform_models)
         creds = self._load_saved_credentials()
+        creds.pop(rec["provider_id"], None)
         if rec.get("api_key") and rec.get("provider_id"):
             creds[str(rec["provider_id"])] = {
                 "type": "api_key",
@@ -570,12 +595,14 @@ class RuntimeClient:
         return bootstrap
 
     def configure_telemetry(self, config: dict[str, Any]) -> None:
-        if (
-            self._process is not None
-            and self._process.poll() is None
-            and not self._closed
-        ):
-            self._raw_call(IPCMethod.TELEMETRY_CONFIGURE, **config)
+        with self._lock:
+            if (
+                self._closed
+                or self._process is None
+                or self._process.poll() is not None
+            ):
+                return
+        self._raw_call(IPCMethod.TELEMETRY_CONFIGURE, **config)
 
     def _persist(self, message):
         # Runtime settings describe the merged catalog, not a personal profile.
@@ -628,7 +655,6 @@ class RuntimeClient:
             self._shared_dir = root
             self._process = process
             self._reader_error = None
-            self._roles_ready.clear()
             self._reader = threading.Thread(
                 target=self._read, args=(process,), daemon=True
             )
@@ -694,7 +720,6 @@ class RuntimeClient:
                     ).start()
                     continue
                 message["type"] = RuntimeFrameType(message["type"])
-                self._roles_ready.set()
                 with self._pending_lock:
                     target = self._pending.get(str(message.get("id", "")))
                 if target is not None:
@@ -712,7 +737,6 @@ class RuntimeClient:
                 self._reader_error = reason
                 for target in self._pending.values():
                     target.put({"type": RuntimeFrameType.ERROR, "error": reason})
-        self._roles_ready.set()
 
     def _raw_stream(self, method: IPCMethod, *, on_sent=None, **params):
         with self._lock:
@@ -775,38 +799,31 @@ class RuntimeClient:
             if isinstance(pdef, Mapping) and pdef.get("auth") == "oauth"
         }
 
+    def _use_personal(self, uid: str) -> bool:
+        if self._settings is None:
+            return self._settings_store(uid).get(USE_PERSONAL_LLM) is True
+        with user_context(uid):
+            return self._settings.get(USE_PERSONAL_LLM) is True
+
     def _effective_user_definitions(
-        self, uid: str, raw_catalog: Mapping[str, Any]
+        self, uid: str, raw_catalog: Mapping[str, Any], *, personal: bool = True
     ) -> tuple[dict[str, Any], dict[str, str], bool]:
-        """Return `(user_models, user_roles, has_custom_models)` for *uid*."""
-        u_models, u_roles = self._read_user_llm(uid)
         platform_models, platform_roles = self._load_platform_llm()
-        raw_defs = raw_catalog.get("definitions") or {}
-        if not platform_models.get("providers") and isinstance(
-            raw_defs.get("models"), Mapping
-        ):
-            unprefixed = {
-                k: v
-                for k, v in (raw_defs["models"].get("providers") or {}).items()
-                if parse_namespaced_provider(k) is None
-            }
-            if unprefixed:
-                platform_models = {"providers": deepcopy(unprefixed)}
+        if not personal:
+            return platform_models, self._role_selectors(platform_roles), False
+        models, roles = self._read_user_llm(uid)
+        custom = models is not None and isinstance(models.get("providers"), Mapping)
+        if not custom:
+            models = platform_models
+            roles = {**platform_roles, **(roles or {})}
+        return models, self._role_selectors(roles or {}), custom
 
-        if u_models is not None and isinstance(u_models.get("providers"), Mapping):
-            models = deepcopy(u_models)
-            has_custom = True
-        else:
-            models = deepcopy(platform_models)
-            has_custom = False
-
-        base_roles = u_roles if u_roles is not None else platform_roles
-        selectors = self._registered_selectors(self.list_roles(), base_roles)
-        return models, selectors, has_custom
-
-    def _build_user_catalog(self, uid: str) -> dict[str, Any]:
+    def _build_user_catalog(self, uid: str, *, editing: bool = True) -> dict[str, Any]:
         raw_cat = self._raw_call(IPCMethod.CATALOG)
-        models, selectors, has_custom = self._effective_user_definitions(uid, raw_cat)
+        personal = editing or self._use_personal(uid)
+        models, selectors, has_custom = self._effective_user_definitions(
+            uid, raw_cat, personal=personal
+        )
         raw_providers_by_id = {
             item["id"]: item for item in (raw_cat.get("providers") or ())
         }
@@ -814,13 +831,17 @@ class RuntimeClient:
         visible_providers: list[dict[str, Any]] = []
         for pid, pdef in (models.get("providers") or {}).items():
             ns_id = namespace_provider_id(uid, pid)
-            ns_entry = raw_providers_by_id.get(ns_id)
+            ns_entry = raw_providers_by_id.get(ns_id) if personal else None
             plat_entry = raw_providers_by_id.get(pid)
             auth_mode = str(pdef.get("auth") or "apiKey")
             if ns_entry is not None:
                 configured = bool(ns_entry.get("configured"))
                 source = ns_entry.get("source", "project")
-            elif not has_custom and auth_mode == "oauth" and plat_entry is not None:
+            elif (
+                not has_custom
+                and plat_entry is not None
+                and (not editing or auth_mode == "oauth")
+            ):
                 configured = bool(plat_entry.get("configured"))
                 source = plat_entry.get("source", "project")
             else:
@@ -855,7 +876,9 @@ class RuntimeClient:
             else:
                 roles_info[rid] = resolved
 
-        u_models_saved, u_roles_saved = self._read_user_llm(uid)
+        u_models_saved, u_roles_saved = (
+            self._read_user_llm(uid) if editing else (None, None)
+        )
         defs_roles = (
             dict(u_roles_saved) if u_roles_saved is not None else dict(selectors)
         )
@@ -942,62 +965,59 @@ class RuntimeClient:
             if strict_all_roles and (err is not None or resolved is None):
                 raise ValueError(f"Role {rid}: {err}")
 
-        # Merge into shared Bun runtime without interrupting in-flight sessions
-        with self._byok_lock:
-            merged_models = self._collect_all_multi_user_providers(
-                platform_models,
-                override_uid=uid,
-                override_user_models=cleaned_models,
-            )
-            self._raw_call(
-                IPCMethod.CONFIGURE,
-                models=merged_models,
-                roles=platform_roles,
-            )
+        self._sync_providers(
+            platform_models,
+            platform_roles,
+            override_uid=uid,
+            override_user_models=cleaned_models,
+        )
+        try:
             self._write_user_llm(uid, cleaned_models, cleaned_roles)
+        except Exception:
+            self._sync_providers(platform_models, platform_roles)
+            raise
         return self._build_user_catalog(uid)
 
     def _route_execution(
         self, uid: str, method: IPCMethod, params: dict[str, Any]
-    ) -> None:
-        raw_cat = self._raw_call(IPCMethod.CATALOG)
-        provider_ids = {p["id"] for p in raw_cat.get("providers") or ()}
+    ) -> bool:
+        personal = self._use_personal(uid)
+        raw_cat = self._raw_call(IPCMethod.CATALOG) if personal else {}
+        models, selectors, custom = self._effective_user_definitions(
+            uid, raw_cat, personal=personal
+        )
+        providers = models["providers"]
+        available = {p["id"] for p in raw_cat.get("providers", ())}
+        if custom:
+            for provider in providers:
+                if namespace_provider_id(uid, provider) not in available:
+                    raise RuntimeError(f"Personal provider is unavailable: {provider}")
 
         def namespaced(selector: str) -> str:
             return rewrite_selector_to_namespaced(
-                uid, selector, namespaced_providers=provider_ids
+                uid, selector, namespaced_providers=available
             )
 
-        params["user_id"] = uid
+        role = str(params.get("role") or "default")
         if params.get("selector"):
-            params["selector"] = namespaced(params["selector"])
-            if method == IPCMethod.GENERATE:
-                return
-
-        models, selectors, _ = self._effective_user_definitions(uid, raw_cat)
+            selectors = {**selectors, role: params["selector"]}
+        resolved, err = resolve_user_role_selector(
+            uid, role, selectors, self.list_roles(), providers
+        )
+        if err is not None or resolved is None:
+            raise RuntimeError(f"Role {role}: {err}")
+        selector = f"{resolved['provider']}/{resolved['model']}"
+        if thinking := resolved.get("thinkingLevel"):
+            selector += f":{thinking}"
+        params["user_id"] = uid
+        params["selector"] = namespaced(selector)
         if method == IPCMethod.CREATE_SESSION:
-            # Bun creates children and compacts sessions without another Python request.
             params["role_selectors"] = {
-                role: namespaced(selector) for role, selector in selectors.items()
+                name: namespaced(value) for name, value in selectors.items()
             }
-        if not params.get("selector"):
-            role = str(params.get("role") or "default")
-            platform_models, _ = self._load_platform_llm()
-            providers = {
-                **(platform_models.get("providers") or {}),
-                **(models.get("providers") or {}),
-            }
-            resolved, err = resolve_user_role_selector(
-                uid, role, selectors, self.list_roles(), providers
-            )
-            if err is not None or resolved is None:
-                raise RuntimeError(f"Role {role}: {err}")
-            selector = f"{resolved['provider']}/{resolved['model']}"
-            if thinking := resolved.get("thinkingLevel"):
-                selector += f":{thinking}"
-            params["selector"] = namespaced(selector)
+        return params["selector"].startswith(f"u{uid}_")
 
-    def stream(self, method: IPCMethod, *, on_sent=None, **params):
+    def stream(self, method: IPCMethod, *, on_sent=None, on_route=None, **params):
         if method == IPCMethod.IMPORT_CREDENTIALS:
             yield from self._raw_stream(method, on_sent=on_sent, **params)
             return
@@ -1007,7 +1027,10 @@ class RuntimeClient:
 
         # Multi-user BYOK routing & cross-user guard
         if method in (IPCMethod.GENERATE, IPCMethod.CREATE_SESSION):
-            self._route_execution(uid, method, params)
+            with self._byok_lock:
+                byok = self._route_execution(uid, method, params)
+                if on_route is not None:
+                    on_route(byok)
             yield from self._raw_stream(method, on_sent=on_sent, **params)
             return
 
@@ -1023,7 +1046,8 @@ class RuntimeClient:
             IPCMethod.CREDENTIALS,
             IPCMethod.LOGOUT,
         ):
-            result = self._handle_multi_user_control(uid, method, params)
+            with self._byok_lock:
+                result = self._handle_multi_user_control(uid, method, params)
             if on_sent is not None:
                 on_sent()
             yield {"type": RuntimeFrameType.RESULT, "result": result}
@@ -1035,7 +1059,7 @@ class RuntimeClient:
         self, uid: str, method: IPCMethod, params: dict[str, Any]
     ) -> dict[str, Any]:
         if method in (IPCMethod.CATALOG, IPCMethod.INFO):
-            cat = self._build_user_catalog(uid)
+            cat = self._build_user_catalog(uid, editing=bool(params.get("editing")))
             if method == IPCMethod.INFO:
                 return {
                     "providers": [
@@ -1092,8 +1116,7 @@ class RuntimeClient:
                 )
             return self._raw_call(IPCMethod.DISCOVER, provider=clean_pid)
 
-        raw_cat = self._raw_call(IPCMethod.CATALOG)
-        models, roles, _ = self._effective_user_definitions(uid, raw_cat)
+        models, roles, _ = self._effective_user_definitions(uid, {})
         u_models_saved, u_roles_saved = self._read_user_llm(uid)
         edit_models = (
             deepcopy(u_models_saved) if u_models_saved is not None else deepcopy(models)
@@ -1151,12 +1174,27 @@ class RuntimeClient:
 
         if method == IPCMethod.ROLE_SET:
             role_name = str(params.get("role") or "")
-            selector = str(params.get("selector") or "")
+            selector = str(params.get("selector") or "").strip()
             assert_selector_allowed(uid, selector)
-            edit_roles[role_name] = selector
-            return self._apply_user_configuration(
-                uid, edit_models, edit_roles, strict_all_roles=False
+            if role_name not in roles:
+                raise ValueError(f"Unknown role: {role_name}")
+            role_defs = self.list_roles()
+            next_roles = {**roles, role_name: selector}
+            for name in next_roles:
+                _, error = resolve_user_role_selector(
+                    uid, name, next_roles, role_defs, models["providers"]
+                )
+                if error and (
+                    name == role_name
+                    or not resolve_user_role_selector(
+                        uid, name, roles, role_defs, models["providers"]
+                    )[1]
+                ):
+                    raise ValueError(f"Role {name}: {error}")
+            self._write_user_llm(
+                uid, None, {**(u_roles_saved or {}), role_name: selector}
             )
+            return self._build_user_catalog(uid)
 
         if method == IPCMethod.CREDENTIALS:
             clean_pid = assert_provider_id_allowed(
@@ -1167,22 +1205,10 @@ class RuntimeClient:
             if clean_pid in self._platform_oauth_ids(platform_models):
                 raise ValueError("OAuth 共享提供方不支持设置个人 API Key")
             ns_id = namespace_provider_id(uid, clean_pid)
-            with self._byok_lock:
-                res = self._raw_call(IPCMethod.CREDENTIALS, provider=ns_id, key=key)
-                # Ensure ns_id exists in merged models.yml so configured status & execution route to user's key
-                merged = self._collect_all_multi_user_providers(platform_models)
-                if ns_id not in merged["providers"] and clean_pid in (
-                    edit_models.get("providers") or {}
-                ):
-                    merged["providers"][ns_id] = deepcopy(
-                        edit_models["providers"][clean_pid]
-                    )
-                if ns_id in merged["providers"]:
-                    self._raw_call(
-                        IPCMethod.CONFIGURE,
-                        models=merged,
-                        roles=platform_roles,
-                    )
+            if not key.strip():
+                raise ValueError("An API key is required")
+            res = self._raw_call(IPCMethod.CREDENTIALS, provider=ns_id, key=key.strip())
+            self._sync_providers(platform_models, platform_roles)
             return res
 
         if method == IPCMethod.LOGOUT:
@@ -1190,7 +1216,9 @@ class RuntimeClient:
                 uid, str(params.get("provider") or "")
             )
             ns_id = namespace_provider_id(uid, clean_pid)
-            return self._raw_call(IPCMethod.LOGOUT, provider=ns_id)
+            result = self._raw_call(IPCMethod.LOGOUT, provider=ns_id)
+            self._sync_providers(*self._load_platform_llm())
+            return result
 
         raise ValueError(f"Unsupported control method: {method}")
 

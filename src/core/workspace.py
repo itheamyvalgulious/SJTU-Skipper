@@ -10,6 +10,19 @@ from pathlib import Path
 from core.file_access import path_lock
 
 
+def checked_path(root: Path, path: Path) -> Path:
+    """Reject links below the configured data directory, including broken links."""
+    relative = path.relative_to(root)
+    if ".." in relative.parts:
+        raise ValueError(f"Invalid workspace path: {path}")
+    current = path
+    for _ in relative.parts:
+        if current.is_symlink():
+            raise ValueError(f"Invalid workspace path: {path}")
+        current = current.parent
+    return path
+
+
 class FileWorkspace:
     def __init__(
         self,
@@ -88,7 +101,7 @@ class FileWorkspace:
         self._check_path(path)
         if path.exists() and not path.is_file():
             raise ValueError(f"Not a regular file: {path}")
-        readonly = key in self._readonly
+        readonly = key in self._readonly or name in self._readonly
         return path, readonly, key != name and not readonly
 
     @property
@@ -112,7 +125,16 @@ class FileWorkspace:
 
     @property
     def readonly(self) -> tuple[str, ...]:
-        return tuple(name for name in self._files if name in self._readonly)
+        keys = tuple(name for name in self._files if name in self._readonly)
+        if len(keys) == len(self._readonly):
+            return keys
+        return keys + tuple(
+            sorted(
+                name
+                for name in self._readonly
+                if name not in self._files and name in self
+            )
+        )
 
     def path(self, name: str) -> Path:
         return self.resolve(name)[0]
@@ -149,10 +171,11 @@ class FileWorkspace:
         path, readonly, mutable = self.resolve(name)
         if readonly:
             raise PermissionError(f"File is read-only: {name}")
-        if not mutable and not path.exists():
-            raise FileNotFoundError(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
         with path_lock(path):
+            self._check_path(path)
+            if not mutable and not path.exists():
+                raise FileNotFoundError(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
             fd, temporary = tempfile.mkstemp(
                 dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
             )

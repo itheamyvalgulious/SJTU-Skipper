@@ -95,7 +95,11 @@ def cmd_users(args: argparse.Namespace) -> int:
             if unknown:
                 print(f"error: unknown roles: {sorted(unknown)}", file=sys.stderr)
                 return 1
-            updated = db.set_user_roles(args.user_id, roles)
+            try:
+                updated = db.set_user_roles(args.user_id, roles)
+            except KeyError:
+                print(f"error: user {args.user_id!r} not found", file=sys.stderr)
+                return 1
             print(
                 json.dumps({"ok": True, "user": updated}, ensure_ascii=False, indent=2)
             )

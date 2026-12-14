@@ -5,10 +5,13 @@ import { requestJson, uploadMultipart } from "../../api/client";
 import type { CourseMaterialItem, SemesterReviewStatusResponse } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
 import AppPanel from "../../components/AppPanel.vue";
-import { useViewUpdates } from "../../core/viewUpdates";
+import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 import { appStore, phaseId, phaseKind } from "../../stores/app";
 
 const courseId = computed(() => appStore.state.selectedCourseId);
+const beginRead = useLatestRequest(courseId);
+const beginAction = useLatestRequest(courseId);
+const beginUpload = useLatestRequest(courseId);
 const materials = ref<CourseMaterialItem[]>([]);
 const hasPublished = ref(false);
 const instruction = ref("");
@@ -30,6 +33,7 @@ const isRunning = computed(() =>
 );
 
 async function refresh(): Promise<void> {
+  const current = beginRead();
   if (!appStore.can("semester.review.read")) return;
   if (!courseId.value) {
     materials.value = [];
@@ -37,16 +41,17 @@ async function refresh(): Promise<void> {
     return;
   }
   try {
+    const request = courseId.value;
     const res = await requestJson<SemesterReviewStatusResponse>(
       "GET",
       `/api/courses/${encodeURIComponent(courseId.value)}/semester-review`,
     );
-    if (res.course_id !== courseId.value) return;
+    if (!current() || res.course_id !== request) return;
     materials.value = appStore.can("semester.material.read") ? (res.materials ?? []) : [];
     hasPublished.value = Boolean(res.has_published);
     error.value = "";
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
 
@@ -55,41 +60,45 @@ async function onUploadChange(ev: Event): Promise<void> {
   const input = ev.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file || !courseId.value) return;
+  if (uploading.value) return;
+  const current = beginUpload();
+  input.value = "";
   uploading.value = true;
   error.value = "";
   try {
     const form = new FormData();
     form.append("file", file);
     await uploadMultipart(`/api/courses/${encodeURIComponent(courseId.value)}/materials`, form);
-    await refresh();
+    if (current()) await refresh();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    uploading.value = false;
-    input.value = "";
+    if (current()) uploading.value = false;
   }
 }
 
 async function removeMaterial(materialId: string): Promise<void> {
   if (!appStore.can("semester.material.read") || !appStore.can("semester.material.delete")) return;
-  if (!courseId.value) return;
+  if (busy.value || !courseId.value) return;
+  const current = beginAction();
   busy.value = true;
   try {
     await requestJson(
       "DELETE",
       `/api/courses/${encodeURIComponent(courseId.value)}/materials/${encodeURIComponent(materialId)}`,
     );
-    await refresh();
+    if (current()) await refresh();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (current()) busy.value = false;
   }
 }
 
 async function startReview(): Promise<void> {
   if (!appStore.can("semester.review.generate")) return;
-  if (!courseId.value) return;
+  if (busy.value || !courseId.value) return;
+  const current = beginAction();
   busy.value = true;
   error.value = "";
   autoPreparedInfo.value = "";
@@ -100,31 +109,33 @@ async function startReview(): Promise<void> {
     }>("POST", `/api/courses/${encodeURIComponent(courseId.value)}/semester-review`, {
       instruction: instruction.value.trim() || null,
     });
+    if (!current()) return;
     if (res.auto_prepared_classes?.length) {
       autoPreparedInfo.value = `系统正在预处理 ${res.auto_prepared_classes.length} 个课次，不会自动生成笔记．预处理完成后，系统会生成学期复习．`;
     }
-    await refresh();
+    if (current()) await refresh();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (current()) busy.value = false;
   }
 }
 
 async function stopReview(): Promise<void> {
   if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.phase.cancel")) return;
-  if (!courseId.value) return;
+  if (busy.value || !courseId.value) return;
+  const current = beginAction();
   busy.value = true;
   try {
     await requestJson(
       "POST",
       `/api/scheduler/scopes/course/${encodeURIComponent(courseId.value)}/phases/semester/cancel`,
     );
-    await refresh();
+    if (current()) await refresh();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    busy.value = false;
+    if (current()) busy.value = false;
   }
 }
 
@@ -143,7 +154,7 @@ function openReviewDoc(): void {
   });
 }
 
-const { schedule } = useViewUpdates(
+const { invalidate } = useViewUpdates(
   refresh,
   (ev) => ev.type === "scheduler.updated" || ev.type === "reader.updated",
 );
@@ -152,10 +163,12 @@ watch(
   () => {
     materials.value = [];
     hasPublished.value = false;
+    busy.value = false;
+    uploading.value = false;
     instruction.value = "";
     autoPreparedInfo.value = "";
     error.value = "";
-    schedule();
+    invalidate();
   },
   { immediate: true },
 );
@@ -211,6 +224,7 @@ watch(
               :icon="Trash2"
               icon-only
               :aria-label="`删除资料 ${item.name || item.filename}`"
+              :disabled="busy"
               @click="removeMaterial(item.id)"
             />
           </li>

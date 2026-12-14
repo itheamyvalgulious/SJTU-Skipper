@@ -23,14 +23,12 @@ class SettingsPlugin(Plugin):
 
     def setup(self, ctx: PluginContext) -> None:
         app_cfg = ctx.service("app_config")
-        user_defaults = getattr(app_cfg, "user_defaults", None) or {}
         self.store = UserSettingsStoreRegistry(
             ctx.data_dir / "users", logger_=ctx.logger
         )
         self.service = SettingsService(
             self.store,
             config=app_cfg,
-            user_defaults=user_defaults,
             emit=ctx.events.emit,
             logger_=ctx.logger,
         )
