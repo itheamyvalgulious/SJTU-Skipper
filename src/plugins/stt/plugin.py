@@ -15,7 +15,7 @@ from core.class_material import read_log
 from core.context import user_context
 from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
-from core.scheduler import EOF, PhaseWorkspace, StepContext
+from core.scheduler import EOF, PhaseWorkspace, StepContext, StepOutcome
 from core.settings_spec import SettingsSpec, SettingType
 
 from . import providers
@@ -641,6 +641,7 @@ class STTPlugin(Plugin):
         except (RuntimeError, OSError, WebSocketException) as exc:
             if ctx.is_cancelled():
                 return
+            ctx.report_outcome(StepOutcome.SKIP, reason="provider_error")
             records.clear()
             self._ctx.logger.warning("STT step %s failed: %s", ctx.step_id, exc)
             self._ctx.events.emit(
@@ -786,6 +787,7 @@ class STTPlugin(Plugin):
             except (RuntimeError, OSError, WebSocketException) as exc:
                 if ctx.is_cancelled():
                     return
+                ctx.report_outcome(StepOutcome.SKIP, reason="provider_error")
                 self._ctx.logger.warning("STT live stream failed: %s", exc)
                 self._ctx.events.emit(
                     "toast",

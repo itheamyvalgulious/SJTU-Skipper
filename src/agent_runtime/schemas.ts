@@ -185,6 +185,7 @@ const conversationMessageSchema = type({
 });
 
 export const generateInputSchema = type({
+  "board_recognition?": "boolean",
   "+": "reject",
   messages: systemMessageSchema.or(conversationMessageSchema).array().atLeastLength(1),
   "role?": agentRoleSchema,
@@ -419,7 +420,13 @@ export interface IpcParams {
 }
 export type IpcOperation = { [M in IpcMethod]: [method: M, params: IpcParams[M]] }[IpcMethod];
 export type IpcRequest = {
-  [M in IpcMethod]: { id: string; method: M; params: IpcParams[M] };
+  [M in IpcMethod]: {
+    id: string;
+    method: M;
+    params: IpcParams[M];
+    traceparent?: string;
+    task?: { phase: string; stage?: string };
+  };
 }[IpcMethod];
 
 export function validate<T>(

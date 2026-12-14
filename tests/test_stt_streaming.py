@@ -133,11 +133,16 @@ def test_recording_stream_reads_prepared_audio(tmp_path, monkeypatch, short):
             workspace.path("audio").mkdir()
             workspace.path("audio/stt_0000.pcm").write_bytes(pcm + pcm)
             ctx = context(workspace)
+            outcomes = []
+            ctx.report_outcome = lambda outcome, *, reason: outcomes.append(
+                (outcome, reason)
+            )
             ctx.progress_reporter = progress.append
             if short:
                 plugin.run_stt_chunk(ctx, 0, 1)
                 assert workspace.path("stt/stt_0000.jsonl").read_bytes() == b""
                 assert not ctx.is_cancelled()
+                assert outcomes == [("skip", "provider_error")]
             else:
                 plugin.run_stt_chunk(ctx, 0, 1)
                 records = [

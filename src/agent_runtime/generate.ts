@@ -10,6 +10,7 @@ import type {
 import { streamSimple } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import { type Emit, type GenerateInput, ReasoningMode, RuntimeEvent } from "./schemas";
+import { type ModelAttempt, modelOutcome } from "./telemetry";
 
 enum AttemptOutcome {
   THINKING_LOOP = "thinking_loop",
@@ -28,11 +29,11 @@ export async function generate(
   input: GenerateInput,
   emit: Emit,
   signal: AbortSignal,
-  onAttempt?: (message: AssistantMessage, durationMs: number) => void,
+  onAttempt: (attempt: ModelAttempt) => void,
 ) {
   const systemPrompts = input.system_prompt ? [input.system_prompt] : [];
   const messages: Message[] = [];
-  let board = false;
+  const board = input.board_recognition === true;
   for (const message of input.messages) {
     if (message.role === "system") {
       systemPrompts.push(
@@ -48,7 +49,6 @@ export async function generate(
       for (const part of message.content) {
         if (part.type === "text") content.push({ type: "text", text: part.text });
         else {
-          board = true;
           const url = part.image_url.url;
           const separator = url.indexOf(",");
           content.push({
@@ -91,15 +91,27 @@ export async function generate(
     forceReasoningOff: input.reasoning === ReasoningMode.OFF,
   };
   if (board) signal.throwIfAborted();
-  const started = Date.now();
-  const events = streamSimple(model, context, options);
-  for await (const event of events) {
-    if (board) continue;
-    if (event.type === "text_delta") emit(RuntimeEvent.LLM_DELTA, { text: event.delta });
-    if (event.type === "thinking_delta") emit(RuntimeEvent.LLM_REASONING, { text: event.delta });
+  const started = performance.now();
+  let result: AssistantMessage | undefined;
+  let failure: unknown;
+  try {
+    const events = streamSimple(model, context, options);
+    for await (const event of events) {
+      if (board) continue;
+      if (event.type === "text_delta") emit(RuntimeEvent.LLM_DELTA, { text: event.delta });
+      if (event.type === "thinking_delta") emit(RuntimeEvent.LLM_REASONING, { text: event.delta });
+    }
+    result = await events.result();
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    onAttempt({
+      message: result,
+      durationMs: performance.now() - started,
+      outcome: modelOutcome(result, signal, failure),
+    });
   }
-  const result = await events.result();
-  onAttempt?.(result, Date.now() - started);
   if (board) {
     const thinkingLoop =
       result.stopReason === "error" && AIError.is(result.errorId, AIError.Flag.ThinkingLoop);

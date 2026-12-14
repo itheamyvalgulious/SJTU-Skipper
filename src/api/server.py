@@ -259,6 +259,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         "scheduler.updated": "scheduler.state.read",
         "scheduler.progress": "scheduler.state.read",
         "agent.log.updated": "agent.log.read",
+        "manim.log.updated": "manim_video.lecture.read",
         "reader.updated": "reader.document.read",
         "stt.updated": "stt.transcript.read",
         "vlm.updated": "vlm.board.read",
@@ -1144,6 +1145,17 @@ def create_app(runtime: Runtime) -> FastAPI:
     )
     def manim_generate(lecture_id: str) -> Any:
         return _call(_service(runtime, "manim-video"), "start", lecture_id)
+
+    @app.get(
+        "/api/manim/{lecture_id}/log",
+        dependencies=[
+            Depends(require_permissions("manim_video.lecture.read", "agent.log.read"))
+        ],
+    )
+    def manim_log(lecture_id: str, run_id: str, after: int = 0) -> Any:
+        return _call(
+            _service(runtime, "manim-video"), "get_log", lecture_id, run_id, after
+        )
 
     @app.get(
         "/api/manim/{lecture_id}/media/{name}",

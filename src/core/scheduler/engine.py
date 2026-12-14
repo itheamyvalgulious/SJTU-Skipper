@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack, nullcontext
 from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
@@ -33,6 +34,7 @@ from .models import (
     TaskState,
     UserSchedulerSnapshot,
 )
+from .telemetry import Operation, SchedulerTelemetry, task_context
 from .workspace import PhaseWorkspace, StepWorkspace, coerce_scope
 
 _factory_owner: ContextVar[str | None] = ContextVar("factory_owner", default=None)
@@ -86,12 +88,43 @@ class SchedulerEngine:
         self._started = False
         self._workers: set[threading.Thread] = set()
         self._stopping = False
+        self._observer: SchedulerTelemetry | None = None
         if self._state_path.exists():
             snapshot = SchedulerStateSnapshot.model_validate_json(
                 self._state_path.read_bytes()
             )
             self._phase_order = snapshot.phase_order
             self._phases = {record.key: record for record in snapshot.phases}
+
+    def attach_telemetry(self, scope: Any | None) -> None:
+        with self._lock:
+            if self._observer is not None:
+                if self._observer.scope is scope:
+                    return
+                self._observer.detach()
+            self._observer = SchedulerTelemetry(scope) if scope is not None else None
+            if self._observer is not None:
+                for pool_id in self._pools:
+                    self._observe_pool(pool_id)
+                if self._started:
+                    for record in self._phases.values():
+                        self._observer.begin(record, resumed=True)
+
+    def _observe_pool(self, pool_id: str) -> None:
+        if self._observer is not None:
+            self._observer.pool(
+                pool_id, self._pools[pool_id]["limit"], self._pool_usage.get(pool_id, 0)
+            )
+
+    def _operation(self, key: PhaseKey, name: str, **fields: Any):
+        observer = self._observer
+        if observer is None:
+            return nullcontext()
+        return observer.operation(key, name, **fields)
+
+    def _finish(self, key: PhaseKey, outcome: str) -> None:
+        if self._observer is not None:
+            self._observer.finish(key, outcome)
 
     def _emit_error(self, message: str, *, user_id: str) -> None:
         if self._on_error is not None:
@@ -118,6 +151,7 @@ class SchedulerEngine:
                 **definition.model_dump(),
                 "limit": previous["limit"] if previous else max(1, default_limit),
             }
+            self._observe_pool(pool_id)
         if self._on_pool_registered:
             self._on_pool_registered(definition)
         self._persist()
@@ -132,6 +166,8 @@ class SchedulerEngine:
             ]
             for pool_id in removed:
                 del self._pools[pool_id]
+                if self._observer is not None:
+                    self._observer.remove_pool(pool_id)
         for pool_id in removed:
             if self._on_pool_unregistered:
                 self._on_pool_unregistered(pool_id)
@@ -142,6 +178,7 @@ class SchedulerEngine:
     def set_pool_limit(self, pool_id: str, limit: int) -> None:
         with self._lock:
             self._pools[pool_id]["limit"] = max(1, limit)
+            self._observe_pool(pool_id)
         self._schedule()
 
     def list_pools(self) -> list[dict[str, Any]]:
@@ -250,6 +287,8 @@ class SchedulerEngine:
                 self._specs.pop(key, None)
             else:
                 self._specs[key] = {g.id: g for g in groups}
+            if self._observer is not None:
+                self._observer.begin(record)
             self._persist_locked()
         self._schedule()
         return record
@@ -321,6 +360,7 @@ class SchedulerEngine:
                     continue
                 if record.meta.get("cancelled"):
                     self._complete_cancelled(record)
+                    self._finish(key, "cancelled")
                     continue
                 if key not in queued:
                     self._phase_order.setdefault(key.user_id, []).append(key)
@@ -340,7 +380,11 @@ class SchedulerEngine:
                             step.quota = {}
                 record.meta.pop("progress", None)
                 record.state = TaskState.PENDING
+                if self._observer is not None:
+                    self._observer.begin(record, resumed=True)
             self._pool_usage.clear()
+            for pool_id in self._pools:
+                self._observe_pool(pool_id)
             self._prune_completed_order_locked()
             shutil.rmtree(self.data_dir / "tmp", ignore_errors=True)
             self._stopping = False
@@ -381,10 +425,32 @@ class SchedulerEngine:
         for key, resource in resources:
             with user_context(key.user_id):
                 try:
-                    resource.finish(success=False)
+                    self._finish_resources(key, resource, success=False)
                 except Exception as exc:
                     logging.getLogger(__name__).exception("Phase cleanup failed")
                     self._emit_error(_error_text(exc), user_id=key.user_id)
+        with self._lock:
+            if self._observer is not None:
+                self._observer.interrupt()
+
+    def _finish_resources(
+        self, key: PhaseKey, resources: PhaseResources, *, success: bool
+    ) -> None:
+        with self._operation(key, "finalize") as op:
+            try:
+                resources.finish(success=success)
+            except Exception as exc:
+                with self._lock:
+                    if self._observer is not None and op is not None:
+                        self._observer.fault(key, "cleanup", exc, op=op)
+                raise
+            finally:
+                if op is not None and op.outcome == "success":
+                    with self._lock:
+                        if self._stopping:
+                            op.outcome = "interrupted"
+                        elif self._phases[key].meta.get("cancelled"):
+                            op.outcome = "cancelled"
 
     def _launch(self, user_id: str, target: Callable, *args: Any) -> None:
         def run() -> None:
@@ -430,6 +496,7 @@ class SchedulerEngine:
         blocked_by_user: dict[str, list[str]],
     ) -> bool:
         """Return whether one phase advanced in the user's queue."""
+        observer = self._observer
         user_queue = self._phase_order.get(uid, [])
         blocked = blocked_by_user.setdefault(uid, [])
         for key in list(user_queue):
@@ -455,6 +522,8 @@ class SchedulerEngine:
             if any(
                 self._dependency_unsatisfied_locked(dep) for dep in phase.depends_on
             ):
+                if observer is not None:
+                    observer.blocked(phase, "dependency")
                 blocked.append(f"{label}: 前置阶段未完成")
                 continue
             # An explicit empty graph needs no runner, even after a restart.
@@ -462,6 +531,7 @@ class SchedulerEngine:
                 not initialization or initialization["state"] == TaskState.COMPLETED
             ):
                 phase.state = TaskState.COMPLETED
+                self._finish(key, "success")
                 return True
             if key not in self._specs:
                 # An unloaded factory can still have groups in flight.
@@ -469,8 +539,12 @@ class SchedulerEngine:
                     continue
                 factory = self._factories.get(key.phase)
                 if factory is None:
+                    if observer is not None:
+                        observer.blocked(phase, "factory")
                     blocked.append(f"{label}: 缺少阶段工厂")
                     continue
+                if observer is not None:
+                    observer.clear_waits(key)
                 event, done = CancellationEvent(), threading.Event()
                 self._initializing[key] = (event, done)
                 phase.state = TaskState.RUNNING
@@ -502,6 +576,7 @@ class SchedulerEngine:
                 group.state == TaskState.COMPLETED for group in phase.groups
             ) and not any(active_key == key for active_key, _ in self._active):
                 phase.state = TaskState.COMPLETED
+                self._finish(key, "success")
                 return True
             specs = self._specs[key]
             completed_groups = {
@@ -511,10 +586,14 @@ class SchedulerEngine:
                 if group.state != TaskState.PENDING:
                     continue
                 if not completed_groups.issuperset(group.depends_on):
+                    if observer is not None:
+                        observer.wait(key, group.id, "group_dependency")
                     blocked.append(f"{label}/{group.id}: 前置步骤组未完成")
                     continue
                 spec = specs.get(group.id)
                 if spec is None:
+                    if observer is not None:
+                        observer.wait(key, group.id, "factory")
                     blocked.append(f"{label}/{group.id}: 缺少步骤组执行器")
                     continue
 
@@ -543,6 +622,7 @@ class SchedulerEngine:
                             channel,
                             event,
                             self.runtime,
+                            observer=observer,
                         )
                         step_record = group.steps[len(contexts)]
                         ctx.progress_reporter = partial(
@@ -564,6 +644,15 @@ class SchedulerEngine:
                                     quotas[pool_id] = quotas.get(pool_id, 0) + amount
                             step_record.quota = dict(quota)
                         except Exception as exc:
+                            if observer is not None:
+                                observer.admit(key, group.id)
+                                observer.fault(
+                                    key,
+                                    "admission",
+                                    exc,
+                                    group=group.id,
+                                    step=step_spec.id,
+                                )
                             logging.getLogger(__name__).exception(
                                 "Step admission failed"
                             )
@@ -573,34 +662,58 @@ class SchedulerEngine:
                     channel.close_all()
                     blocked.extend(step.error for step in group.steps if step.error)
                     continue
-                unavailable = [
-                    f"{pool_id} 需要 {amount} 份，"
-                    f"可用 {self._pools[pool_id]['limit'] - self._pool_usage.get(pool_id, 0)} 份"
-                    if pool_id in self._pools
-                    else f"资源池 {pool_id} 未注册"
+                unavailable = {
+                    pool_id: (
+                        f"{pool_id} 需要 {amount} 份，"
+                        f"可用 {self._pools[pool_id]['limit'] - self._pool_usage.get(pool_id, 0)} 份"
+                        if pool_id in self._pools
+                        else f"资源池 {pool_id} 未注册"
+                    )
                     for pool_id, amount in quotas.items()
                     if pool_id not in self._pools
                     or self._pool_usage.get(pool_id, 0) + amount
                     > self._pools[pool_id]["limit"]
-                ]
+                }
                 if unavailable:
-                    blocked.append(f"{label}/{group.id}: {'；'.join(unavailable)}")
-                    channel.close_all()
-                    continue
-                try:
-                    with user_context(key.user_id):
-                        for index, workspace in enumerate(workspaces):
-                            workspace.prepare()
-                except Exception as exc:
-                    logging.getLogger(__name__).exception(
-                        "Workspace preparation failed"
+                    if observer is not None:
+                        missing = any(pool not in self._pools for pool in unavailable)
+                        observer.wait(
+                            key,
+                            group.id,
+                            "missing_pool" if missing else "pool",
+                            unavailable.keys(),
+                        )
+                    blocked.append(
+                        f"{label}/{group.id}: {'；'.join(unavailable.values())}"
                     )
-                    group.steps[index].error = _error_text(exc)
-                    for prepared in workspaces:
-                        prepared.cleanup()
                     channel.close_all()
-                    blocked.append(str(exc))
                     continue
+                if observer is not None:
+                    observer.admit(key, group.id)
+                with self._operation(key, "prepare", group_id=group.id) as op:
+                    try:
+                        with user_context(key.user_id):
+                            for index, workspace in enumerate(workspaces):
+                                workspace.prepare()
+                    except Exception as exc:
+                        if observer is not None:
+                            observer.fault(
+                                key,
+                                "workspace",
+                                exc,
+                                op=op,
+                                group=group.id,
+                                step=group.steps[index].id,
+                            )
+                        logging.getLogger(__name__).exception(
+                            "Workspace preparation failed"
+                        )
+                        group.steps[index].error = _error_text(exc)
+                        for prepared in workspaces:
+                            prepared.cleanup()
+                        channel.close_all()
+                        blocked.append(str(exc))
+                        continue
 
                 resources = self._resources.get(key)
                 if resources is None:
@@ -611,6 +724,8 @@ class SchedulerEngine:
                     self._pool_usage[pool_id] = (
                         self._pool_usage.get(pool_id, 0) + amount
                     )
+                if observer is not None:
+                    observer.usage(quotas, self._pool_usage)
                 for step, context, quota in zip(
                     group.steps, contexts, step_quotas, strict=True
                 ):
@@ -643,7 +758,7 @@ class SchedulerEngine:
 
     def _schedule(self) -> None:
         errors_to_report: dict[str, str] = {}
-        abandoned: list[tuple[str, PhaseResources]] = []
+        abandoned: list[tuple[str, Callable[[], None]]] = []
         with self._lock:
             if self._stopping or not self._started:
                 return
@@ -676,11 +791,29 @@ class SchedulerEngine:
                     ]
                     if not unfinished:
                         continue
-                    for key in list(self._resources):
-                        if key.user_id == uid:
-                            abandoned.append((uid, self._resources.pop(key)))
+                    logged = False
                     for phase in unfinished:
+                        key = phase.key
+                        observer = self._observer
+                        outcome = "deadlock"
+                        if observer is not None:
+                            if observer.has_failure(key):
+                                outcome = "failed"
+                            else:
+                                observer.fault(
+                                    key, "deadlock", "deadlock", emit=not logged
+                                )
+                                logged = True
                         self._complete_cancelled(phase)
+                        resource = self._resources.pop(key, None)
+                        if resource is None:
+                            self._finish(key, outcome)
+                        else:
+                            # Replacement can reuse this key during unlocked cleanup.
+                            cleanup = partial(resource.finish, success=False)
+                            if observer is not None:
+                                cleanup = observer.abandon(key, outcome, cleanup)
+                            abandoned.append((uid, cleanup))
                     self._phase_order.pop(uid, None)
                     reasons = blocked_by_user.get(uid, [])
                     detail = (
@@ -693,10 +826,10 @@ class SchedulerEngine:
 
             self._persist_locked()
 
-        for uid, resource in abandoned:
+        for uid, cleanup in abandoned:
             with user_context(uid):
                 try:
-                    resource.finish(success=False)
+                    cleanup()
                 except Exception as exc:
                     logging.getLogger(__name__).exception("Resource cleanup failed")
                     errors_to_report[uid] += f"\n{exc}"
@@ -712,6 +845,27 @@ class SchedulerEngine:
         event: CancellationEvent,
         done: threading.Event,
     ) -> None:
+        with ExitStack() as work:
+            work.enter_context(task_context(key.phase))
+            op = work.enter_context(self._operation(key, "initialize"))
+            error = self._initialize(
+                key, factory, prepare, callback, event, done, work, op
+            )
+        if error is not None:
+            self._emit_error(error, user_id=key.user_id)
+        self._schedule()
+
+    def _initialize(
+        self,
+        key: PhaseKey,
+        factory: Callable,
+        prepare: Callable | None,
+        callback: Callable | None,
+        event: CancellationEvent,
+        done: threading.Event,
+        work: ExitStack,
+        op: Operation | None,
+    ) -> str | None:
         with self._lock:
             record = self._phases[key].model_copy(deep=True)
         initialization = record.meta.get("initialization")
@@ -755,6 +909,7 @@ class SchedulerEngine:
             lambda stage: report("stage", stage),
         )
         error = None
+        cause: Exception | str = "initialization"
         groups = None
         try:
             if preparing and prepare is not None and not event.is_set():
@@ -766,6 +921,7 @@ class SchedulerEngine:
             logging.getLogger(__name__).exception("Phase initialization failed")
             if not event.is_set():
                 error = _error_text(exc)
+                cause = exc
         installed = False
         try:
             with self._lock:
@@ -800,11 +956,16 @@ class SchedulerEngine:
         except Exception as exc:
             logging.getLogger(__name__).exception("Phase registration failed")
             error = _error_text(exc)
+            cause = exc
         with self._lock:
             self._initializing.pop(key)
             phase.state = TaskState.PENDING
             if phase.meta.get("cancelled") or (self._stopping and not installed):
                 error = None
+                if op is not None:
+                    op.outcome = (
+                        "cancelled" if phase.meta.get("cancelled") else "interrupted"
+                    )
                 if preparing:
                     phase.meta["initialization"]["state"] = TaskState.PENDING
             elif self._factories.get(key.phase) is not factory:
@@ -816,12 +977,21 @@ class SchedulerEngine:
             if error is not None:
                 self._specs.pop(key, None)
                 phase.meta.setdefault("initialization", {})["error"] = error
+                if self._observer is not None:
+                    self._observer.fault(key, "initialization", cause, op=op)
+            # Close the child before ending the root or admitting another worker.
+            work.close()
+            if error is not None:
                 self._fail_locked(key, error)
+            elif (
+                installed
+                and self._observer is not None
+                and not phase.meta.get("cancelled")
+            ):
+                self._observer.blocked(phase, "queue")
             done.set()
             self._persist_locked()
-        if error is not None:
-            self._emit_error(error, user_id=key.user_id)
-        self._schedule()
+        return error
 
     @staticmethod
     def _validate_restored_groups(
@@ -921,6 +1091,39 @@ class SchedulerEngine:
                 )
             )
 
+    def _step_fault(
+        self,
+        context: StepContext,
+        key: PhaseKey,
+        op: Operation | None,
+        exc: Exception,
+        commit: Operation | None = None,
+    ) -> None:
+        if op is None:
+            return
+        with self._lock:
+            observer = self._observer
+            if observer is None:
+                return
+            if (
+                self._stopping
+                or context.is_cancelled()
+                or self._phases[key].meta.get("cancelled")
+            ):
+                observer.cancelled(key, op, stopping=self._stopping)
+                if commit is not None:
+                    observer.cancelled(key, commit, stopping=self._stopping)
+                return
+            observer.fault(
+                key,
+                "commit" if commit else "runner",
+                exc,
+                op=commit or op,
+                group=context.group_id,
+                step=context.step_id,
+            )
+            op.outcome = "failed"
+
     def _run_group(
         self,
         key: PhaseKey,
@@ -937,11 +1140,38 @@ class SchedulerEngine:
         def run(
             index: int, step: StepSpec, context: StepContext, workspace: StepWorkspace
         ) -> None:
-            with user_context(key.user_id):
+            with (
+                user_context(key.user_id),
+                task_context(key.phase),
+                self._operation(
+                    key,
+                    "step",
+                    group_id=record.id,
+                    step_id=step.id,
+                    quota=context.quota,
+                ) as op,
+            ):
                 try:
-                    step.runner(context)
+                    try:
+                        step.runner(context)
+                    except Exception as exc:
+                        self._step_fault(context, key, op, exc)
+                        raise
                     if not event.is_set():
-                        workspace.commit(step.writes)
+                        with self._operation(
+                            key, "commit", group_id=record.id, step_id=step.id
+                        ) as commit:
+                            try:
+                                workspace.commit(step.writes)
+                            except Exception as exc:
+                                self._step_fault(context, key, op, exc, commit)
+                                raise
+                    if op is not None and (event.is_set() or self._stopping):
+                        with self._lock:
+                            if self._observer is not None:
+                                self._observer.cancelled(
+                                    key, op, stopping=self._stopping
+                                )
                 except Exception as exc:
                     logging.getLogger(__name__).exception("Step execution failed")
                     killed_peer = (
@@ -990,6 +1220,8 @@ class SchedulerEngine:
                 self._pool_usage[pool_id] -= amount
                 if not self._pool_usage[pool_id]:
                     del self._pool_usage[pool_id]
+            if self._observer is not None:
+                self._observer.usage(quotas, self._pool_usage)
             others = any(g.state == TaskState.RUNNING for g in phase.groups)
             success = all(g.state == TaskState.COMPLETED for g in phase.groups)
             terminal = (
@@ -1021,12 +1253,14 @@ class SchedulerEngine:
             (step.error for g in phase.groups for step in g.steps if step.error), None
         )
         try:
-            resources.finish(
+            self._finish_resources(
+                key,
+                resources,
                 success=(
                     success
                     and not self._stopping
                     and not resources.cancel_event.is_set()
-                )
+                ),
             )
         except Exception as exc:
             logging.getLogger(__name__).exception("Step group failed")
@@ -1056,6 +1290,7 @@ class SchedulerEngine:
                 for step in group.steps:
                     step.state = TaskState.COMPLETED
                 phase.state = TaskState.COMPLETED
+                self._finish(key, "success")
                 self._prune_completed_order_locked()
             else:
                 phase.state = TaskState.PENDING
@@ -1080,6 +1315,7 @@ class SchedulerEngine:
         record.meta.update(failed=True, error=error)
         self._complete_cancelled(record)
         self._cancel_dependents_locked(key)
+        self._finish(key, "failed")
         self._prune_completed_order_locked()
 
     def _cancel_dependents_locked(self, key: PhaseKey) -> None:
@@ -1093,6 +1329,8 @@ class SchedulerEngine:
                     continue
                 if any(d.mode == "hard" and d.key == parent for d in record.depends_on):
                     self._complete_cancelled(record)
+                    if self._observer is not None:
+                        self._observer.finish(child, "dependency_cancelled", parent=key)
                     pending.append(child)
 
     def _hard_downstream(self, root_key: PhaseKey) -> set[PhaseKey]:
@@ -1150,6 +1388,10 @@ class SchedulerEngine:
         with self._lock:
             if error is not None:
                 record.meta.update(failed=True, error=error)
+                if self._observer is not None:
+                    self._observer.fault(key, "explicit", "explicit")
+            if self._observer is not None:
+                self._observer.clear_waits(key)
             self._cancel_dependents_locked(key)
             self._prune_completed_order_locked()
             active = [
@@ -1181,7 +1423,7 @@ class SchedulerEngine:
         if resources is not None:
             with user_context(uid):
                 try:
-                    resources.finish(success=False)
+                    self._finish_resources(key, resources, success=False)
                 except Exception as exc:
                     logging.getLogger(__name__).exception("Phase cleanup failed")
                     error = f"{error}\n{exc}" if error is not None else str(exc)
@@ -1189,6 +1431,7 @@ class SchedulerEngine:
             self._complete_cancelled(record)
             # An initialization callback can submit a dependent during cancellation.
             self._cancel_dependents_locked(key)
+            self._finish(key, "failed" if error is not None else "cancelled")
             self._prune_completed_order_locked()
             self._persist_locked()
         if error is not None:

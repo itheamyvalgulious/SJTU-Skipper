@@ -3,47 +3,53 @@ import { computed, inject, onUnmounted, readonly, ref, watch } from "vue";
 import { requestJson } from "../../api/client";
 import AppButton from "../../components/AppButton.vue";
 import AppFormField from "../../components/AppFormField.vue";
+import AppProgress from "../../components/AppProgress.vue";
 import AppSelect from "../../components/AppSelect.vue";
 import { viewActiveKey } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
+import ManimLog from "./ManimLog.vue";
 
 interface Lecture {
   id: string;
+  run_id: string | null;
   label: string;
   status: string;
   video: string | null;
   subtitles: string | null;
+  active: boolean;
+  elapsed_seconds: number | null;
+  progress: { completed: number; total: number } | null;
 }
 
 interface State {
   lectures: Lecture[];
-  active: string | null;
-  elapsed_seconds: number | null;
 }
 
-const state = ref<State>({ lectures: [], active: null, elapsed_seconds: null });
+const state = ref<State>({ lectures: [] });
 const selectedId = ref("");
 const error = ref("");
 const loading = ref(false);
-const submitting = ref(false);
+const submitting = ref(new Set<string>());
 const selected = computed(() =>
   state.value.lectures.find((lecture) => lecture.id === selectedId.value),
 );
-const active = computed(() =>
-  state.value.lectures.find((lecture) => lecture.id === state.value.active),
-);
+const active = computed(() => state.value.lectures.some((lecture) => lecture.active));
 const options = computed(() => state.value.lectures.map(({ id, label }) => ({ value: id, label })));
 let timer: ReturnType<typeof setTimeout> | undefined;
 let closed = false;
+let revision = 0;
 const visible = inject(viewActiveKey, readonly(ref(true)));
 
 async function refresh() {
   if (!appStore.can("manim_video.lecture.read")) return;
-  if (loading.value || closed || !visible.value) return;
+  if (closed || !visible.value) return;
+  const request = ++revision;
   clearTimeout(timer);
   loading.value = true;
   try {
-    state.value = await requestJson<State>("GET", "/api/manim");
+    const result = await requestJson<State>("GET", "/api/manim");
+    if (request !== revision) return;
+    state.value = result;
     if (!selected.value) {
       const current = state.value.lectures.find(
         (lecture) => lecture.id === `class:${appStore.state.selectedClassId}`,
@@ -54,29 +60,31 @@ async function refresh() {
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    loading.value = false;
-    if (!closed && visible.value && state.value.active) timer = setTimeout(refresh, 4000);
+    if (request === revision) loading.value = false;
+    if (request === revision && !closed && visible.value && active.value)
+      timer = setTimeout(refresh, 4000);
   }
 }
 
 async function generate() {
   if (!appStore.can("manim_video.lecture.generate")) return;
-  if (!selected.value || state.value.active || submitting.value || loading.value) return;
-  submitting.value = true;
+  const lecture = selected.value;
+  if (!lecture || lecture.active || submitting.value.has(lecture.id)) return;
+  submitting.value.add(lecture.id);
   try {
-    await requestJson("POST", `/api/manim/${encodeURIComponent(selected.value.id)}/generate`);
+    await requestJson("POST", `/api/manim/${encodeURIComponent(lecture.id)}/generate`);
     await refresh();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    submitting.value = false;
+    submitting.value.delete(lecture.id);
   }
 }
 
 watch(
   visible,
   (shown) => {
-    if (shown && !submitting.value) void refresh();
+    if (shown) void refresh();
     else clearTimeout(timer);
   },
   { immediate: true },
@@ -94,33 +102,41 @@ onUnmounted(() => {
     <AppFormField v-if="options.length" id="manim-lecture" label="已发布讲义">
       <AppSelect id="manim-lecture" v-model="selectedId" :options="options" />
     </AppFormField>
-    <p v-else-if="!loading && !error">还没有已发布的知识讲义。请先在课程笔记页生成并发布讲义。</p>
+    <p v-else-if="!loading && !error">暂无已发布的知识讲义．</p>
     <div class="actions">
       <AppButton
         v-if="appStore.can('manim_video.lecture.generate') && selected"
         type="button"
-        :disabled="loading || submitting || !!state.active"
+        :disabled="selected.active || submitting.has(selected.id)"
         @click="generate"
       >
         生成精简视频
       </AppButton>
-      <AppButton
-        type="button"
-        variant="secondary"
-        :disabled="loading || submitting"
-        @click="refresh"
-      >
+      <AppButton type="button" variant="secondary" :disabled="loading" @click="refresh">
         刷新
       </AppButton>
     </div>
-    <p v-if="active" role="status">
-      {{ active.label }}，{{ active.status }}，已运行
-      {{ Math.floor((state.elapsed_seconds ?? 0) / 60) }} 分钟
+    <p v-if="selected?.status" role="status">
+      {{ selected.status
+      }}<span v-if="selected.elapsed_seconds !== null"
+        >，已用 {{ selected.elapsed_seconds }} 秒</span
+      >
     </p>
-    <p v-else-if="selected?.status" role="status">{{ selected.status }}</p>
+    <AppProgress
+      v-if="selected?.active"
+      :value="selected.progress?.completed"
+      :max="selected.progress?.total ?? 1"
+    />
+    <ManimLog
+      v-if="selected?.run_id && appStore.can('agent.log.read')"
+      :key="JSON.stringify([selected.id, selected.run_id])"
+      :lecture-id="selected.id"
+      :run-id="selected.run_id"
+      :active="selected.active"
+    />
     <video
       v-if="visible && selected?.video"
-      :key="selected.video"
+      :key="selected.video + selected.active"
       controls
       preload="metadata"
       :src="selected.video"

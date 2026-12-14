@@ -15,14 +15,13 @@ def builtin_plugins(config: AppConfig) -> list[Plugin]:
     can still run isolated plugin tests.
     """
 
-    from integrations.manim.web import ManimVideoPlugin
-
     from .agent.plugin import AgentPlugin
     from .ask.plugin import AskPlugin
     from .document_stc import DocumentSTCPlugin
     from .input.plugin import InputPlugin
     from .learning.plugin import LearningPlugin
     from .llm_core.plugin import LLMPlugin
+    from .manim.plugin import ManimVideoPlugin
     from .notes import NotesPlugin
     from .preference.plugin import PreferencePlugin
     from .prepare import PreparePlugin

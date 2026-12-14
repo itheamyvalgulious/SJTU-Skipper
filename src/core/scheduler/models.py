@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -21,6 +21,9 @@ from pydantic import (
 )
 
 from core.context import validate_user_id
+
+if TYPE_CHECKING:
+    from .telemetry import SchedulerTelemetry
 
 
 def _validate_single_component(value: str, label: str = "Component") -> str:
@@ -38,6 +41,12 @@ class TaskState(StrEnum):
     PENDING = "pending"
     RUNNING = "running"
     COMPLETED = "completed"
+
+
+class StepOutcome(StrEnum):
+    RETRY = "retry"
+    SKIP = "skip"
+    WARNING = "warning"
 
 
 class PoolDefinition(BaseModel):
@@ -312,6 +321,11 @@ class StepContext(ProgressContext):
     resources: PhaseResources | None = None
     progress_reporter: Callable | None = None
     quota: Mapping[str, int] = field(default_factory=dict)
+    observer: SchedulerTelemetry | None = None
+
+    def report_outcome(self, outcome: StepOutcome, *, reason: str) -> None:
+        if self.observer is not None:
+            self.observer.report(self, outcome, reason)
 
 
 @dataclass

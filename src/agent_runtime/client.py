@@ -16,6 +16,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
 from config import AppConfig
 from core.agent_types import IPCMethod, RuntimeFrameType
 from core.byok import (
@@ -37,6 +39,7 @@ from core.context import (
     user_settings_path,
     validate_user_id,
 )
+from core.scheduler.telemetry import current_task
 
 logger = logging.getLogger(__name__)
 
@@ -751,16 +754,21 @@ class RuntimeClient:
                 raise RuntimeError(self._reader_error)
             self._pending[request_id] = target
         try:
+            request: dict[str, Any] = {
+                "id": request_id,
+                "method": method,
+                "params": params,
+            }
+            carrier: dict[str, str] = {}
+            TraceContextTextMapPropagator().inject(carrier)
+            if parent := carrier.get("traceparent"):
+                request["traceparent"] = parent
+            if task := current_task():
+                request["task"] = task
             with self._write_lock:
                 process = self._process
                 assert process is not None and process.stdin is not None
-                process.stdin.write(
-                    json.dumps(
-                        {"id": request_id, "method": method, "params": params},
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
+                process.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
                 process.stdin.flush()
             if on_sent is not None:
                 on_sent()

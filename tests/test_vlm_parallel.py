@@ -301,6 +301,10 @@ def test_failed_window_continues(tmp_path, monkeypatch, live, failure):
         with StepWorkspace(tmp_path, "lecture", "prepare", "vlm_0000") as workspace:
             ctx = context(workspace)
             ctx.progress_reporter = progress.append
+            outcomes = []
+            ctx.report_outcome = lambda outcome, *, reason: outcomes.append(
+                (outcome, reason)
+            )
             if live:
                 channel = ctx.channel.channel("video", maxsize=2)
                 for start in range(2):
@@ -324,6 +328,9 @@ def test_failed_window_continues(tmp_path, monkeypatch, live, failure):
                 (1, 2, "Next theorem")
             ]
             assert not ctx.is_cancelled()
+        assert outcomes == [
+            ("skip", "provider_error" if failure == "network" else failure)
+        ]
         assert plugin._requests == set()
         if live:
             assert [row["completed"] for row in progress] == [0, 0, 1, 1, 2]

@@ -442,6 +442,8 @@ class ExecutionBlock(APIModel):
     id: str
     kind: str
     status: str
+    scene_id: str | None = None
+    error: str | None = None
     text: str | None = None
     name: str | None = None
     arguments: Any = None

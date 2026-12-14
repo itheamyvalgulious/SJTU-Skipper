@@ -19,12 +19,14 @@ for (const key of Object.keys(process.env)) {
   if (key.startsWith("PI_") || key.startsWith("OMP_") || key.startsWith("OTEL_"))
     delete process.env[key];
 }
+// The SDK otherwise uses the launcher's trace as the parent of unrelated requests.
+delete process.env.TRACEPARENT;
 process.env.PI_CODING_AGENT_DIR = root;
 // SDK imports read environment settings. Load them only after environment isolation.
 const [
   { Runtime },
   { IpcResponseType, runtimeBootstrapSchema, validate },
-  { configureTelemetry, shutdownTelemetry },
+  { configureTelemetry, shutdownTelemetry, withTaskContext },
 ] = await Promise.all([import("./runtime"), import("./schemas"), import("./telemetry")]);
 const bootstrap: RuntimeBootstrap = validate(
   runtimeBootstrapSchema,
@@ -117,8 +119,10 @@ try {
     }
     const operation = (async () => {
       try {
-        const result = await runtime.dispatch(request.method, request.params, (name, data) =>
-          send({ id: request.id, type: IpcResponseType.EVENT, name, data }),
+        const result = await withTaskContext(request, () =>
+          runtime.dispatch(request.method, request.params, (name, data) =>
+            send({ id: request.id, type: IpcResponseType.EVENT, name, data }),
+          ),
         );
         send({ id: request.id, type: IpcResponseType.RESULT, result });
       } catch (error) {

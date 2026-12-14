@@ -7,6 +7,7 @@ from time import monotonic, time_ns
 from typing import Any
 
 from opentelemetry._logs import LogRecord, SeverityNumber
+from opentelemetry.context import Context
 from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -18,7 +19,7 @@ from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from opentelemetry.trace import NoOpTracer, SpanKind, StatusCode
+from opentelemetry.trace import NoOpTracer, Span, SpanKind, StatusCode
 
 from core.context import get_current_user_id
 
@@ -196,6 +197,17 @@ class TelemetryScope:
         if uid and "sjtu_skipper.user_id" not in merged:
             merged["sjtu_skipper.user_id"] = uid
         return merged
+
+    def start_span(
+        self,
+        name: str,
+        *,
+        attributes: Mapping[str, Any] | None = None,
+        context: Context | None = None,
+    ) -> Span:
+        return self._tracer().start_span(
+            name, attributes=self._span_attributes(attributes), context=context
+        )
 
     @contextmanager
     def span(

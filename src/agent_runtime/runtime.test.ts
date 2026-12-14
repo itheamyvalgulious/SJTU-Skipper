@@ -2671,6 +2671,7 @@ for (const exhausted of [false, true]) {
       const result = await env.runtime.dispatch(
         IpcMethod.GENERATE,
         {
+          board_recognition: true,
           messages: [
             {
               role: "user",
@@ -2718,6 +2719,7 @@ test("ordinary provider errors do not become loop retries", async () => {
       env.runtime.dispatch(
         IpcMethod.GENERATE,
         {
+          board_recognition: true,
           messages: [
             {
               role: "user",
@@ -2772,7 +2774,15 @@ test("non-board generation preserves streamed deltas", async () => {
       IpcMethod.GENERATE,
       {
         role: "note_writer",
-        messages: [{ role: "user", content: "Write notes" }],
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Write notes" },
+              { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+            ],
+          },
+        ],
       },
       (name, data) => {
         if (name === RuntimeEvent.LLM_DELTA) {
@@ -2807,6 +2817,7 @@ for (const [status, message, recoverable] of [
       const result = env.runtime.dispatch(
         IpcMethod.GENERATE,
         {
+          board_recognition: true,
           messages: [
             {
               role: "user",
@@ -2857,6 +2868,7 @@ test("cancel interrupts an active board stream", async () => {
       IpcMethod.GENERATE,
       {
         session_id: "active-board",
+        board_recognition: true,
         messages: [
           {
             role: "user",

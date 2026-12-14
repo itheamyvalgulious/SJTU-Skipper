@@ -18,7 +18,7 @@ from core.media import FrameSampler
 from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.quota import QuotaExceededError
-from core.scheduler import EOF, PhaseWorkspace, StepContext
+from core.scheduler import EOF, PhaseWorkspace, StepContext, StepOutcome
 from core.settings_spec import SettingsSpec, SettingType
 
 from .board import BoardStore
@@ -155,6 +155,7 @@ class VLMPlugin(Plugin):
             response = self._llm.call(
                 IPCMethod.GENERATE,
                 role="board_recognition",
+                board_recognition=True,
                 session_id=request,
                 class_id=ctx.class_id,
                 temperature=0.1,
@@ -170,6 +171,7 @@ class VLMPlugin(Plugin):
             raise
         except (RuntimeError, OSError) as exc:
             if not ctx.is_cancelled():
+                ctx.report_outcome(StepOutcome.SKIP, reason="provider_error")
                 self._ctx.logger.warning("VLM window %s-%s failed: %s", start, end, exc)
                 self._ctx.events.emit(
                     "toast",
@@ -189,7 +191,9 @@ class VLMPlugin(Plugin):
                 isinstance(error, dict)
                 and error.get("code") == GenerationErrorCode.THINKING_LOOP
             ):
+                ctx.report_outcome(StepOutcome.SKIP, reason="thinking_loop")
                 return None
+            ctx.report_outcome(StepOutcome.SKIP, reason="transient_provider")
             self._ctx.logger.warning("VLM window %s-%s failed: %s", start, end, error)
             self._ctx.events.emit(
                 "toast",
@@ -199,6 +203,7 @@ class VLMPlugin(Plugin):
             )
             return None
         if response.get("finish_reason") == FinishReason.LENGTH:
+            ctx.report_outcome(StepOutcome.SKIP, reason="token_limit")
             self._ctx.logger.warning(
                 "VLM window %s-%s reached the token limit", start, end
             )

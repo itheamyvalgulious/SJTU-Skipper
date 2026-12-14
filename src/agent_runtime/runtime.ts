@@ -55,10 +55,13 @@ import {
 } from "./schemas";
 import { ChildKind, type ChildRun, SubagentGroup } from "./subagents";
 import {
+  ChatTimer,
   configureTelemetry,
   createSessionTelemetry,
   flushTelemetry,
   hasModelPricing,
+  type ModelAttempt,
+  modelOutcome,
   recordModelCall,
 } from "./telemetry";
 import { Workspace } from "./workspace";
@@ -168,6 +171,7 @@ interface Conversation {
   run?: RunControl;
   closing?: Promise<void>;
   session: AgentSession;
+  chatTimer: ChatTimer;
   role: string;
   compactionError?: string;
   workspace: Workspace;
@@ -792,15 +796,15 @@ export class Runtime {
             },
             emit,
             signal,
-            (message, durationMs) =>
+            (attempt) =>
               recordModelCall({
+                ...attempt,
                 operation: "chat",
                 role,
                 classId,
                 userId,
+                provider: resolved.model.provider,
                 requestedModel: resolved.model.id,
-                message,
-                durationMs,
                 priced: hasModelPricing(resolved.model),
               }),
           );
@@ -993,6 +997,7 @@ export class Runtime {
       const unsubscribe = conversation.session.subscribe((event) => {
         const base = { session_id: id, step: steps };
         if (event.type === "message_end" && event.message.role === "assistant") {
+          conversation.chatTimer.finish(event.message, control.controller.signal);
           const usage = event.message.usage;
           usageTotals.input += usage.input;
           usageTotals.output += usage.output;
@@ -1073,11 +1078,14 @@ export class Runtime {
                 });
               }
             } catch (error) {
+              conversation.chatTimer.finish(undefined, control.controller.signal, error);
               const last = this.lastAssistant(conversation);
               const aborted =
                 (error instanceof Error && error.name === "AbortError") ||
                 (last?.role === "assistant" && last.stopReason === "aborted");
               if (control.cancelled || generation === control.generation || !aborted) throw error;
+            } finally {
+              conversation.chatTimer.finish(undefined, control.controller.signal);
             }
             await this.settleRun(conversation, control);
             await conversation.workspace.exclusive(conversation.flush);
@@ -1444,15 +1452,15 @@ export class Runtime {
             console.error(compactionError);
             return { cancel: true };
           }
-          const recordCompaction = (message: AssistantMessage, durationMs: number) =>
+          const recordCompaction = (attempt: ModelAttempt) =>
             recordModelCall({
+              ...attempt,
               operation: "compaction",
               role: AgentRole.COMPACTION,
               classId: classId ?? null,
               userId,
+              provider: compact.model.provider,
               requestedModel: compact.model.id,
-              message,
-              durationMs,
               priced: hasModelPricing(compact.model),
             });
           return {
@@ -1466,12 +1474,29 @@ export class Runtime {
                 thinkingLevel: compact.thinkingLevel === "auto" ? undefined : compact.thinkingLevel,
                 sessionId: id,
                 completeImpl: async (model, context, options) => {
-                  const started = Date.now();
-                  const message = await completeSimple(model, context, options);
-                  recordCompaction(message, Date.now() - started);
-                  return message;
+                  const started = performance.now();
+                  let message: AssistantMessage | undefined;
+                  let failure: unknown;
+                  try {
+                    message = await completeSimple(model, context, options);
+                    return message;
+                  } catch (error) {
+                    failure = error;
+                    throw error;
+                  } finally {
+                    recordCompaction({
+                      message,
+                      durationMs: performance.now() - started,
+                      outcome: modelOutcome(message, options.signal ?? event.signal, failure),
+                    });
+                  }
                 },
-                onRemoteUsage: (message) => recordCompaction(message, message.duration ?? 0),
+                onRemoteUsage: (message) =>
+                  recordCompaction({
+                    message,
+                    durationMs: message.duration ?? 0,
+                    outcome: modelOutcome(message, event.signal),
+                  }),
               },
             ),
           };
@@ -1511,6 +1536,13 @@ export class Runtime {
         if (!FILE_TOOLS.has(name) && !customNames.has(name))
           throw new Error(`Unknown tool: ${name}`);
       for (const name of customNames) toolNames.add(name);
+      const identity = {
+        role,
+        userId,
+        provider: resolved.model.provider,
+        requestedModel: resolved.model.id,
+      };
+      const chatTimer = new ChatTimer(identity);
       const manager = SessionManager.inMemory(cwd);
       const result = await createAgentSession({
         cwd,
@@ -1521,10 +1553,10 @@ export class Runtime {
         authStorage: this.auth,
         modelRegistry: config.registry,
         telemetry: createSessionTelemetry({
+          ...identity,
           sessionId: id,
-          role,
           classId: classId ?? null,
-          userId,
+          onChatStart: () => chatTimer.start(),
           hasPricing: (providerId, modelId) => {
             const model = config.registry.find(providerId, modelId);
             return model ? hasModelPricing(model) : false;
@@ -1634,6 +1666,7 @@ export class Runtime {
       }
       this.sessions.set(id, {
         session: result.session,
+        chatTimer,
         owner: child?.owner,
         config,
         role,

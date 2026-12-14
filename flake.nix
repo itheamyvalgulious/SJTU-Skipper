@@ -93,10 +93,33 @@
           python313
           uv
           ffmpeg
+          # Use the same TeX and FFmpeg tools for Manim and the application.
+          (runCommand "manim-cli" { } ''
+            mkdir -p $out/bin
+            ln -s ${manim.overridePythonAttrs { makeWrapperArgs = [ ]; }}/bin/manim $out/bin/manim
+          '')
+          fontconfig
+          noto-fonts-cjk-sans
           (pkgs.texliveSmall.withPackages (
             ps: with ps; [
               xetex
               latex-bin
+              dvisvgm
+              babel-english
+              doublestroke
+              setspace
+              rsfs
+              fundus-calligra
+              everysel
+              cm-super
+              microtype
+              physics
+              wasysym
+              wasy
+              jknapltx
+              ragged2e
+              relsize
+              tipa
               standalone
               preview
               pgf
@@ -115,6 +138,7 @@
           util-linux
           pkg-config
           ty
+          typescript
           vue-language-server
           ruff
           bun
@@ -122,6 +146,7 @@
           formatter
         ];
         UV_PYTHON = "${pkgs.python313}/bin/python3";
+        FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.noto-fonts-cjk-sans ]; };
         UV_PYTHON_DOWNLOADS = "never";
         VUE_LANGUAGE_SERVER = "${pkgs.vue-language-server}/lib/language-tools/packages/language-server";
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [

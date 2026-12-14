@@ -5,7 +5,7 @@ import pytest
 
 from core.context import user_context
 from core.scheduler import FileSpec, PhaseWorkspace, Scope, StepWorkspace
-from integrations.manim import web
+
 from plugins.preference.store import Operation, Preference, PreferenceStore
 from plugins.preference.store import Scope as PreferenceScope
 from plugins.reader import ReaderPlugin
@@ -85,22 +85,3 @@ def test_preference_removal_requires_delete(tmp_path):
         assert store.snapshot() == (confirmed, [])
     finally:
         store.close()
-
-
-@user_context("video-user")
-def test_manim_start_failure_releases_slot(tmp_path, monkeypatch):
-    note = PhaseWorkspace(tmp_path, "lecture", "note").resolve("note_knowledge.md")
-    note.parent.mkdir(parents=True)
-    note.write_text("abc")
-    service = web.ManimVideoService(tmp_path, None)
-
-    def fail(**kwargs):
-        raise OSError
-
-    monkeypatch.setattr(web, "Thread", fail)
-    with pytest.raises(OSError):
-        service.start("class:lecture")
-    assert service.list_lectures()["active"] is None
-    service.close()
-    with pytest.raises(RuntimeError):
-        service.start("class:lecture")

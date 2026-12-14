@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import re
-import shutil
 import stat
 import subprocess
-import time
 from collections.abc import Callable
+from concurrent.futures import CancelledError
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
+
+from core.render_sandbox import find_tool, run_sandbox
 
 _PREAMBLE = rb"""\documentclass[border=4pt]{standalone}
 \usepackage{amsmath,amssymb,tikz,xeCJK}
@@ -18,36 +19,6 @@ _PREAMBLE = rb"""\documentclass[border=4pt]{standalone}
 _LIMIT = 32 * 1024 * 1024
 _TIMEOUT = 30
 _SVG = "{http://www.w3.org/2000/svg}"
-
-
-def _tool(name: str) -> str:
-    path = shutil.which(name)
-    if not path:
-        raise ValueError(f"Cannot find {name} on PATH.")
-    # Resolve profile directories, but keep the xelatex name for format selection.
-    binary = Path(path)
-    return str(binary.parent.resolve() / binary.name)
-
-
-def _runtime_mounts() -> list[str]:
-    mounts = []
-    for path in (
-        "/nix/store",
-        "/usr",
-        "/bin",
-        "/lib",
-        "/lib64",
-        "/etc/ld.so.cache",
-        "/etc/fonts",
-        "/etc/texmf",
-        "/var/lib/texmf",
-        "/var/cache/fontconfig",
-    ):
-        mounts.extend(("--ro-bind-try", path, path))
-    # XeTeX starts its PDF driver through /bin/sh.
-    if not Path("/bin/sh").exists():
-        mounts.extend(("--symlink", _tool("bash"), "/bin/sh"))
-    return mounts
 
 
 def _diagnostic(tool: str, tail: bytes, work: Path) -> str:
@@ -71,65 +42,20 @@ def _run(
     tool: str,
     *args: str,
 ) -> None:
-    if cancelled and cancelled():
-        raise ValueError("Rendering cancelled.")
-    executable = _tool(tool)
-    command = [
-        _tool("prlimit"),
-        f"--fsize={_LIMIT}:{_LIMIT}",
-        "--",
-        _tool("bwrap"),
-        "--unshare-all",
-        "--die-with-parent",
-        "--new-session",
-        *_runtime_mounts(),
-        "--dev",
-        "/dev",
-        "--proc",
-        "/proc",
-        "--tmpfs",
-        "/tmp",
-        "--bind",
-        str(work),
-        "/work",
-        "--chdir",
-        "/work",
-        "--",
-        executable,
-        *args,
-    ]
-    # Keep the log outside the mount. A looping TeX job must not fill a pipe
-    # or accumulate unbounded output in the application process.
-    with (
-        TemporaryFile() as log,
-        subprocess.Popen(
-            command,
-            env={"HOME": "/tmp", "PATH": f"{Path(executable).parent}:/usr/bin:/bin"},
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        ) as proc,
-    ):
-        deadline = time.monotonic() + _TIMEOUT
-        try:
-            while True:
-                if cancelled and cancelled():
-                    raise ValueError("Rendering cancelled.")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ValueError(f"{tool} timed out.")
-                try:
-                    proc.wait(timeout=min(remaining, 0.1) if cancelled else remaining)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-        finally:
-            # Bubblewrap kills the PID namespace when its supervisor dies.
-            if proc.returncode is None:
-                proc.kill()
-        if proc.returncode:
-            log.seek(max(0, log.seek(0, 2) - 8192))
-            raise ValueError(_diagnostic(tool, log.read(), work))
+    try:
+        run_sandbox(
+            [str(find_tool(tool)), *args],
+            work,
+            timeout=_TIMEOUT,
+            file_limit=_LIMIT,
+            cancelled=cancelled,
+        )
+    except CancelledError as exc:
+        raise ValueError("Rendering cancelled.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"{tool} timed out.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(_diagnostic(tool, exc.output, work)) from exc
 
 
 def _check_output(path: Path) -> None:

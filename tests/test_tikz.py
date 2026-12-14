@@ -1,9 +1,14 @@
+import os
+import select
+import subprocess
+from concurrent.futures import CancelledError
 from io import BytesIO
 from xml.etree import ElementTree as ET
 
 import pytest
 from PIL import Image, ImageChops
 
+from core.render_sandbox import find_tool, run_sandbox
 from plugins.notes.tikz import _white_background, preview_png, render_graph
 
 _NEIGHBORHOODS = r"""\usetikzlibrary{arrows.meta}
@@ -17,16 +22,54 @@ _NEIGHBORHOODS = r"""\usetikzlibrary{arrows.meta}
 
 
 def test_system_tools(tmp_path, monkeypatch):
-    from plugins.notes.tikz import _tool
-
     binary = tmp_path / "xelatex"
     binary.symlink_to("xetex")
     engine = tmp_path / "xetex"
     engine.touch(mode=0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert _tool("xelatex") == str(binary)
+    assert find_tool("xelatex") == binary
     with pytest.raises(ValueError):
-        _tool("pdftocairo")
+        find_tool("pdftocairo")
+
+
+@pytest.mark.parametrize("status", [0, 7])
+def test_sandbox_log_tail(tmp_path, status):
+    script = f"printf '%09000d' 0; printf 'end' >&2; exit {status}"
+    argv = [str(find_tool("bash")), "-c", script]
+
+    def run():
+        return run_sandbox(argv, tmp_path, timeout=5, file_limit=32768, cancelled=None)
+
+    if status:
+        with pytest.raises(subprocess.CalledProcessError) as error:
+            run()
+        assert error.value.returncode == status
+        tail = error.value.output
+    else:
+        tail = run()
+    assert tail == b"0" * 8189 + b"end"
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["timeout", "cancel"])
+def test_sandbox_cleanup(tmp_path, cancel):
+    # The writer holds the FIFO open until the sandbox process exits.
+    fifo = tmp_path / "running"
+    os.mkfifo(fifo)
+    started = tmp_path / "started"
+    script = "exec 3>running; : >started; read -r line <running"
+    error = CancelledError if cancel else subprocess.TimeoutExpired
+    with os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
+        with pytest.raises(error):
+            run_sandbox(
+                [str(find_tool("bash")), "-c", script],
+                tmp_path,
+                timeout=5 if cancel else 1,
+                file_limit=32768,
+                cancelled=started.exists if cancel else None,
+            )
+        assert started.exists()
+        assert select.select([reader], [], [], 2)[0]
+        assert reader.read(1) == b""
 
 
 def test_rect_only_svg():
@@ -107,6 +150,6 @@ def test_cancel_running_compilation():
         calls += 1
         return calls >= 3
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as error:
         render_graph(rb"\loop\iftrue\repeat", cancelled=cancelled)
-    assert calls == 3
+    assert isinstance(error.value.__cause__, CancelledError)

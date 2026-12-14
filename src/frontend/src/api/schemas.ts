@@ -484,6 +484,9 @@ export interface PreferencesResponse {
 
 export interface ExecutionBlock {
   id?: string;
+  scene_id?: string | null;
+  label?: string;
+  plain?: boolean;
   kind: string;
   status?: string;
   text?: string;
@@ -537,6 +540,7 @@ export type WsEventType =
   | "scheduler.updated"
   | "scheduler.progress"
   | "agent.log.updated"
+  | "manim.log.updated"
   | "reader.updated"
   | "stt.updated"
   | "vlm.updated"
@@ -545,6 +549,7 @@ export type WsEventType =
   | "toast";
 
 interface ViewEventPayload {
+  run_id?: string;
   session_id?: string;
   sessions_changed?: boolean;
   class_id?: string;

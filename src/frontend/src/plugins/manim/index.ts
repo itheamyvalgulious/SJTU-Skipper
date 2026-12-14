@@ -12,11 +12,11 @@ const plugin: FrontendPlugin = {
       title: "Manim 视频",
       icon: Film,
       component: ManimPage,
-      menu: "debug",
+      menu: "view",
     });
     context.registerCommand({
       permissions: ["manim_video.lecture.read"],
-      id: "manim.debug",
+      id: "manim.open",
       title: "打开 Manim 视频",
       description: "从已发布讲义生成精简视频．",
       icon: Film,
