@@ -22,8 +22,8 @@ const roles = computed(() => (policy.value ? roleNames(policy.value.roles) : [])
 const revision = ref(0);
 </script>
 <template>
-  <main class="admin-page">
-    <h1>全站管理</h1>
+  <main class="system-settings-page">
+    <h1>系统设置</h1>
     <SettingsLayout :categories="categories" v-slot="{ active }">
       <AdminSettings
         v-if="appStore.can('admin.settings.read') || appStore.can('admin.llm.read')"
@@ -45,7 +45,7 @@ const revision = ref(0);
   </main>
 </template>
 <style scoped>
-.admin-page {
+.system-settings-page {
   padding: 1.25rem;
   min-width: 0;
   overflow: auto;

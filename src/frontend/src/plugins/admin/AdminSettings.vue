@@ -15,23 +15,13 @@ import AppFormField from "../../components/AppFormField.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
 
-interface AdminPlatformLlm {
-  provider_id: string;
-  base_url: string;
-  api: string;
-  api_key: string;
-  models: JsonObject;
-  roles: Record<string, string>;
-}
-
 import { appStore } from "../../stores/app";
+import LlmSettingsSection from "../llm/LlmSettingsSection.vue";
 
 const settings = appStore.can("admin.settings.read");
 const llm = appStore.state.plugins.includes("llm") && appStore.can("admin.llm.read");
 const loaded = ref(false);
-const writable = computed(() =>
-  appStore.can(activeGroupName.value === "LLM" ? "admin.llm.write" : "admin.settings.write"),
-);
+const writable = computed(() => appStore.can("admin.settings.write"));
 const error = ref("");
 const notice = ref("");
 
@@ -41,15 +31,6 @@ const values = reactive<JsonObject>({});
 const settingsBusy = ref(false);
 const props = defineProps<{ active: string | undefined }>();
 const emit = defineEmits<{ groups: [names: string[]] }>();
-
-// Platform LLM state
-const llmProviderId = ref("platform");
-const llmBaseUrl = ref("");
-const llmApi = ref("openai-completions");
-const llmApiKey = ref("");
-const llmModelsJson = ref("{}");
-const llmRolesJson = ref("{}");
-const llmBusy = ref(false);
 
 const visibleGroups = computed(() =>
   schema.value
@@ -96,11 +77,8 @@ function applyServerSettings(response: SettingsResponse): void {
 
 onMounted(async () => {
   try {
-    await Promise.all([
-      settings &&
-        requestJson<SettingsResponse>("GET", "/api/admin/settings").then(applyServerSettings),
-      llm && requestJson<AdminPlatformLlm>("GET", "/api/admin/platform-llm").then(applyPlatformLlm),
-    ]);
+    if (settings)
+      applyServerSettings(await requestJson<SettingsResponse>("GET", "/api/admin/settings"));
     loaded.value = true;
     emit(
       "groups",
@@ -142,82 +120,27 @@ async function saveServerSettings(): Promise<void> {
     settingsBusy.value = false;
   }
 }
-
-function applyPlatformLlm(config: AdminPlatformLlm): void {
-  llmProviderId.value = config.provider_id;
-  llmBaseUrl.value = config.base_url;
-  llmApi.value = config.api;
-  llmApiKey.value = config.api_key;
-  llmModelsJson.value = JSON.stringify(config.models, null, 2);
-  llmRolesJson.value = JSON.stringify(config.roles, null, 2);
-}
-
-async function savePlatformLlm(): Promise<void> {
-  llmBusy.value = true;
-  error.value = "";
-  notice.value = "";
-  try {
-    const models = JSON.parse(llmModelsJson.value) as JsonObject;
-    const roles = JSON.parse(llmRolesJson.value) as Record<string, string>;
-    const body = {
-      api_key: llmApiKey.value.trim(),
-      provider_id: llmProviderId.value.trim() || "platform",
-      base_url: llmBaseUrl.value.trim(),
-      api: llmApi.value.trim() || "openai-completions",
-      models,
-      roles,
-    };
-    const res = await requestJson<AdminPlatformLlm>("PUT", "/api/admin/platform-llm", body);
-    applyPlatformLlm(res);
-    notice.value = "平台默认模型配置已更新并同步至运行时．";
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    llmBusy.value = false;
-  }
-}
 </script>
 <template>
   <section>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
-    <div v-if="loaded && activeGroup">
+    <LlmSettingsSection v-if="llm && activeGroupName === 'LLM'" system />
+    <div v-else-if="loaded && activeGroup">
       <div v-if="writable && activeGroup" class="panel-actions">
         <AppButton
           type="button"
           variant="primary"
           :icon="Save"
-          :busy="settingsBusy || llmBusy"
-          @click="activeGroupName === 'LLM' ? savePlatformLlm() : saveServerSettings()"
+          :busy="settingsBusy"
+          @click="saveServerSettings"
         >
-          保存{{ activeGroupName === "LLM" ? "LLM 配置" : "服务端配置" }}
+          保存系统设置
         </AppButton>
       </div>
-      <fieldset :disabled="!writable || settingsBusy || llmBusy">
-        <AppPanel v-if="activeGroupName === 'LLM'" title="LLM">
-          <div class="form-grid">
-            <AppFormField id="platform-llm-pid" label="Provider ID">
-              <input id="platform-llm-pid" v-model="llmProviderId" type="text">
-            </AppFormField>
-            <AppFormField id="platform-llm-url" label="Base URL">
-              <input id="platform-llm-url" v-model="llmBaseUrl" type="url">
-            </AppFormField>
-            <AppFormField id="platform-llm-api" label="API 协议">
-              <input id="platform-llm-api" v-model="llmApi" type="text">
-            </AppFormField>
-            <AppFormField id="platform-llm-key" label="平台 API Key">
-              <input id="platform-llm-key" v-model="llmApiKey" type="text" spellcheck="false">
-            </AppFormField>
-            <AppFormField id="platform-llm-models" label="模型定义 JSON（models）">
-              <textarea id="platform-llm-models" v-model="llmModelsJson" class="mono-area" />
-            </AppFormField>
-            <AppFormField id="platform-llm-roles" label="默认角色路由 JSON（roles）">
-              <textarea id="platform-llm-roles" v-model="llmRolesJson" class="mono-area" />
-            </AppFormField>
-          </div>
-        </AppPanel>
-        <AppPanel v-else-if="activeGroup" :key="activeGroup.name" :title="activeGroup.name">
+      <fieldset :disabled="!writable || settingsBusy">
+        <AppPanel :key="activeGroup.name" :title="activeGroup.name">
           <section v-for="section in activeSections" :key="section.name" class="settings-section">
             <h3 v-if="section.name">{{ section.name }}</h3>
             <AppFormField
@@ -276,10 +199,7 @@ fieldset {
   border: 0;
   min-width: 0;
 }
-.form-grid {
-  display: grid;
-  gap: 14px;
-}
+
 .panel-actions {
   display: flex;
   justify-content: flex-end;
@@ -300,11 +220,7 @@ textarea {
   width: 100%;
   padding: 0.5rem;
 }
-.mono-area {
-  min-height: 180px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.82rem;
-}
+
 .error {
   color: var(--error);
 }

@@ -81,7 +81,7 @@ _CORE = (
     PermissionSpec("scheduler.queue.reorder", "调整队列顺序", Decision.ALLOW),
     PermissionSpec("scheduler.phase.cancel", "取消阶段", Decision.ALLOW),
     PermissionSpec("scheduler.output.clear", "清除阶段输出", Decision.ALLOW),
-    PermissionSpec("admin.panel.open", "打开全站管理"),
+    PermissionSpec("admin.panel.open", "打开系统设置"),
     PermissionSpec("admin.settings.read", "查看服务端配置"),
     PermissionSpec("admin.settings.write", "修改服务端配置"),
     PermissionSpec("admin.llm.read", "查看平台模型"),

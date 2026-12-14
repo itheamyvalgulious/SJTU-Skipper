@@ -365,18 +365,11 @@ class RuntimeClient:
         self._config.save_section("platform_llm", data)
 
     def get_platform_llm(self) -> dict[str, Any]:
-        rec = self._load_platform_llm_record()
-        providers = dict((rec["models"] or {}).get("providers") or {})
-        pid = rec.get("provider_id") or next(iter(providers), "platform")
-        pdef = dict(providers.get(pid) or {})
-        return {
-            "provider_id": pid,
-            "base_url": str(pdef.get("baseUrl") or ""),
-            "api": str(pdef.get("api") or "openai-completions"),
-            "api_key": rec["api_key"],
-            "models": deepcopy(rec["models"]),
-            "roles": dict(rec["roles"]),
-        }
+        with self._byok_lock:
+            catalog = self._build_user_catalog(
+                require_user_id(), editing=False, system=True
+            )
+            return {**catalog, "api_key": self._load_platform_llm_record()["api_key"]}
 
     def update_platform_llm(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         with self._byok_lock:
@@ -818,9 +811,11 @@ class RuntimeClient:
             roles = {**platform_roles, **(roles or {})}
         return models, self._role_selectors(roles or {}), custom
 
-    def _build_user_catalog(self, uid: str, *, editing: bool = True) -> dict[str, Any]:
+    def _build_user_catalog(
+        self, uid: str, *, editing: bool = True, system: bool = False
+    ) -> dict[str, Any]:
         raw_cat = self._raw_call(IPCMethod.CATALOG)
-        personal = editing or self._use_personal(uid)
+        personal = not system and (editing or self._use_personal(uid))
         models, selectors, has_custom = self._effective_user_definitions(
             uid, raw_cat, personal=personal
         )

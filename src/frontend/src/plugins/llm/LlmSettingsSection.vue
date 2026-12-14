@@ -46,7 +46,11 @@ import { resolveSchema } from "../../components/schemaForm";
 import { viewActiveKey } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 
-defineProps<{ usePersonal: boolean; personalDisabled: boolean }>();
+const props = defineProps<{
+  system?: boolean;
+  usePersonal?: boolean;
+  personalDisabled?: boolean;
+}>();
 const emit = defineEmits<{ setPersonal: [enabled: boolean] }>();
 type ProviderConnection = Omit<LlmProviderDefinition, "models" | "modelOverrides">;
 type ModelExtensions = Omit<LlmModelsDefinition, "providers">;
@@ -142,7 +146,23 @@ const priceLabels: Record<string, string> = {
   cacheRead: "缓存读取价格",
   cacheWrite: "缓存写入价格",
 };
-const canConfigure = computed(() => appStore.can("llm.configuration.write"));
+const canRead = computed(() => appStore.can(props.system ? "admin.llm.read" : "llm.catalog.read"));
+const canConfigure = computed(() =>
+  appStore.can(props.system ? "admin.llm.write" : "llm.configuration.write"),
+);
+const canEditKey = computed(() =>
+  props.system ? canConfigure.value : appStore.can("llm.credentials.write"),
+);
+const path = props.system ? "/api/admin/platform-llm" : "/api/llm/configuration";
+const providerId = ref("");
+function applySystem(value: LlmCatalogResponse & { api_key: string }) {
+  const id = value.providers[0]?.id;
+  if (!id) throw new Error("系统设置缺少模型提供方．");
+  providerId.value = id;
+  credentialKeys[id] = value.api_key;
+  ready.value = false;
+  apply(value);
+}
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -188,8 +208,10 @@ const providerSchema = computed(() => {
 const connectionSchema = computed(() => ({
   ...providerSchema.value,
   properties: Object.fromEntries(
-    Object.entries(providerSchema.value.properties ?? {}).filter(
-      ([key]) => key !== "models" && key !== "modelOverrides",
+    Object.entries(providerSchema.value.properties ?? {}).filter(([key]) =>
+      props.system
+        ? ["baseUrl", "api"].includes(key)
+        : key !== "models" && key !== "modelOverrides",
     ),
   ),
   required: providerSchema.value.required?.filter(
@@ -308,8 +330,9 @@ function apply(value: LlmCatalogResponse): void {
   syncLoginTimer();
 }
 async function load(): Promise<void> {
-  if (!appStore.can("llm.catalog.read")) return;
-  apply(await requestJson<LlmCatalogResponse>("GET", "/api/llm/catalog"));
+  if (!canRead.value) return;
+  if (props.system) applySystem(await requestJson("GET", path));
+  else apply(await requestJson<LlmCatalogResponse>("GET", "/api/llm/catalog"));
 }
 async function run(action: () => Promise<void>): Promise<void> {
   if (busy.value) return;
@@ -325,8 +348,18 @@ async function run(action: () => Promise<void>): Promise<void> {
   }
 }
 async function persist(): Promise<void> {
-  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
-  apply(await requestJson<LlmCatalogResponse>("PUT", "/api/llm/configuration", draft.value));
+  if (!canConfigure.value) return;
+  if (props.system) {
+    const id = providerIds.value[0];
+    if (!id) return;
+    applySystem(
+      await requestJson("PUT", path, {
+        ...draft.value,
+        provider_id: providerId.value,
+        api_key: credentialKeys[id],
+      }),
+    );
+  } else apply(await requestJson<LlmCatalogResponse>("PUT", path, draft.value));
   if (!rawChanged.value) syncRaw();
   message.value = "已保存配置．";
 }
@@ -346,6 +379,7 @@ function setConnection(id: string, value: ProviderConnection): void {
   if (!previous) return;
   draft.value.models.providers[id] = {
     ...value,
+    ...(props.system ? { auth: "apiKey" as const } : {}),
     models: previous.models,
     ...(previous.modelOverrides === undefined ? {} : { modelOverrides: previous.modelOverrides }),
   };
@@ -362,7 +396,7 @@ function setPreset(value: string): void {
     newProviderId.value = value === "opencode-go" ? "opencode-go" : "";
 }
 async function createProvider(): Promise<void> {
-  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
+  if (!canConfigure.value) return;
   const id = newProviderId.value.trim();
   if (id in draft.value.models.providers) throw new Error("提供方标识已存在．");
   const { models, ...connection } = newProvider.value;
@@ -382,7 +416,7 @@ async function createProvider(): Promise<void> {
   message.value = "已添加提供方．";
 }
 async function deleteProvider(id: string): Promise<void> {
-  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
+  if (!canConfigure.value) return;
   const providers = { ...draft.value.models.providers };
   delete providers[id];
   const next = { models: { ...draft.value.models, providers }, roles: draft.value.roles };
@@ -416,7 +450,7 @@ async function cancelLogin(): Promise<void> {
   await load();
 }
 async function discover(): Promise<void> {
-  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
+  if (!canConfigure.value) return;
   const id = modelProvider.value;
   const result = await requestJson<{ models: ModelDef[] }>("POST", "/api/llm/discover", {
     provider: id,
@@ -484,9 +518,19 @@ function parseObject(value: string): JsonObject {
   return result;
 }
 async function saveRaw(): Promise<void> {
-  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
+  if (!canConfigure.value) return;
   const next = { models: parseObject(rawModels.value), roles: parseObject(rawRoles.value) };
-  const value = await requestJson<LlmCatalogResponse>("PUT", "/api/llm/configuration", next);
+  if (props.system) {
+    applySystem(
+      await requestJson("PUT", path, {
+        ...next,
+        provider_id: Object.keys(next.models.providers ?? {})[0],
+      }),
+    );
+    message.value = "已保存配置．";
+    return;
+  }
+  const value = await requestJson<LlmCatalogResponse>("PUT", path, next);
   draft.value = clone(value.definitions);
   apply(value);
   syncRoleDrafts();
@@ -527,7 +571,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section v-if="appStore.can('llm.catalog.read')" class="llm-settings" data-llm-settings>
+  <section v-if="canRead" class="llm-settings" data-llm-settings>
     <header class="section-heading">
       <h2>LLM</h2>
       <AppButton
@@ -540,7 +584,7 @@ onUnmounted(() => {
         @click="run(load)"
       />
     </header>
-    <AppFormField id="llm-use-personal" label="使用个人 LLM 配置" checkbox>
+    <AppFormField v-if="!system" id="llm-use-personal" label="使用个人 LLM 配置" checkbox>
       <input
         id="llm-use-personal"
         type="checkbox"
@@ -625,7 +669,10 @@ onUnmounted(() => {
       >
         <AppPanel
           v-if="
-            appStore.can('admin.panel.open') && appStore.can('llm.opencode.manage') && catalog.login
+            appStore.can('admin.panel.open') &&
+            !system &&
+            appStore.can('llm.opencode.manage') &&
+            catalog.login
           "
           title="等待 OpenCode 授权"
           data-llm-login
@@ -660,6 +707,24 @@ onUnmounted(() => {
           <details>
             <summary>连接与凭据</summary>
             <form @submit.prevent="saveConfiguration">
+              <template v-if="system">
+                <AppFormField id="platform-provider" label="提供方 ID"
+                  ><input
+                    id="platform-provider"
+                    v-model.trim="providerId"
+                    required
+                    :disabled="!canConfigure || busy"
+                  ></AppFormField
+                >
+                <AppFormField id="platform-key" label="API Key"
+                  ><input
+                    id="platform-key"
+                    v-model="credentialKeys[id]"
+                    :disabled="!canConfigure || busy"
+                    spellcheck="false"
+                  ></AppFormField
+                >
+              </template>
               <SchemaForm
                 :schema="connectionSchema"
                 :root-schema="catalog.definition_schema"
@@ -679,7 +744,8 @@ onUnmounted(() => {
           </details>
           <form
             v-if="
-              appStore.can('llm.credentials.write') &&
+              !system &&
+              canEditKey &&
               draft.models.providers[id]?.auth !== 'none' &&
               draft.models.providers[id]?.auth !== 'oauth'
             "
@@ -705,6 +771,7 @@ onUnmounted(() => {
             <AppButton
               v-if="
                 appStore.can('admin.panel.open') &&
+                !system &&
                 appStore.can('llm.opencode.manage') &&
                 draft.models.providers[id]?.auth === 'oauth'
               "
@@ -715,7 +782,8 @@ onUnmounted(() => {
               >关联套餐</AppButton
             ><AppButton
               v-if="
-                appStore.can('llm.credentials.write') &&
+                !system &&
+                canEditKey &&
                 catalog.providers.find((provider) => provider.id === id)?.configured &&
                 draft.models.providers[id]?.auth !== 'none'
               "
@@ -726,7 +794,7 @@ onUnmounted(() => {
               @click="run(() => deleteCredentials(id))"
               >删除凭据</AppButton
             ><AppButton
-              v-if="appStore.can('llm.configuration.write')"
+              v-if="!system && canConfigure"
               :icon="Trash2"
               variant="danger"
               :disabled="busy"
@@ -736,10 +804,7 @@ onUnmounted(() => {
             >
           </div>
         </AppPanel>
-        <AppPanel
-          v-if="appStore.can('llm.configuration.write')"
-          title="添加提供方"
-          data-llm-new-provider
+        <AppPanel v-if="!system && canConfigure" title="添加提供方" data-llm-new-provider
           ><form @submit.prevent="run(createProvider)">
             <AppFormField id="llm-preset" label="预设"
               ><AppSelect
@@ -781,7 +846,7 @@ onUnmounted(() => {
             >
           </form></AppPanel
         >
-        <AppPanel title="配置扩展参数"
+        <AppPanel v-if="!system" title="配置扩展参数"
           ><form @submit.prevent="saveConfiguration">
             <SchemaForm
               :schema="extensionsSchema"
@@ -902,7 +967,7 @@ onUnmounted(() => {
                 >
               </form></AppPanel
             >
-            <AppPanel title="模型覆盖"
+            <AppPanel v-if="!system" title="模型覆盖"
               ><form @submit.prevent="saveConfiguration">
                 <SchemaForm
                   :schema="overrideSchema"
@@ -924,9 +989,7 @@ onUnmounted(() => {
             >
           </div>
         </template>
-        <AppPanel
-          v-if="appStore.can('llm.configuration.write') && selectedProvider"
-          title="发现端点模型"
+        <AppPanel v-if="!system && canConfigure && selectedProvider" title="发现端点模型"
           ><AppButton
             :icon="RefreshCw"
             :disabled="!canConfigure || busy"

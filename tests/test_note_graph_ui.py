@@ -230,12 +230,12 @@ def _login(page, account, status=200):
 def _workspace_link(url):
     pages = [
         {"kind": key, "id": key, "title": key, "props": {}}
-        for key in ("settings", "scheduler")
+        for key in ("personal-settings", "scheduler")
     ]
     query = urlencode(
         {
             "pages": json.dumps(pages),
-            "page": "settings",
+            "page": "personal-settings",
             "class": "demo",
             "course": "course-a",
             "extra": "a+b & c",
@@ -250,7 +250,7 @@ def _address(url):
 
 
 def _workspace(page):
-    page.locator('.page-tab.active[data-page-id="settings"]').wait_for()
+    page.locator('.page-tab.active[data-page-id="personal-settings"]').wait_for()
     tabs = [
         tab.get_attribute("data-page-id") for tab in page.locator(".page-tab").all()
     ]
@@ -280,7 +280,7 @@ def test_retry_bootstrap_after_login(reader_page, tmp_path, failure):
             retry.click()
         assert bootstrap.value.status == 200
         page.locator(".connection-dot.connected").wait_for()
-        assert _workspace(page) == (_address(link), ["settings", "scheduler"])
+        assert _workspace(page) == (_address(link), ["personal-settings", "scheduler"])
 
 
 @pytest.mark.parametrize("account", ["alice", "bob"])
@@ -291,7 +291,7 @@ def test_restart_requires_login(reader_page, tmp_path, account):
         page.goto(link)
         _login(page, "alice")
         original = _workspace(page)
-        assert original == (_address(link), ["settings", "scheduler"])
+        assert original == (_address(link), ["personal-settings", "scheduler"])
         saved = page.url
 
     with _serve(_login_runtime(tmp_path), None, port=urlsplit(url).port):
@@ -369,7 +369,7 @@ def test_reconnect_after_account_change(reader_page, tmp_path):
         link = _workspace_link(url)
         page.goto(link)
         _login(page, "alice")
-        assert _workspace(page) == (_address(link), ["settings", "scheduler"])
+        assert _workspace(page) == (_address(link), ["personal-settings", "scheduler"])
 
         _login(other, "bob")
         other.close()
@@ -786,7 +786,7 @@ def test_assistant_role(reader_page, tmp_path, monkeypatch):
         plugins=[SettingsPlugin(), llm_plugin.LLMPlugin()],
     )
     with _serve(runtime, reader_page) as url:
-        page.goto(_page_url(url, "settings"))
+        page.goto(_page_url(url, "personal-settings"))
         page.locator('[data-category="section:llm"]').click()
         page.locator('[data-llm-tab="roles"]').click()
         role = page.locator('[data-llm-role="note_assistant"]')
@@ -823,7 +823,7 @@ def test_admin_permissions(reader_page, tmp_path):
         uid = seed_authenticated_client(
             rt, TestClient(client.app), user_id="member", canvas_user_id="2002"
         )
-        page.goto(_page_url(url, "admin"))
+        page.goto(_page_url(url, "system-settings"))
         page.locator("[data-category=telemetry]").click()
         page.locator("#admin-telemetry").wait_for()
         page.locator("[data-category=roles]").click()
@@ -864,6 +864,6 @@ def test_admin_permissions(reader_page, tmp_path):
             json={"before": ["root", "user"], "roles": ["user"]},
         ).is_success
         page.locator("[data-category=users]").wait_for(state="detached")
-        page.goto(_page_url(url, "admin"))
+        page.goto(_page_url(url, "system-settings"))
         page.locator(".connection-dot.connected").wait_for()
         assert not page.locator("[data-category]").count()

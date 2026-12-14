@@ -17,7 +17,12 @@ pytest_plugins = ("tests.test_note_graph_ui",)
 
 def test_workspace_restore(reader_page, tmp_path):
     page = reader_page
-    valid = {"id": "settings", "kind": "settings", "title": "s", "props": {}}
+    valid = {
+        "id": "personal-settings",
+        "kind": "personal-settings",
+        "title": "s",
+        "props": {},
+    }
     pages = [
         None,
         {**valid, "props": []},
@@ -29,12 +34,12 @@ def test_workspace_restore(reader_page, tmp_path):
     with _serve(_login_runtime(tmp_path), page) as url:
         query = urlencode({"pages": json.dumps(pages), "page": "missing", "x": "a+b"})
         page.goto(f"{url}?{query}#section")
-        page.locator('.page-tab.active[data-page-id="settings"]').wait_for()
+        page.locator('.page-tab.active[data-page-id="personal-settings"]').wait_for()
         assert page.locator(".page-tab").count() == 1
         address = urlsplit(page.url)
         params = parse_qs(address.query)
         assert json.loads(params["pages"][0]) == [valid]
-        assert params["page"] == ["settings"]
+        assert params["page"] == ["personal-settings"]
         assert params["x"] == ["a+b"]
         assert address.fragment == "section"
 
@@ -47,7 +52,7 @@ def test_personal_llm_access(reader_page, tmp_path, monkeypatch):
         plugins=[SettingsPlugin(), llm_plugin.LLMPlugin()],
     )
     with _serve(runtime, page) as url:
-        page.goto(_page_url(url, "settings"))
+        page.goto(_page_url(url, "personal-settings"))
         section = page.locator('[data-category="section:llm"]')
         section.click()
         checkbox = page.locator("#llm-use-personal")

@@ -73,7 +73,11 @@ class VLMPlugin(Plugin):
         self._lock = threading.Lock()
         self._requests: set[str] = set()
         self._llm.register_role(
-            self.id, "board_recognition", "板书识别", input=("text", "image")
+            self.id,
+            "board_recognition",
+            "板书识别",
+            input=("text", "image"),
+            default_selector="@default:off",
         )
         settings = ctx.require("settings")
         for spec in _VLM_SETTINGS:

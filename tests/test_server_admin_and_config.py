@@ -21,7 +21,7 @@ def test_config_yaml_server_panel_scope_separation_and_platform_llm(
 server:
   data_dir: "{tmp_path / "data"}"
   enable_stt: true
-  enable_vlm: false
+  enable_vlm: true
   enable_notes: false
   enable_semester: false
   enable_input: true
@@ -150,8 +150,11 @@ user_defaults:
 
             # Platform LLM loaded from config.yaml (models.sjtu.edu.cn)
             pllm = admin_client.get("/api/admin/platform-llm").json()
-            assert pllm["provider_id"] == "platform"
-            assert pllm["base_url"] == "https://models.sjtu.edu.cn/api/v1"
+            assert pllm["providers"][0]["id"] == "platform"
+            assert (
+                pllm["providers"][0]["baseUrl"] == "https://models.sjtu.edu.cn/api/v1"
+            )
+            assert pllm["selectors"]["board_recognition"] == "@default:off"
             assert pllm["api_key"] == "sk-sjtu-platform-test"
             for key in ("test-replacement", ""):
                 result = admin_client.put(
@@ -161,11 +164,13 @@ user_defaults:
                 assert (
                     admin_client.get("/api/admin/platform-llm").json()["api_key"] == key
                 )
-            assert pllm["roles"]["default"] == "platform/qwen"
+            assert pllm["selectors"]["default"] == "platform/qwen"
             saved_cfg = load_config(config_file=cfg_file)
             assert saved_cfg.server_settings["pool.llm"] == 24
             assert saved_cfg.platform_llm["api_key"] == ""
-            assert saved_cfg.platform_llm["roles"] == pllm["roles"]
+            assert saved_cfg.platform_llm["roles"] == {
+                "default": pllm["selectors"]["default"]
+            }
     finally:
         rt.stop()
 

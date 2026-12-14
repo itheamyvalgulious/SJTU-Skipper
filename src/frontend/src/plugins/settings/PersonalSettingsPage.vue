@@ -171,9 +171,9 @@ useViewUpdates(load, (event) => event.type === "settings.updated");
 </script>
 
 <template>
-  <main v-if="appStore.can('settings.personal.read')" class="settings-page">
+  <main v-if="appStore.can('settings.personal.read')" class="personal-settings-page">
     <header>
-      <h1>设置</h1>
+      <h1>个人设置</h1>
       <AppButton
         v-if="appStore.can('settings.personal.write')"
         :icon="Save"
@@ -307,7 +307,7 @@ textarea {
   color: var(--error);
 }
 @media (max-width: 640px) {
-  .settings-page {
+  .personal-settings-page {
     padding: 12px;
   }
 }

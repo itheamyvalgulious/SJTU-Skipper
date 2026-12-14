@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { requestJson } from "../../api/client";
 import AppButton from "../../components/AppButton.vue";
+import AppFormField from "../../components/AppFormField.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import { appStore } from "../../stores/app";
 
@@ -50,24 +51,34 @@ onMounted(() => sync(false));
   <AppPanel title="遥测">
     <form v-if="config" id="admin-telemetry" @submit.prevent="sync(true)" @input="saved = false">
       <fieldset :disabled="busy || !writable">
-        <label><input v-model="config.enabled" name="enabled" type="checkbox">启用遥测</label>
-        <label>接收地址 <input v-model="config.endpoint" name="endpoint" type="url"></label>
-        <label>服务名称 <input v-model="config.service_name" name="service_name"></label>
-        <label
-          >导出间隔（秒）
+        <AppFormField id="telemetry-enabled" label="启用遥测" checkbox>
+          <input id="telemetry-enabled" v-model="config.enabled" name="enabled" type="checkbox">
+        </AppFormField>
+        <AppFormField id="telemetry-endpoint" label="接收地址">
+          <input id="telemetry-endpoint" v-model="config.endpoint" name="endpoint" type="url">
+        </AppFormField>
+        <AppFormField id="telemetry-service" label="服务名称">
+          <input id="telemetry-service" v-model="config.service_name" name="service_name">
+        </AppFormField>
+        <AppFormField id="telemetry-interval" label="导出间隔（秒）" compact>
           <input
+            id="telemetry-interval"
             v-model.number="config.export_interval_seconds"
             name="export_interval_seconds"
             type="number"
             min="1"
             required
-          ></label
-        >
-        <div>
-          <label><input v-model="config.traces" name="traces" type="checkbox">链路跟踪</label>
-          <label><input v-model="config.metrics" name="metrics" type="checkbox">指标</label>
-          <label><input v-model="config.logs" name="logs" type="checkbox">日志</label>
-        </div>
+          >
+        </AppFormField>
+        <AppFormField id="telemetry-traces" label="链路跟踪" checkbox>
+          <input id="telemetry-traces" v-model="config.traces" name="traces" type="checkbox">
+        </AppFormField>
+        <AppFormField id="telemetry-metrics" label="指标" checkbox>
+          <input id="telemetry-metrics" v-model="config.metrics" name="metrics" type="checkbox">
+        </AppFormField>
+        <AppFormField id="telemetry-logs" label="日志" checkbox>
+          <input id="telemetry-logs" v-model="config.logs" name="logs" type="checkbox">
+        </AppFormField>
         <div v-for="(pair, index) in pairs" :key="index">
           <input
             v-model="pair[0]"
@@ -107,12 +118,13 @@ onMounted(() => sync(false));
 
 <style scoped>
 fieldset {
-  display: grid;
-  gap: 14px;
+  padding: 0;
+  margin: 0;
   border: 0;
   min-width: 0;
 }
-fieldset div {
+fieldset > div:not(.app-form-field) {
+  margin-top: 14px;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
