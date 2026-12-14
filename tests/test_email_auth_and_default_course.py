@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Self
 
 import pytest
 from fastapi.testclient import TestClient
@@ -373,55 +374,6 @@ def test_malformed_or_legacy_session_cookie_returns_401(tmp_path: Path) -> None:
         rt.stop()
 
 
-def test_legacy_users_table_migrates_canvas_base_url(tmp_path: Path) -> None:
-    import sqlite3
-
-    from core.db.central import CentralDB
-
-    db_path = tmp_path / "central.sqlite3"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """
-        CREATE TABLE users (
-            id TEXT PRIMARY KEY,
-            canvas_user_id TEXT UNIQUE NOT NULL,
-            login_id TEXT NOT NULL DEFAULT '',
-            display_name TEXT NOT NULL DEFAULT '',
-            is_admin INTEGER NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'active',
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        "INSERT INTO users (id, canvas_user_id, login_id, display_name, created_at, updated_at) "
-        "VALUES ('1', '550597', 'olduser', 'Old User', 1.0, 1.0)"
-    )
-    conn.commit()
-    conn.close()
-
-    db = CentralDB(db_path)
-    try:
-        email_user = db.upsert_email_user("alice@sjtu.edu.cn")
-        assert email_user["auth_mode"] == "email"
-        assert email_user["login_id"] == "alice@sjtu.edu.cn"
-
-        verify_conn = sqlite3.connect(db_path)
-        cols = [
-            r[1] for r in verify_conn.execute("PRAGMA table_info(users)").fetchall()
-        ]
-        assert "canvas_base_url" in cols
-        assert "auth_mode" in cols
-        row = verify_conn.execute(
-            "SELECT canvas_base_url, auth_mode FROM users WHERE id = '1'"
-        ).fetchone()
-        verify_conn.close()
-        assert row == ("https://oc.sjtu.edu.cn", "canvas")
-    finally:
-        db.close()
-
-
 def test_smtp_sender_custom_from_name_and_subject(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -436,7 +388,7 @@ def test_smtp_sender_custom_from_name_and_subject(
             self.host = host
             self.port = port
 
-        def __enter__(self) -> FakeSmtpSsl:
+        def __enter__(self) -> Self:
             return self
 
         def __exit__(self, *args: object) -> None:
@@ -469,13 +421,7 @@ def test_smtp_sender_custom_from_name_and_subject(
 
     cfg_file = tmp_path / "config.yaml"
     cfg_file.write_text(
-        "\n".join(
-            [
-                "email:",
-                '  smtp_from_name: "课程助手"',
-                '  subject: "自定义登录主题"',
-            ]
-        ),
+        'email:\n  smtp_from_name: "课程助手"\n  subject: "自定义登录主题"',
         encoding="utf-8",
     )
     cfg = load_config(data_dir=tmp_path, config_file=cfg_file)

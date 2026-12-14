@@ -19,7 +19,6 @@ from sqlalchemy import (
     false,
     or_,
     select,
-    text,
 )
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -143,23 +142,6 @@ class CentralDB:
         self.path = Path(db_path)
         self._engine = create_sqlite_engine(self.path, wal=True)
         _Base.metadata.create_all(self._engine)
-        with self._engine.begin() as conn:
-            columns = {
-                str(row[1])
-                for row in conn.execute(text("PRAGMA table_info(users)")).fetchall()
-            }
-            if "auth_mode" not in columns:
-                conn.execute(
-                    text(
-                        "ALTER TABLE users ADD COLUMN auth_mode TEXT NOT NULL DEFAULT 'canvas'"
-                    )
-                )
-            if "canvas_base_url" not in columns:
-                conn.execute(
-                    text(
-                        "ALTER TABLE users ADD COLUMN canvas_base_url TEXT NOT NULL DEFAULT 'https://oc.sjtu.edu.cn'"
-                    )
-                )
 
     def close(self) -> None:
         self._engine.dispose()
