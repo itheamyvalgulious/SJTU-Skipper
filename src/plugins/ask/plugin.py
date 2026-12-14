@@ -11,6 +11,7 @@ from core.agent_types import AgentProfile, AgentToolName
 from core.context import require_user_id, user_context
 from core.file_access import path_lock
 from core.note_document import AskIntensity, QAStatus
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import (
     PhaseDep,
@@ -43,6 +44,12 @@ class AskService:
 
 class AskPlugin(Plugin):
     id = "ask"
+    permissions = (
+        PermissionSpec("ask.question.read", "查看问答", Decision.ALLOW),
+        PermissionSpec("ask.question.create", "提问", Decision.ALLOW),
+        PermissionSpec("ask.question.collapse", "折叠和展开问答", Decision.ALLOW),
+        PermissionSpec("ask.question.delete", "删除问答", Decision.ALLOW),
+    )
     requires = ("settings", "agent", "reader")
     optional_requires = ("notes",)
     provides = ("ask",)
@@ -115,7 +122,9 @@ class AskPlugin(Plugin):
             item = self._update_locked(path, qa_id, values, delete=delete)
             if item is None:
                 raise KeyError(qa_id)
-        self.ctx.events.emit("reader.updated", class_id=class_id)
+        self.ctx.events.emit(
+            "reader.updated", user_id=require_user_id(), class_id=class_id
+        )
         return {"ok": True, "data": item}
 
     def _update_locked(
@@ -182,7 +191,9 @@ class AskPlugin(Plugin):
             items.append(item)
             self._write(path, items)
         self._schedule(class_id)
-        self.ctx.events.emit("reader.updated", class_id=class_id)
+        self.ctx.events.emit(
+            "reader.updated", user_id=require_user_id(), class_id=class_id
+        )
         return {"ok": True, "data": item}
 
     def _schedule(self, class_id: str) -> None:
@@ -274,7 +285,9 @@ class AskPlugin(Plugin):
         with path_lock(path):
             if self._update_locked(path, qa_id, values) is None:
                 return
-        self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
+        self.ctx.events.emit(
+            "reader.updated", user_id=ctx.user_id, class_id=ctx.class_id
+        )
 
     def _run(self, ctx: StepContext) -> None:
         if ctx.scope.kind != "class":

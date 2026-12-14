@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.context import DEFAULT_USER_ID
+from core.context import user_context
 from core.scheduler import (
     PhaseWorkspace,
     PreparationContext,
@@ -62,6 +62,7 @@ def recording_meta():
 
 
 @pytest.mark.parametrize("failure", [None, "extract", "finalize"])
+@user_context("u-alice")
 def test_chunks_share_streaming_source_and_close_cache(tmp_path, monkeypatch, failure):
     plugin = make_plugin(tmp_path)
     starts, commands, handles = [], [], []
@@ -136,6 +137,7 @@ def test_chunks_share_streaming_source_and_close_cache(tmp_path, monkeypatch, fa
             assert manifest["parts"][0]["media_start"] == index * 5
 
 
+@user_context("u-alice")
 def test_recording_run_reuses_complete_cache(tmp_path, monkeypatch):
     plugin = make_plugin(tmp_path)
     meta = recording_meta()
@@ -171,6 +173,7 @@ def test_recording_run_reuses_complete_cache(tmp_path, monkeypatch):
     assert cached.read_bytes() == b"complete recording"
 
 
+@user_context("u-alice")
 def test_recording_probe_reuses_cache_with_renewed_signed_url(tmp_path, monkeypatch):
     plugin = make_plugin(tmp_path)
     meta = {
@@ -188,7 +191,7 @@ def test_recording_probe_reuses_cache_with_renewed_signed_url(tmp_path, monkeypa
         return SimpleNamespace(stdout=b'{"format":{"duration":"10","bit_rate":"8000"}}')
 
     ctx = PreparationContext(
-        DEFAULT_USER_ID, Scope(id="class"), "prepare", CancellationEvent()
+        "u-alice", Scope(id="class"), "prepare", CancellationEvent()
     )
     monkeypatch.setattr(ctx, "run_process", probe)
     plugin._recording_metadata(meta, ctx)
@@ -198,6 +201,7 @@ def test_recording_probe_reuses_cache_with_renewed_signed_url(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("lanes", [1, 2])
+@user_context("u-alice")
 def test_lossless_chunks_keep_audio_and_video_boundaries(tmp_path, lanes):
     import shutil
 
@@ -310,6 +314,7 @@ def test_lossless_chunks_keep_audio_and_video_boundaries(tmp_path, lanes):
                     assert (frame.data == reference.data).all()
 
 
+@user_context("u-alice")
 def test_audio_decoding_continues_while_stt_is_busy(tmp_path, monkeypatch):
     plugin = make_plugin(tmp_path)
     engine = plugin._ctx.scheduler
@@ -376,6 +381,7 @@ def test_audio_decoding_continues_while_stt_is_busy(tmp_path, monkeypatch):
         engine.stop()
 
 
+@user_context("u-alice")
 def test_video_preparation_continues_while_model_is_busy(tmp_path, monkeypatch):
     import numpy as np
 

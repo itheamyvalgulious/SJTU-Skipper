@@ -3,6 +3,7 @@ import Hls from "hls.js";
 import mpegts from "mpegts.js";
 import { inject, onBeforeUnmount, onMounted, readonly, ref, watch } from "vue";
 import { viewActiveKey } from "../core/viewUpdates";
+import { appStore } from "../stores/app";
 
 const props = defineProps<{ src: string; kind?: "hls" | "mpegts" | "native"; live?: boolean }>();
 const video = ref<HTMLVideoElement | null>(null);
@@ -18,7 +19,7 @@ function attach(): void {
   player?.destroy();
   player = null;
   video.value.removeAttribute("src");
-  if (!active.value) {
+  if (!active.value || !appStore.can("input.media.read")) {
     video.value.pause();
     video.value.load();
     return;
@@ -50,7 +51,10 @@ function attach(): void {
     player.load();
   } else video.value.src = url;
 }
-watch(() => [props.src, props.kind, props.live, active.value], attach);
+watch(
+  () => [props.src, props.kind, props.live, active.value, appStore.can("input.media.read")],
+  attach,
+);
 onMounted(attach);
 onBeforeUnmount(() => {
   hls?.destroy();

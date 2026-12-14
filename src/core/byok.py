@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
-from core.context import DEFAULT_USER_ID, validate_user_id
+from core.context import validate_user_id
 
 PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 NAMESPACED_PROVIDER_RE = re.compile(r"^u([A-Za-z0-9-]+)_([A-Za-z0-9._-]+)$")
@@ -17,7 +17,7 @@ THINKING_LEVELS = frozenset(
 
 
 def is_multi_user_uid(uid: str | None) -> bool:
-    return bool(uid) and uid != DEFAULT_USER_ID
+    return bool(uid)
 
 
 def namespace_provider_id(uid: str, provider_id: str) -> str:
@@ -117,8 +117,7 @@ def rewrite_selector_to_namespaced(
 ) -> str:
     """Rewrite `<prov>/<model>[:level]` to `u<uid>_<prov>/<model>[:level]` when `u<uid>_<prov>` exists."""
     assert_selector_allowed(uid, selector)
-    if not is_multi_user_uid(uid):
-        return selector
+    uid = validate_user_id(uid)
     parts_out: list[str] = []
     for part in selector.split(","):
         branch = part.strip()

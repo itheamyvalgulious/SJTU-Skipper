@@ -22,20 +22,15 @@ from core.db.central import (
     DEFAULT_INITIAL_STT_SECONDS,
     CentralDB,
 )
+from core.permissions import PermissionService
 from integrations.sjtu_canvas_assistant.config import _clean_base_url
 
 from .email_sender import EmailSender, SmtpConfig, build_smtp_sender
 
 SESSION_COOKIE_NAME = "skipper_session"
-ADMIN_SESSION_COOKIE_NAME = "skipper_admin_session"
 DEFAULT_CANVAS_BASE_URL = "https://oc.sjtu.edu.cn"
 _TOKEN_JWE = JWERegistry(algorithms=["dir", "A256GCM"])
 _TOKEN_CLAIMS = jwt.JWTClaimsRegistry(sub={"essential": True}, exp={"essential": True})
-_ADMIN_CLAIMS = jwt.JWTClaimsRegistry(
-    sub={"essential": True},
-    role={"essential": True, "value": "admin"},
-    exp={"essential": True},
-)
 _SJTU_EMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@sjtu\.edu\.cn$")
 
 
@@ -153,6 +148,7 @@ class AuthService:
     def __init__(
         self,
         db: CentralDB,
+        permissions: PermissionService,
         *,
         verifier: CanvasVerifier | None = None,
         session_ttl_seconds: float = 7 * 86400.0,
@@ -164,10 +160,9 @@ class AuthService:
         email_code_ttl_seconds: float = 600.0,
         email_resend_cooldown_seconds: float = 60.0,
         email_max_attempts: int = 5,
-        admin_username: str = "admin",
-        admin_password: str = "",
     ) -> None:
         self.db = db
+        self.permissions = permissions
         self._verifier = verifier or (
             lambda token, base_url: verify_canvas_token_http(token, base_url)
         )
@@ -183,11 +178,21 @@ class AuthService:
         self.email_code_ttl_seconds = float(email_code_ttl_seconds)
         self.email_resend_cooldown_seconds = float(email_resend_cooldown_seconds)
         self.email_max_attempts = max(1, int(email_max_attempts))
-        self.admin_username = (admin_username or "admin").strip() or "admin"
-        self.admin_password = str(admin_password or "")
 
     def set_email_sender(self, sender: EmailSender) -> None:
         self._email_sender = sender
+
+    def _session(self, user: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        granted = self.permissions.granted(frozenset(user["roles"]))
+        if "account.login" not in granted:
+            raise AuthError("无登录权限．", status_code=403)
+        return self.issue_token(user["id"]), {
+            "user": user,
+            "permissions": sorted(granted),
+            "credits": self.db.get_balances(user["id"])
+            if "account.quota.read" in granted
+            else None,
+        }
 
     def issue_token(self, user_id: str) -> str:
         return jwt.encode(
@@ -217,14 +222,7 @@ class AuthService:
             initial_stt=self.initial_stt_credits,
             initial_llm=self.initial_llm_credits,
         )
-        if user.get("status") != "active":
-            raise AuthError("该账号已被禁用。", status_code=403)
-        raw_session = self.issue_token(user["id"])
-        credits = self.db.get_balances(user["id"])
-        return raw_session, {
-            "user": user,
-            "credits": credits,
-        }
+        return self._session(user)
 
     def send_email_code(
         self,
@@ -295,14 +293,7 @@ class AuthService:
             initial_stt=self.initial_stt_credits,
             initial_llm=self.initial_llm_credits,
         )
-        if user.get("status") != "active":
-            raise AuthError("该账号已被禁用。", status_code=403)
-        raw_session = self.issue_token(user["id"])
-        credits = self.db.get_balances(user["id"])
-        return raw_session, {
-            "user": user,
-            "credits": credits,
-        }
+        return self._session(user)
 
     def authenticate_token(self, raw_token: str | None) -> dict[str, Any] | None:
         if not raw_token:
@@ -312,58 +303,10 @@ class AuthService:
             _TOKEN_CLAIMS.validate(token.claims)
         except (JoseError, ValueError):
             return None
-        user = self.db.get_user(token.claims["sub"])
-        if user is None or user["status"] != "active":
+        subject = token.claims["sub"]
+        if not isinstance(subject, str) or not subject:
             return None
-        return user
-
-    def login_admin(self, username: str, password: str) -> tuple[str, str]:
-        if not self.admin_password:
-            raise AuthError(
-                "管理员密码未配置，请在 ./config.yaml 的 admin.password 中设置。",
-                status_code=503,
-            )
-        clean_user = (username or "").strip()
-        if not clean_user or not password:
-            raise AuthError("请输入管理员用户名和密码。", status_code=400)
-        if not (
-            hmac.compare_digest(clean_user, self.admin_username)
-            and hmac.compare_digest(password, self.admin_password)
-        ):
-            raise AuthError("管理员用户名或密码错误。", status_code=401)
-        token = jwt.encode(
-            {"alg": "dir", "enc": "A256GCM", "typ": "JWT"},
-            {
-                "sub": self.admin_username,
-                "role": "admin",
-                "exp": int(time.time()) + self.session_ttl_seconds,
-            },
-            self._token_key,
-            registry=_TOKEN_JWE,
-        )
-        return token, self.admin_username
-
-    def authenticate_admin_token(self, raw_token: str | None) -> str | None:
-        if not raw_token:
-            return None
-        try:
-            token = jwt.decode(raw_token, self._token_key, registry=_TOKEN_JWE)
-            _ADMIN_CLAIMS.validate(token.claims)
-        except (JoseError, ValueError):
-            return None
-        subject = str(token.claims.get("sub") or "")
-        if not subject or not hmac.compare_digest(subject, self.admin_username):
-            return None
-        return subject
-
-    def get_user_status(self, user_id: str) -> dict[str, Any]:
-        user = self.db.get_user(user_id)
-        if user is None:
-            raise AuthError("用户不存在。", status_code=401)
-        return {
-            "user": user,
-            "credits": self.db.get_balances(user_id),
-        }
+        return self.db.get_user(subject)
 
     def assert_scope_access(self, user_id: str, scope_kind: str, scope_id: str) -> None:
         if self.db.scope_owned_by_others(user_id, scope_kind, scope_id):
@@ -371,7 +314,6 @@ class AuthService:
 
 
 __all__ = [
-    "ADMIN_SESSION_COOKIE_NAME",
     "DEFAULT_CANVAS_BASE_URL",
     "SESSION_COOKIE_NAME",
     "AuthError",

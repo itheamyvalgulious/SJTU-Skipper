@@ -313,8 +313,6 @@ def test_reader_graph_publication_and_draft_invalidation(tmp_path: Path) -> None
         AppConfig(
             data_dir=tmp_path,
             cookie_secure=False,
-            admin_username="admin",
-            admin_password="test-admin-password",
         ),
         plugins=[ReaderPlugin()],
     )
@@ -422,8 +420,6 @@ def test_reader_excludes_graphs_outside_full_notes(tmp_path, phase, kind, path):
         AppConfig(
             data_dir=tmp_path,
             cookie_secure=False,
-            admin_username="admin",
-            admin_password="test-admin-password",
         ),
         plugins=[ReaderPlugin()],
     )
@@ -449,19 +445,13 @@ def test_local_media_and_worker_websocket_events(tmp_path: Path, monkeypatch) ->
     import json
     import threading
 
-    from plugins.input import InputPlugin
-    from plugins.reader import ReaderPlugin
-    from plugins.settings import SettingsPlugin
-
     monkeypatch.setenv("CANVAS_TOKEN", "")
     runtime = build_runtime(
         AppConfig(
             data_dir=tmp_path,
             cookie_secure=False,
-            admin_username="admin",
-            admin_password="test-admin-password",
         ),
-        plugins=[SettingsPlugin(), ReaderPlugin(), InputPlugin()],
+        plugins=builtin_plugins(AppConfig(data_dir=tmp_path)),
     )
     media = tmp_path / "lecture.mp4"
     media.write_bytes(b"local-video")
@@ -546,8 +536,6 @@ def test_canvas_auth_failure_does_not_block_bootstrap_or_settings(
         AppConfig(
             data_dir=tmp_path,
             cookie_secure=False,
-            admin_username="admin",
-            admin_password="test-admin-password",
         ),
         plugins=[SettingsPlugin(), InputPlugin()],
     )
@@ -566,8 +554,11 @@ def test_canvas_auth_failure_does_not_block_bootstrap_or_settings(
 
 def test_unschedulable_queue_emits_one_error_toast(tmp_path: Path):
     from core.scheduler import StepGroupSpec, StepSpec
+    from plugins.reader import ReaderPlugin
 
-    runtime = build_runtime(AppConfig(data_dir=tmp_path, cookie_secure=False))
+    runtime = build_runtime(
+        AppConfig(data_dir=tmp_path, cookie_secure=False), plugins=[ReaderPlugin()]
+    )
     runtime.scheduler.register_pool("test", "resource", "Resource", default_limit=1)
     with TestClient(create_app(runtime)) as client:
         seed_authenticated_client(runtime, client, user_id="u-api")
@@ -615,8 +606,6 @@ def _llm_api_runtime(tmp_path: Path):
         AppConfig(
             data_dir=tmp_path,
             cookie_secure=False,
-            admin_username="admin",
-            admin_password="test-admin-password",
         ),
         plugins=[SettingsPlugin(), LLMPlugin()],
     )
@@ -751,14 +740,7 @@ def test_llm_credentials_delete_persists_without_exposing_key(tmp_path: Path) ->
 def test_llm_login_forwards_force(tmp_path: Path, monkeypatch, force) -> None:
     runtime = _llm_api_runtime(tmp_path)
     with TestClient(create_app(runtime)) as client:
-        seed_authenticated_client(runtime, client, user_id="u-api")
-        assert (
-            client.post(
-                "/api/admin/auth/login",
-                json={"username": "admin", "password": "test-admin-password"},
-            ).status_code
-            == 200
-        )
+        seed_authenticated_client(runtime, client, user_id="u-api", roles={"root"})
         service = runtime.services.require("llm")
         calls = []
 

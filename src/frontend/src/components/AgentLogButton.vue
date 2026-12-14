@@ -7,12 +7,14 @@ import AppButton from "./AppButton.vue";
 
 const props = defineProps<{ session: AgentLogSession }>();
 function open(): void {
+  if (!appStore.can("agent.log.read")) return;
   appStore.openPage(agentLogPage(props.session, props.session.session_id));
 }
 </script>
 
 <template>
   <AppButton
+    v-if="appStore.can('agent.log.read')"
     :icon="Logs"
     variant="text"
     type="button"

@@ -9,7 +9,7 @@ from typing import Any
 
 from core.agent_extensions import ExtensionSnapshot
 from core.agent_types import AgentRole, AgentSessionInfo
-from core.context import DEFAULT_USER_ID
+from core.context import validate_user_id
 from core.workspace import FileWorkspace
 
 
@@ -36,7 +36,10 @@ class AgentSession:
     student_source: Callable[[], Sequence[str]] | None = None
     class_id: str | None = None
     scope_kind: str = "class"
-    user_id: str = DEFAULT_USER_ID
+    user_id: str = field(kw_only=True)
+
+    def __post_init__(self) -> None:
+        self.user_id = validate_user_id(self.user_id)
 
     def to_dict(self) -> dict[str, Any]:
         return {

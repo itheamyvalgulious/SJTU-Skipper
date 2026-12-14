@@ -152,6 +152,8 @@ def test_user_data_isolation(tmp_path: Path) -> None:
 
         # 4. Exclusive scope owned by Alice returns 403 Forbidden to Bob
         rt.central_db.register_scope(uid_a, "class", "cls-alice-private")
+        rt.central_db.set_user_roles(uid_b, {"root"})
+        assert bob.get("/api/admin/users").status_code == 200
         priv = PhaseWorkspace(
             tmp_path, "cls-alice-private", "note", user_id=uid_a
         ).resolve("note_knowledge.md")
@@ -200,6 +202,7 @@ def test_user_data_isolation(tmp_path: Path) -> None:
             tmp_path / "users" / uid_a / "learning" / "assessments.sqlite3"
         ).is_file()
         assert not (tmp_path / "settings.json").exists()
+        assert not (tmp_path / "users" / "default").exists()
     finally:
         rt.stop()
 
@@ -209,7 +212,7 @@ def test_websocket_event_isolation(tmp_path: Path) -> None:
         data_dir=tmp_path,
         cookie_secure=False,
     )
-    rt = build_runtime(cfg)
+    rt = build_runtime(cfg, plugins=builtin_plugins(cfg))
     rt.start()
     try:
         app = create_app(rt)
@@ -224,7 +227,12 @@ def test_websocket_event_isolation(tmp_path: Path) -> None:
 
             with (
                 alice.websocket_connect("/ws") as ws_a,
-                bob.websocket_connect("/ws") as ws_b,
+                alice.websocket_connect(
+                    "/ws",
+                    headers={
+                        "cookie": "; ".join(f"{k}={v}" for k, v in bob.cookies.items())
+                    },
+                ) as ws_b,
             ):
                 assert ws_a.receive_json()["type"] == "scheduler.updated"
                 assert ws_a.receive_json()["type"] == "quota.updated"

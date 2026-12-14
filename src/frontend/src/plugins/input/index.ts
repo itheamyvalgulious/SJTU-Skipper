@@ -7,6 +7,7 @@ const plugin: FrontendPlugin = {
   id: "input",
   setup(context) {
     context.registerTab({
+      permissions: ["input.course.read"],
       id: "input-courses",
       title: "课程列表",
       side: "left",
@@ -14,12 +15,14 @@ const plugin: FrontendPlugin = {
       component: CoursesTab,
     });
     context.registerPage({
+      permissions: ["input.course.read", "input.media.read"],
       id: "class-player",
       title: "课次",
       icon: Play,
       component: ClassPlayerPage,
     });
     context.registerCommand({
+      permissions: ["input.course.read", "input.course.refresh"],
       id: "input.refresh",
       title: "刷新课程列表",
       icon: RefreshCw,

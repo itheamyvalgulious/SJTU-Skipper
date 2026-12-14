@@ -7,7 +7,7 @@ import pytest
 
 from agent_runtime.client import RuntimeClient
 from core.agent_types import IPCMethod
-from core.context import DEFAULT_USER_ID, user_settings_path
+from core.context import user_context, user_settings_path
 from plugins.settings.store import SettingsStore
 
 TRANSPORT_SCRIPT = """
@@ -69,7 +69,7 @@ def call_callback(client):
 
     def call():
         try:
-            result.put(client.call(IPCMethod.INFO, callback=True))
+            result.put(client._raw_call(IPCMethod.INFO, callback=True))
         except RuntimeError as exc:
             result.put(exc)
 
@@ -84,7 +84,7 @@ def test_callback_can_call_runtime(client):
     def callback(request):
         assert threading.current_thread() is not client._reader
         requests.append(request)
-        return client.call(IPCMethod.INFO)
+        return client._raw_call(IPCMethod.INFO)
 
     client.set_callback_handler(callback)
     thread, result = call_callback(client)
@@ -120,7 +120,7 @@ def test_callback_errors_preserve_reader(client, handler):
     assert isinstance(error, RuntimeError)
     thread.join(3)
     assert not thread.is_alive()
-    assert client.call(IPCMethod.INFO) == {"nested": True}
+    assert client._raw_call(IPCMethod.INFO) == {"nested": True}
 
 
 def test_close_unblocks_pending_callback(client):
@@ -156,7 +156,7 @@ def test_role_default_without_settings(tmp_path):
         "notes", "note_assistant", "Assistant", default_selector="@note_writer"
     )
     bootstrap = runtime._bootstrap()
-    assert "roles" not in bootstrap
+    assert bootstrap["roles"]["note_assistant"] == "@note_writer"
     definitions = {role["id"]: role for role in bootstrap["registered_roles"]}
     assert "default_selector" not in definitions["note_writer"]
     assert definitions["note_assistant"]["default_selector"] == "@note_writer"
@@ -167,17 +167,17 @@ def test_role_default_with_settings(tmp_path, selector):
     saved = {"default": "lecture/model", "note_writer": "lecture/proof:high"}
     if selector is not None:
         saved["note_assistant"] = selector
-    SettingsStore(user_settings_path(tmp_path, DEFAULT_USER_ID)).update(
-        {"llm.roles": saved}
-    )
+    SettingsStore(user_settings_path(tmp_path, "alice")).update({"llm.roles": saved})
     runtime = RuntimeClient(tmp_path)
     runtime.register_role("notes", "note_writer", "Writer")
     runtime.register_role(
         "notes", "note_assistant", "Assistant", default_selector="@note_writer"
     )
-    assert runtime._bootstrap()["roles"]["note_assistant"] == (
-        selector or "@note_writer"
-    )
+    with user_context("alice"):
+        assert runtime._bootstrap()["roles"]["note_assistant"] == "@note_writer"
+        assert runtime._effective_user_definitions("alice", {})[1][
+            "note_assistant"
+        ] == (selector or "@note_writer")
 
 
 @pytest.mark.parametrize("override", [None, "@default", "lecture/other"])
@@ -204,14 +204,18 @@ def test_user_group_selectors(tmp_path, monkeypatch, override):
     }
     catalog = {"providers": [{"id": "ualice_lecture"}, {"id": "ubob_lecture"}]}
     monkeypatch.setattr(runtime, "_raw_call", lambda method, **params: catalog)
-    result = runtime.call(
-        IPCMethod.CONFIGURE, user_id="alice", models=models, roles=roles
-    )
-    expected = {None: "proof", "@default": "model", "lecture/other": "other"}[override]
-    assert result["roles"]["note_assistant"]["model"] == expected
-    assert runtime.call(IPCMethod.CATALOG, user_id="alice")["selectors"][
-        "note_assistant"
-    ] == (override or "@note_writer")
+    with user_context("alice"):
+        result = runtime.call(
+            IPCMethod.CONFIGURE, user_id="alice", models=models, roles=roles
+        )
+        expected = {None: "proof", "@default": "model", "lecture/other": "other"}[
+            override
+        ]
+        assert result["roles"]["note_assistant"]["model"] == expected
+        assert runtime.call(IPCMethod.CATALOG, user_id="alice")["selectors"][
+            "note_assistant"
+        ] == (override or "@note_writer")
+
     session = {"role": "note_writer"}
     runtime._route_execution("alice", IPCMethod.CREATE_SESSION, session)
     assert session["selector"] == "ualice_lecture/proof:high"
@@ -243,18 +247,17 @@ def test_bootstrap_defers_missing_writer(tmp_path):
 
 
 def test_role_default_restored_after_late_registration(client):
-    client._saved_role_selectors = {"default": "lecture/model"}
-    path = user_settings_path(client.data_dir, DEFAULT_USER_ID)
+
     client.register_role(
         "notes", "note_assistant", "Assistant", default_selector="@note_writer"
     )
-    assert SettingsStore(path).get("llm.roles")["note_assistant"] == "@default"
+    assert client._bootstrap()["roles"]["note_assistant"] == "@default"
     client.register_role("notes", "note_writer", "Writer")
-    assert SettingsStore(path).get("llm.roles")["note_assistant"] == "@note_writer"
+    assert client._bootstrap()["roles"]["note_assistant"] == "@note_writer"
 
 
 def test_role_bootstrap_preserves_saved_selectors(tmp_path):
-    store = SettingsStore(user_settings_path(tmp_path, DEFAULT_USER_ID))
+    store = SettingsStore(user_settings_path(tmp_path, "alice"))
     saved = {
         "default": "lecture/model",
         "first": "lecture/first",
@@ -270,16 +273,14 @@ def test_role_bootstrap_preserves_saved_selectors(tmp_path):
         "compaction",
         "first",
     ]
-    assert bootstrap["roles"] == {**saved, "compaction": "@default"}
+    assert bootstrap["roles"]["first"] == "@default"
     normalized = {
         role: bootstrap["roles"][role] for role in ("default", "compaction", "first")
     }
     runtime._persist({"settings": {"roles": normalized}})
     runtime.register_role("two", "second", "Second", input=("text", "image"))
-    assert runtime._bootstrap()["roles"]["second"] == "lecture/second"
-    assert "obsolete" not in SettingsStore(
-        user_settings_path(tmp_path, DEFAULT_USER_ID)
-    ).get("llm.roles")
+    assert runtime._bootstrap()["roles"]["second"] == "@default"
+    assert store.get("llm.roles") == saved
 
 
 def test_role_sync_without_deadlock(client):
@@ -297,44 +298,45 @@ def test_role_sync_without_deadlock(client):
     assert result.get(timeout=3) is True
     worker.join(3)
     assert not worker.is_alive()
-    assert (
-        SettingsStore(user_settings_path(client.data_dir, DEFAULT_USER_ID)).get(
-            "llm.roles"
-        )["custom"]
-        == "@default"
-    )
+    assert client._bootstrap()["roles"]["custom"] == "@default"
     client.unregister_roles("plugin")
-    assert "custom" not in SettingsStore(
-        user_settings_path(client.data_dir, DEFAULT_USER_ID)
-    ).get("llm.roles")
+    assert "custom" not in client._bootstrap()["roles"]
+    assert not (client.data_dir / "users").exists()
 
 
 def test_role_sync_restores_later_registration(client):
-    client._saved_role_selectors = {
-        "default": "lecture/model",
-        "first": "@second",
-        "second": "lecture/second",
-    }
-    client.register_role("one", "first", "First")
-    assert client._saved_role_selectors["first"] == "@second"
-    client.register_role("two", "second", "Second")
-    persisted = SettingsStore(user_settings_path(client.data_dir, DEFAULT_USER_ID)).get(
-        "llm.roles"
+    client._save_platform_llm(
+        client._load_platform_llm()[0],
+        {
+            "default": "lecture/model",
+            "first": "@second",
+            "second": "lecture/second",
+        },
     )
+
+    client.register_role("one", "first", "First")
+    assert client._bootstrap()["roles"]["first"] == "@default"
+    client.register_role("two", "second", "Second")
+    persisted = client._bootstrap()["roles"]
+
     assert persisted["first"] == "@second"
     assert persisted["second"] == "lecture/second"
     client._persist({"settings": {"roles": {**persisted, "first": "lecture/updated"}}})
     client.register_role("three", "third", "Third")
-    assert client._saved_role_selectors["first"] == "lecture/updated"
+    assert client._bootstrap()["roles"]["first"] == "@second"
 
 
 def test_deferred_default_no_cycle(tmp_path):
     runtime = RuntimeClient(tmp_path)
-    runtime._saved_role_selectors = {
-        "default": "@later:high",
-        "later": "lecture/model:off",
-        "compaction": "@default",
-    }
+    runtime._save_platform_llm(
+        runtime._load_platform_llm()[0],
+        {
+            "default": "@later:high",
+            "later": "lecture/model:off",
+            "compaction": "@default",
+        },
+    )
+
     assert runtime._bootstrap()["roles"]["default"] == "lecture/model:high"
     runtime._persist({"settings": {"roles": runtime._bootstrap()["roles"]}})
     runtime.register_role("plugin", "later", "Later")
@@ -342,7 +344,7 @@ def test_deferred_default_no_cycle(tmp_path):
     runtime.unregister_roles("plugin")
     assert runtime._bootstrap()["roles"]["default"] == "lecture/model:high"
     runtime.register_role("plugin", "later", "Later")
-    assert runtime._bootstrap()["roles"]["later"] == "@default"
+    assert runtime._bootstrap()["roles"]["later"] == "lecture/model:off"
 
 
 @pytest.mark.parametrize(
@@ -384,7 +386,7 @@ def test_role_ownership_and_descriptor_copies(tmp_path):
 
 
 def test_unload_removes_owned_roles(tmp_path):
-    from config import load_config
+    from config import AppConfig
     from core.plugin import Plugin
     from core.runtime import build_runtime
 
@@ -396,7 +398,7 @@ def test_unload_removes_owned_roles(tmp_path):
 
     backend = RuntimeClient(tmp_path)
     runtime = build_runtime(
-        load_config(data_dir=tmp_path), plugins=[RolePlugin()], llm=backend
+        AppConfig(data_dir=tmp_path), plugins=[RolePlugin()], llm=backend
     )
     runtime.start()
     try:
@@ -410,40 +412,37 @@ def test_unload_removes_owned_roles(tmp_path):
         runtime.stop()
 
 
-def test_user_update_replaces_deferred_selector(client):
-    client._saved_role_selectors = {
-        "default": "lecture/model",
-        "first": "@second",
-        "second": "lecture/second",
-    }
+def test_personal_update_survives_service_sync(client):
     client.register_role("one", "first", "First")
-    client._persist(
-        {
-            "settings": {
-                "roles": {
-                    "default": "lecture/model",
-                    "compaction": "@default",
-                    "first": "lecture/updated",
-                }
-            }
-        }
-    )
-    client.register_role("two", "second", "Second")
-    assert (
-        SettingsStore(user_settings_path(client.data_dir, DEFAULT_USER_ID)).get(
-            "llm.roles"
-        )["first"]
-        == "lecture/updated"
-    )
+    path = user_settings_path(client.data_dir, "alice")
+    saved = {"first": "lecture/updated"}
+    SettingsStore(path).update({"llm.roles": saved})
+    with user_context("alice"):
+        client._persist({"settings": {"roles": {"first": "@default"}}})
+        client.register_role("two", "second", "Second")
+    assert SettingsStore(path).get("llm.roles") == saved
+    assert client._bootstrap()["roles"]["first"] == "@default"
+
+
+def test_personal_catalog_requires_owner(tmp_path):
+    runtime = RuntimeClient(tmp_path)
+    with pytest.raises(PermissionError):
+        runtime.call(IPCMethod.CATALOG, user_id="alice")
+    with user_context("bob"), pytest.raises(PermissionError):
+        runtime.call(IPCMethod.CATALOG, user_id="alice")
 
 
 def test_unload_clears_transitive_default_aliases(tmp_path):
     runtime = RuntimeClient(tmp_path)
-    runtime._saved_role_selectors = {
-        "default": "@middle",
-        "middle": "@last",
-        "last": "lecture/model",
-    }
+    runtime._save_platform_llm(
+        runtime._load_platform_llm()[0],
+        {
+            "default": "@middle",
+            "middle": "@last",
+            "last": "lecture/model",
+        },
+    )
+
     runtime.register_role("middle_plugin", "middle", "Middle")
     runtime.register_role("last_plugin", "last", "Last")
     runtime.unregister_roles("last_plugin")

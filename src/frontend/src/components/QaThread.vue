@@ -25,7 +25,9 @@ const children = computed(() =>
   ),
 );
 function askSession(id: string) {
-  return appStore.logSession(props.classId, "ask", `ask_${id}`);
+  return appStore.can("agent.log.read")
+    ? appStore.logSession(props.classId, "ask", `ask_${id}`)
+    : undefined;
 }
 
 const busy = ref<string | null>(null);
@@ -37,6 +39,8 @@ const statusLabels: Record<string, string> = {
 const error = ref("");
 
 async function action(id: string, type: "collapse" | "delete", collapsed?: boolean): Promise<void> {
+  if (!appStore.can("ask.question.read")) return;
+  if (!appStore.can(type === "collapse" ? "ask.question.collapse" : "ask.question.delete")) return;
   busy.value = id;
   try {
     const url = `/api/ask/${encodeURIComponent(props.classId)}/${encodeURIComponent(id)}`;
@@ -55,13 +59,18 @@ async function action(id: string, type: "collapse" | "delete", collapsed?: boole
 </script>
 
 <template>
-  <div class="qa-list" :style="{ '--qa-depth': depth ?? 0 }">
+  <div
+    v-if="appStore.can('ask.question.read')"
+    class="qa-list"
+    :style="{ '--qa-depth': depth ?? 0 }"
+  >
     <p v-if="error" role="alert">{{ error }}</p>
     <article v-for="item in children" :key="item.id" class="qa-card" :data-qa-id="item.id">
       <header>
         <strong>{{ item.intensity === "research" ? "深度提问" : "快速提问" }}</strong
         ><span>{{ statusLabels[item.status ?? ""] ?? item.status }}</span>
         <AppButton
+          v-if="appStore.can('ask.question.collapse')"
           variant="text"
           type="button"
           :disabled="busy === item.id"
@@ -72,6 +81,7 @@ async function action(id: string, type: "collapse" | "delete", collapsed?: boole
           @click.stop="action(item.id, 'collapse', !item.collapsed)"
         > </AppButton>
         <AppButton
+          v-if="appStore.can('ask.question.delete')"
           variant="text"
           type="button"
           :disabled="busy === item.id"
@@ -104,14 +114,14 @@ async function action(id: string, type: "collapse" | "delete", collapsed?: boole
       <template v-else-if="!item.collapsed && item.status === 'pending'">
         <template v-for="session in [askSession(item.id)]" :key="session?.session_id">
           <AgentLog
-            v-if="session"
+            v-if="appStore.can('agent.log.read') && session"
             :key="session.session_id"
             :session-id="session.session_id"
             inline
           />
         </template>
       </template>
-      <p v-if="!item.collapsed && item.activity" class="activity">
+      <p v-if="appStore.can('agent.log.read') && !item.collapsed && item.activity" class="activity">
         {{ String(item.activity.message ?? "") }}
       </p>
       <QaThread

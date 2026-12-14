@@ -5,12 +5,14 @@ from contextlib import contextmanager
 
 import pytest
 
+from core.context import user_context
 from core.scheduler import SchedulerEngine, StepGroupSpec, StepSpec, TaskState
 
 
 @pytest.mark.parametrize(
     "terminal", ["success", "cancel", "failure", "shutdown", "exit_failure"]
 )
+@user_context("u-alice")
 def test_phase_resources_close_on_every_terminal_path(tmp_path, terminal):
     entered, release, closed, complete = (threading.Event() for _ in range(4))
     exits, errors = [], []
@@ -37,7 +39,9 @@ def test_phase_resources_close_on_every_terminal_path(tmp_path, terminal):
         finally:
             # A separate thread must obtain the scheduler lock during resource exit.
             observed = threading.Event()
-            probe = threading.Thread(target=lambda: (engine.snapshot(), observed.set()))
+            probe = threading.Thread(
+                target=lambda: (engine.snapshot(user_id="u-alice"), observed.set())
+            )
             probe.start()
             assert observed.wait(1)
             probe.join()
@@ -78,6 +82,7 @@ def test_phase_resources_close_on_every_terminal_path(tmp_path, terminal):
     assert engine._resources == {}
 
 
+@user_context("u-alice")
 def test_phase_resources_initialize_once_and_reset_for_rerun(tmp_path):
     starts, exits, values = [], [], []
     barrier = threading.Barrier(2)
@@ -126,6 +131,7 @@ def test_phase_resources_initialize_once_and_reset_for_rerun(tmp_path):
         engine.stop()
 
 
+@user_context("u-alice")
 def test_cancel_interrupts_resource_finalization_before_phase_success(tmp_path):
     finalizing, closed = threading.Event(), threading.Event()
     engine = SchedulerEngine(tmp_path)
@@ -156,6 +162,7 @@ def test_cancel_interrupts_resource_finalization_before_phase_success(tmp_path):
         engine.stop()
 
 
+@user_context("u-alice")
 def test_failed_phase_does_not_initialize_resources_for_pending_groups(tmp_path):
     ran_pending, finished = threading.Event(), threading.Event()
     errors, starts = [], []

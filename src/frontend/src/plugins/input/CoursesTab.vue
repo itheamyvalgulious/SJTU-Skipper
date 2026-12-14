@@ -75,6 +75,7 @@ function applyDirectory(result: CourseTreeResponse): void {
   initialized.value = true;
 }
 async function loadCourse(course: CourseNode): Promise<string[]> {
+  if (!appStore.can("input.course.read")) return [];
   if (course.loaded || !course.course_id) return [];
   const existing = pending.get(course.id);
   if (existing) return existing;
@@ -117,6 +118,8 @@ async function toggle(course: CourseNode): Promise<void> {
   report(await loadCourse(course));
 }
 async function refresh(force = true): Promise<void> {
+  if (!appStore.can("input.course.read")) return;
+  if (force && !appStore.can("input.course.refresh")) return;
   if (loading.value) return;
   loading.value = true;
   ++generation;
@@ -142,6 +145,7 @@ function select(node: CourseClassNode, course?: CourseNode): void {
   const value = node.action.value;
   const courseId = course?.course_id || value.course;
   appStore.selectClass(value.id, courseId);
+  if (!appStore.can("input.media.read")) return;
   appStore.openPage({
     id: `class:${value.id}`,
     title: value.name === node.label ? node.label : `${value.name} ${node.label}`.trim(),
@@ -156,6 +160,7 @@ const processingLabels: Record<TaskState, string> = {
 };
 const processingStates = computed(() => {
   const states = new Map<string, TaskState>();
+  if (!appStore.can("scheduler.state.read")) return states;
   for (const phase of appStore.state.schedulerState.phases) {
     if (phaseKind(phase) !== "class") continue;
     const classId = phaseId(phase);
@@ -171,7 +176,7 @@ function processingLabel(id: string): string {
   return state ? processingLabels[state] : "";
 }
 function refreshRequested(): void {
-  void refresh();
+  void refresh(appStore.can("input.course.refresh"));
 }
 function stemFromName(name: string): string {
   const trimmed = name.trim();
@@ -195,6 +200,7 @@ function openAddedClass(classId: string, title: string): void {
     if (course.course_id) appStore.selectCourse(course.course_id);
   }
   appStore.selectClass(classId, courseId);
+  if (!appStore.can("input.media.read")) return;
   appStore.openPage({
     id: `class:${classId}`,
     title,
@@ -203,10 +209,12 @@ function openAddedClass(classId: string, title: string): void {
   });
 }
 function triggerLocalUpload(): void {
+  if (!appStore.can("prepare.run") || !appStore.can("input.recording.upload")) return;
   if (uploading.value) return;
   fileInput.value?.click();
 }
 async function onFileSelected(event: Event): Promise<void> {
+  if (!appStore.can("prepare.run") || !appStore.can("input.recording.upload")) return;
   const target = event.target as HTMLInputElement;
   const file = target.files?.[0];
   target.value = "";
@@ -217,7 +225,7 @@ async function onFileSelected(event: Event): Promise<void> {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("title", title);
-    formData.append("auto_note", "true");
+    formData.append("auto_note", String(appStore.can("notes.generate")));
     if (defaultCourse.value?.course_id) {
       formData.append("course_id", defaultCourse.value.course_id);
     }
@@ -232,9 +240,11 @@ async function onFileSelected(event: Event): Promise<void> {
   }
 }
 function toggleUrlForm(): void {
+  if (!appStore.can("prepare.run") || !appStore.can("prepare.source.add")) return;
   urlFormOpen.value = !urlFormOpen.value;
 }
 async function submitRemoteUrl(): Promise<void> {
+  if (!appStore.can("prepare.run") || !appStore.can("prepare.source.add")) return;
   const url = remoteUrl.value.trim();
   if (!url || submittingUrl.value) return;
   const title = remoteTitle.value.trim() || deriveRemoteTitle(url);
@@ -244,7 +254,7 @@ async function submitRemoteUrl(): Promise<void> {
       title,
       source: url,
       kind: remoteKind.value,
-      auto_note: remoteAutoNote.value,
+      auto_note: appStore.can("notes.generate") && remoteAutoNote.value,
       course_id: defaultCourse.value?.course_id ?? "",
     });
     remoteUrl.value = "";
@@ -263,6 +273,7 @@ function closeContextMenu(): void {
   contextMenu.value = null;
 }
 function onCourseContextMenu(event: MouseEvent, course: CourseNode): void {
+  if (!appStore.can("input.course.delete")) return;
   if (!course.deletable) return;
   event.preventDefault();
   event.stopPropagation();
@@ -274,6 +285,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
   if (event.key === "Escape") closeContextMenu();
 }
 async function deleteContextCourse(): Promise<void> {
+  if (!appStore.can("input.course.delete")) return;
   const target = contextMenu.value?.course;
   closeContextMenu();
   if (!target?.course_id || deletingCourse.value) return;
@@ -324,9 +336,15 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="courses" aria-label="课程列表" :aria-busy="loading">
+  <section
+    v-if="appStore.can('input.course.read')"
+    class="courses"
+    aria-label="课程列表"
+    :aria-busy="loading"
+  >
     <Teleport to="#left-panel-actions" defer>
       <AppButton
+        v-if="appStore.can('input.course.refresh')"
         :icon="RefreshCw"
         icon-only
         variant="text"
@@ -341,6 +359,7 @@ onUnmounted(() => {
       <p class="email-placeholder-note">请使用 Canvas 登录获取课程表</p>
       <div class="email-quick-actions">
         <AppButton
+          v-if="appStore.can('prepare.run') && appStore.can('input.recording.upload')"
           type="button"
           variant="secondary"
           size="sm"
@@ -353,6 +372,7 @@ onUnmounted(() => {
           {{ uploading ? "上传中…" : "本地视频" }}
         </AppButton>
         <AppButton
+          v-if="appStore.can('prepare.run') && appStore.can('prepare.source.add')"
           type="button"
           :variant="urlFormOpen ? 'primary' : 'secondary'"
           size="sm"
@@ -365,6 +385,7 @@ onUnmounted(() => {
       </div>
 
       <input
+        v-if="appStore.can('prepare.run') && appStore.can('input.recording.upload')"
         ref="fileInput"
         type="file"
         accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.avi,.flv,.m4v,.mp3,.wav,.m4a"
@@ -374,7 +395,7 @@ onUnmounted(() => {
       >
 
       <form
-        v-if="urlFormOpen"
+        v-if="appStore.can('prepare.run') && appStore.can('prepare.source.add') && urlFormOpen"
         class="remote-url-form"
         data-testid="remote-url-form"
         @submit.prevent="submitRemoteUrl"
@@ -404,7 +425,7 @@ onUnmounted(() => {
             ]"
             aria-label="来源类型"
           />
-          <label class="inline-check">
+          <label v-if="appStore.can('notes.generate')" class="inline-check">
             <input v-model="remoteAutoNote" type="checkbox" :disabled="submittingUrl">
             <span>自动笔记</span>
           </label>
@@ -498,7 +519,7 @@ onUnmounted(() => {
 
     <Teleport to="body">
       <div
-        v-if="contextMenu"
+        v-if="appStore.can('input.course.delete') && contextMenu"
         class="course-context-menu"
         role="menu"
         :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"

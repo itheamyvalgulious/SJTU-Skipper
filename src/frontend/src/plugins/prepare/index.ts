@@ -8,8 +8,13 @@ import PrepareStatus from "./PrepareStatus.vue";
 const plugin: FrontendPlugin = {
   id: "prepare",
   setup(context) {
-    context.registerClassPanel({ id: "prepare", component: PrepareStatus });
+    context.registerClassPanel({
+      permissions: ["scheduler.state.read"],
+      id: "prepare",
+      component: PrepareStatus,
+    });
     context.registerTab({
+      permissions: ["input.course.read"],
       id: "prepare-classes",
       title: "课次",
       side: "right",
@@ -17,12 +22,14 @@ const plugin: FrontendPlugin = {
       component: ClassTab,
     });
     context.registerPage({
+      permissions: ["prepare.source.add", "prepare.run"],
       id: "manual-play",
       title: "远程 URL 视频",
       icon: Play,
       component: ManualPlayPage,
     });
     context.registerCommand({
+      permissions: ["prepare.source.add", "prepare.run"],
       id: "prepare.manual",
       title: "远程 URL 视频",
       icon: Play,

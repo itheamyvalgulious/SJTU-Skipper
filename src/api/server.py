@@ -6,7 +6,8 @@ import logging
 import re
 import threading
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ from uuid import uuid4
 
 import httpx2
 from fastapi import (
+    Depends,
     FastAPI,
     Form,
     HTTPException,
@@ -26,10 +28,10 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
+from starlette.requests import HTTPConnection
 
 from config import SHUTDOWN_TIMEOUT
 from core.auth import (
-    ADMIN_SESSION_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     AuthError,
     ScopeForbiddenError,
@@ -43,15 +45,16 @@ from core.context import (
 )
 from core.db import CreditBucket
 from core.events import Event
+from core.permissions import RoleConflict
 from core.quota import QuotaExceededError
+from core.role_config import save_section
 from core.runtime import Runtime
 from core.scheduler import PhaseKey, Scope
 from core.services import ServiceNotFound
+from plugins.telemetry.config import TelemetryConfig
 
 from .schemas import (
-    AdminAuthStatusResponse,
     AdminCreditAdjustRequest,
-    AdminLoginRequest,
     AgentLogResponse,
     AgentLogSession,
     AgentMessageRequest,
@@ -84,12 +87,15 @@ from .schemas import (
     PreferenceResolveRequest,
     ProviderSaveRequest,
     ReorderPhasesRequest,
+    RoleMatrixRequest,
     SchedulerState,
     SemesterReviewRequest,
     SettingsResponse,
     SettingsUpdateRequest,
     StartClassRequest,
     STTFeedResponse,
+    UserInfo,
+    UserRolesRequest,
     VLMFeedResponse,
 )
 
@@ -186,7 +192,7 @@ def _service(runtime: Runtime, name: str) -> Any:
 
 
 def _assert_scope(runtime: Runtime, scope_kind: str, scope_id: str) -> str:
-    uid = require_user_id(allow_default=False)
+    uid = require_user_id()
     auth = runtime.auth
     try:
         auth.assert_scope_access(uid, scope_kind, scope_id)
@@ -195,59 +201,70 @@ def _assert_scope(runtime: Runtime, scope_kind: str, scope_id: str) -> str:
     return uid
 
 
-def _require_admin(request: Request, runtime: Runtime) -> str:
-    raw_admin = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
-    admin_user = runtime.auth.authenticate_admin_token(raw_admin)
-    if admin_user:
-        return admin_user
-    raw_user = request.cookies.get(SESSION_COOKIE_NAME)
-    if runtime.auth.authenticate_token(raw_user) is not None:
-        raise HTTPException(
-            status_code=403, detail="需要管理员权限，请使用管理员账号登录服务端面板。"
-        )
-    raise HTTPException(status_code=401, detail="请先登录管理员账号。")
-
-
 def create_app(runtime: Runtime) -> FastAPI:
     auth = runtime.auth
-    clients: dict[WebSocket, str] = {}
-    lock = threading.Lock()
+    clients: dict[WebSocket, tuple[str, frozenset[str]]] = {}
     event_loop: asyncio.AbstractEventLoop | None = None
+    topics = {
+        "scheduler.updated": "scheduler.state.read",
+        "scheduler.progress": "scheduler.state.read",
+        "agent.log.updated": "agent.log.read",
+        "reader.updated": "reader.document.read",
+        "stt.updated": "stt.transcript.read",
+        "vlm.updated": "vlm.board.read",
+        "settings.updated": "settings.personal.read",
+        "quota.updated": "account.quota.read",
+        "toast": "account.login",
+        "access.updated": "account.login",
+    }
 
-    def publish(event: Event) -> None:
-        if event_loop is None:
+    async def send(event: Event) -> None:
+        data = dict(event.payload)
+        target = data.pop("user_id", None)
+        if target is None and event.type not in {
+            "access.updated",
+            "settings.updated",
+            "scheduler.updated",
+        }:
             return
-
-        async def send() -> None:
-            with lock:
-                recipients = list(clients.items())
-            if not recipients:
-                return
-            snapshots: dict[str, Any] = {}
-            target = None
-            payload = None
-            if event.type != "scheduler.updated":
-                data = dict(event.payload)
-                target = data.pop("user_id", None)
-                if target is None and event.type == "agent.log.updated":
-                    return
-                payload = jsonable_encoder(data)
-            for ws, uid in recipients:
+        payload = (
+            jsonable_encoder(data) if target and event.type != "access.updated" else {}
+        )
+        snapshots = {}
+        for ws in list(clients):
+            if ws not in clients:
+                continue
+            uid, granted = clients[ws]
+            if target is not None and target != uid:
+                continue
+            try:
+                if event.type == "access.updated":
+                    user = runtime.central_db.get_user(uid)
+                    granted = (
+                        policy.granted(frozenset(user["roles"]))
+                        if user
+                        else frozenset()
+                    )
+                    if "account.login" not in granted:
+                        clients.pop(ws, None)
+                        await ws.close(code=4403)
+                        continue
+                    clients[ws] = (uid, granted)
+                if topics[event.type] not in granted:
+                    continue
                 if event.type == "scheduler.updated":
                     if uid not in snapshots:
                         snapshots[uid] = runtime.scheduler.user_snapshot(
                             uid
                         ).model_dump(mode="json")
                     payload = snapshots[uid]
-                elif target is not None and target != uid:
-                    continue
-                try:
-                    await ws.send_json({"type": event.type, "payload": payload})
-                except (WebSocketDisconnect, OSError, RuntimeError):
-                    with lock:
-                        clients.pop(ws, None)
+                await ws.send_json({"type": event.type, "payload": payload})
+            except (WebSocketDisconnect, OSError, RuntimeError):
+                clients.pop(ws, None)
 
-        asyncio.run_coroutine_threadsafe(send(), event_loop)
+    def publish(event: Event) -> None:
+        if event_loop is not None:
+            asyncio.run_coroutine_threadsafe(send(event), event_loop)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
@@ -262,18 +279,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         if owns:
             runtime.start()
         subscriptions = [
-            runtime.bus.on(topic, publish, plugin_id="server")
-            for topic in (
-                "scheduler.updated",
-                "scheduler.progress",
-                "agent.log.updated",
-                "reader.updated",
-                "stt.updated",
-                "vlm.updated",
-                "settings.updated",
-                "quota.updated",
-                "toast",
-            )
+            runtime.bus.on(topic, publish, plugin_id="server") for topic in topics
         ]
         try:
             yield
@@ -289,16 +295,63 @@ def create_app(runtime: Runtime) -> FastAPI:
                 _stop_runtime(runtime)
             event_loop = None
 
-    app = FastAPI(title="Lecture Agent", version="0.2.0", lifespan=lifespan)
+    policy = runtime.permissions
+    guards = set()
+
+    def require_permissions(*names: str):
+        required = frozenset(names)
+
+        async def check(request: Request) -> None:
+            if not required <= request.state.permissions:
+                raise HTTPException(403)
+            request.state.required = required
+
+        guards.add(check)
+        return check
+
+    async def check_declaration(connection: HTTPConnection) -> None:
+        if (
+            connection.scope["type"] != "http"
+            or connection.url.path in _PUBLIC_API_PATHS
+            or not connection.url.path.startswith("/api")
+        ):
+            return
+        route = connection.scope["route"]
+        if not any(dep.dependency in guards for dep in route.dependencies):
+            raise HTTPException(403)
+
+    app = FastAPI(
+        title="Lecture Agent",
+        version="0.2.0",
+        lifespan=lifespan,
+        dependencies=[Depends(check_declaration)],
+    )
+
+    @app.exception_handler(RoleConflict)
+    async def conflict(request: Request, exc: RoleConflict):
+        return JSONResponse({"detail": "配置已变更．"}, status_code=409)
+
+    @contextmanager
+    def editing(request: Request):
+        with policy.lock:
+            operator = runtime.central_db.get_user(request.state.user["id"])
+            if not operator or not request.state.required.union(
+                {"account.login"}
+            ) <= policy.granted(frozenset(operator["roles"])):
+                raise HTTPException(403)
+            try:
+                yield
+            except ValueError as exc:
+                raise HTTPException(422, detail=str(exc)) from exc
+            except KeyError as exc:
+                raise HTTPException(404) from exc
+            except OSError as exc:
+                raise HTTPException(500) from exc
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
         path = request.url.path
-        if (
-            not path.startswith("/api")
-            or path in _PUBLIC_API_PATHS
-            or path.startswith("/api/admin/")
-        ):
+        if not path.startswith("/api") or path in _PUBLIC_API_PATHS:
             return await call_next(request)
         raw_token = request.cookies.get(SESSION_COOKIE_NAME)
         user = auth.authenticate_token(raw_token)
@@ -307,13 +360,19 @@ def create_app(runtime: Runtime) -> FastAPI:
                 {"detail": "未登录或会话已过期，请使用 Canvas Token 登录。"},
                 status_code=401,
             )
+        granted = policy.granted(frozenset(user["roles"]))
+        if "account.login" not in granted:
+            response = JSONResponse({"detail": "无登录权限．"}, status_code=403)
+            response.delete_cookie(SESSION_COOKIE_NAME)
+            return response
+        request.state.permissions = granted
         request.state.user = user
         with user_context(user["id"]):
             return await call_next(request)
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "started": runtime.started}
+        return {"ok": True}
 
     # ----------------------------------------------------------- Auth & Quota
 
@@ -340,11 +399,7 @@ def create_app(runtime: Runtime) -> FastAPI:
             samesite="lax",
             path="/",
         )
-        return {
-            "ok": True,
-            "user": data["user"],
-            "credits": data["credits"],
-        }
+        return data
 
     @app.post("/api/auth/email/send-code", response_model=EmailCodeResponse)
     def auth_email_send_code(req: EmailCodeRequest) -> Any:
@@ -373,11 +428,7 @@ def create_app(runtime: Runtime) -> FastAPI:
             samesite="lax",
             path="/",
         )
-        return {
-            "ok": True,
-            "user": data["user"],
-            "credits": data["credits"],
-        }
+        return data
 
     @app.post("/api/auth/logout")
     def auth_logout(response: Response) -> dict[str, bool]:
@@ -390,58 +441,39 @@ def create_app(runtime: Runtime) -> FastAPI:
         )
         return {"ok": True}
 
-    @app.get("/api/auth/me", response_model=AuthSessionResponse)
+    @app.get(
+        "/api/auth/me",
+        response_model=AuthSessionResponse,
+        dependencies=[Depends(require_permissions("account.login"))],
+    )
     def auth_me(request: Request) -> Any:
         user = request.state.user
+        granted = request.state.permissions
         return {
-            "ok": True,
             "user": user,
-            "credits": runtime.quota.get_balances(user["id"]),
+            "permissions": sorted(granted),
+            "credits": runtime.quota.get_balances(user["id"])
+            if "account.quota.read" in granted
+            else None,
         }
 
-    @app.get("/api/quota", response_model=CreditBalances)
+    @app.get(
+        "/api/quota",
+        response_model=CreditBalances,
+        dependencies=[Depends(require_permissions("account.quota.read"))],
+    )
     def quota_get() -> Any:
-        uid = require_user_id(allow_default=False)
+        uid = require_user_id()
         return runtime.quota.get_balances(uid)
 
-    @app.post("/api/admin/auth/login")
-    def admin_auth_login(req: AdminLoginRequest, response: Response) -> Any:
-        try:
-            raw_admin, username = auth.login_admin(req.username, req.password)
-        except AuthError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        response.set_cookie(
-            key=ADMIN_SESSION_COOKIE_NAME,
-            value=raw_admin,
-            max_age=auth.session_ttl_seconds,
-            httponly=True,
-            secure=bool(runtime.config.cookie_secure),
-            samesite="lax",
-            path="/",
-        )
-        return {"ok": True, "username": username}
-
-    @app.post("/api/admin/auth/logout")
-    def admin_auth_logout(response: Response) -> dict[str, bool]:
-        response.delete_cookie(
-            key=ADMIN_SESSION_COOKIE_NAME,
-            httponly=True,
-            secure=bool(runtime.config.cookie_secure),
-            samesite="lax",
-            path="/",
-        )
-        return {"ok": True}
-
-    @app.get("/api/admin/auth/me", response_model=AdminAuthStatusResponse)
-    def admin_auth_me(request: Request) -> Any:
-        username = auth.authenticate_admin_token(
-            request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
-        )
-        return {"authenticated": username is not None, "username": username}
-
-    @app.get("/api/admin/settings", response_model=SettingsResponse)
+    @app.get(
+        "/api/admin/settings",
+        response_model=SettingsResponse,
+        dependencies=[
+            Depends(require_permissions("admin.panel.open", "admin.settings.read"))
+        ],
+    )
     def admin_settings_get(request: Request) -> Any:
-        _require_admin(request, runtime)
         settings = _service(runtime, "settings")
         groups: dict[str, list[dict[str, Any]]] = {}
         for item in _call(settings, "schema", scope="server"):
@@ -453,40 +485,73 @@ def create_app(runtime: Runtime) -> FastAPI:
             "values": _call(settings, "all", scope="server"),
         }
 
-    @app.put("/api/admin/settings", response_model=SettingsResponse)
+    @app.put(
+        "/api/admin/settings",
+        response_model=SettingsResponse,
+        dependencies=[
+            Depends(
+                require_permissions(
+                    "admin.panel.open", "admin.settings.read", "admin.settings.write"
+                )
+            )
+        ],
+    )
     def admin_settings_put(req: SettingsUpdateRequest, request: Request) -> Any:
-        _require_admin(request, runtime)
         try:
             _call(_service(runtime, "settings"), "update_server_values", req.values)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return admin_settings_get(request)
 
-    @app.get("/api/admin/platform-llm")
+    @app.get(
+        "/api/admin/platform-llm",
+        dependencies=[
+            Depends(require_permissions("admin.panel.open", "admin.llm.read"))
+        ],
+    )
     def admin_platform_llm_get(request: Request) -> Any:
-        _require_admin(request, runtime)
         return _call(_service(runtime, "llm"), "get_platform_llm")
 
-    @app.put("/api/admin/platform-llm")
+    @app.put(
+        "/api/admin/platform-llm",
+        dependencies=[
+            Depends(
+                require_permissions(
+                    "admin.panel.open", "admin.llm.read", "admin.llm.write"
+                )
+            )
+        ],
+    )
     def admin_platform_llm_put(req: PlatformLLMUpdateRequest, request: Request) -> Any:
-        _require_admin(request, runtime)
         try:
             payload = req.model_dump(exclude_none=True)
             return _call(_service(runtime, "llm"), "update_platform_llm", payload)
         except (ValueError, KeyError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @app.get("/api/admin/users")
+    @app.get(
+        "/api/admin/users",
+        dependencies=[
+            Depends(require_permissions("admin.panel.open", "admin.users.read"))
+        ],
+    )
     def admin_list_users(request: Request) -> Any:
-        _require_admin(request, runtime)
         return {"users": runtime.central_db.list_users()}
 
-    @app.post("/api/admin/users/{target_user_id}/credits")
+    @app.post(
+        "/api/admin/users/{target_user_id}/credits",
+        dependencies=[
+            Depends(
+                require_permissions(
+                    "admin.panel.open", "admin.users.read", "admin.credits.adjust"
+                )
+            )
+        ],
+    )
     def admin_adjust_credits(
         target_user_id: str, req: AdminCreditAdjustRequest, request: Request
     ) -> Any:
-        _require_admin(request, runtime)
-        user = runtime.central_db.find_user(target_user_id)
+        user = runtime.central_db.get_user(target_user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
         uid = user["id"]
@@ -508,15 +573,23 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "user_id": uid, "credits": credits}
 
-    @app.get("/api/admin/users/{target_user_id}/ledger")
+    @app.get(
+        "/api/admin/users/{target_user_id}/ledger",
+        dependencies=[
+            Depends(
+                require_permissions(
+                    "admin.panel.open", "admin.users.read", "admin.ledger.read"
+                )
+            )
+        ],
+    )
     def admin_user_ledger(
         target_user_id: str,
         request: Request,
         bucket: CreditBucket | None = None,
         limit: int = 100,
     ) -> Any:
-        _require_admin(request, runtime)
-        user = runtime.central_db.find_user(target_user_id)
+        user = runtime.central_db.get_user(target_user_id)
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
         try:
@@ -529,45 +602,179 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"user_id": user["id"], "entries": entries}
 
+    @app.get(
+        "/api/admin/roles",
+        dependencies=[
+            Depends(require_permissions("admin.panel.open", "admin.roles.read"))
+        ],
+    )
+    def admin_matrix():
+        return policy.matrix()
+
+    @app.put(
+        "/api/admin/roles",
+        dependencies=[
+            Depends(
+                require_permissions(
+                    "admin.panel.open", "admin.roles.read", "admin.roles.write"
+                )
+            )
+        ],
+    )
+    def admin_matrix_put(request: Request, req: RoleMatrixRequest):
+        with editing(request):
+            return policy.update(req.before, req.roles)
+
+    @app.put(
+        "/api/admin/users/{target_user_id}/roles",
+        response_model=UserInfo,
+        dependencies=[
+            Depends(
+                require_permissions(
+                    "admin.panel.open",
+                    "admin.users.read",
+                    "admin.roles.read",
+                    "admin.roles.assign",
+                )
+            )
+        ],
+    )
+    def admin_member_put(request: Request, target_user_id: str, req: UserRolesRequest):
+        with editing(request):
+            if not req.roles <= policy.roles.keys():
+                raise HTTPException(422)
+            user = runtime.central_db.set_user_roles(
+                target_user_id, req.roles, before=req.before
+            )
+            policy.notify(target_user_id)
+            return user
+
+    @app.get(
+        "/api/admin/users/{target_user_id}/permissions",
+        dependencies=[
+            Depends(
+                require_permissions(
+                    "admin.panel.open", "admin.users.read", "admin.roles.read"
+                )
+            )
+        ],
+    )
+    def admin_explain(target_user_id: str):
+        with policy.lock:
+            user = runtime.central_db.get_user(target_user_id)
+            if not user:
+                raise HTTPException(404)
+            return policy.explain(user)
+
+    @app.get(
+        "/api/admin/telemetry",
+        dependencies=[
+            Depends(require_permissions("admin.panel.open", "admin.settings.read"))
+        ],
+    )
+    def admin_telemetry_get() -> TelemetryConfig:
+        return _service(runtime, "telemetry").config()
+
+    @app.put(
+        "/api/admin/telemetry",
+        dependencies=[
+            Depends(
+                require_permissions(
+                    "admin.panel.open", "admin.settings.read", "admin.settings.write"
+                )
+            )
+        ],
+    )
+    def admin_telemetry_put(request: Request, req: TelemetryConfig) -> TelemetryConfig:
+        with editing(request):
+            service = _service(runtime, "telemetry")
+            if (
+                req.export_interval_seconds < 1
+                or not req.service_name.strip()
+                or urlsplit(req.endpoint).scheme not in ("http", "https")
+                or not urlsplit(req.endpoint).hostname
+            ):
+                raise HTTPException(422)
+            data = asdict(req)
+            save_section(runtime.config, "telemetry", data)
+            runtime.config.telemetry = data
+            service.reconfigure(req)
+            return service.config()
+
     # -------------------------------------------------- Bootstrap & Scheduler
 
-    @app.get("/api/bootstrap", response_model=BootstrapResponse)
+    @app.get(
+        "/api/bootstrap",
+        response_model=BootstrapResponse,
+        dependencies=[Depends(require_permissions("account.login"))],
+    )
     def bootstrap(request: Request) -> Any:
         user = request.state.user
         uid = user["id"]
         inp = runtime.services.get("input")
-        classes = _call(inp, "get_classes") if inp else []
+        classes = (
+            _call(inp, "get_classes")
+            if inp and "input.course.read" in request.state.permissions
+            else []
+        )
         return {
             "plugins": list(runtime.plugins.loaded),
             "classes": classes,
-            "scheduler": runtime.scheduler.user_snapshot(uid).model_dump(mode="json"),
-            "user": user,
-            "credits": runtime.quota.get_balances(uid),
+            "scheduler": runtime.scheduler.user_snapshot(uid).model_dump(mode="json")
+            if "scheduler.state.read" in request.state.permissions
+            else SchedulerState(),
+            **auth_me(request),
         }
 
-    @app.get("/api/scheduler/state", response_model=SchedulerState)
+    @app.get(
+        "/api/scheduler/state",
+        response_model=SchedulerState,
+        dependencies=[Depends(require_permissions("scheduler.state.read"))],
+    )
     def scheduler_state() -> Any:
-        return runtime.scheduler.user_snapshot(
-            require_user_id(allow_default=False)
-        ).model_dump(mode="json")
+        return runtime.scheduler.user_snapshot(require_user_id()).model_dump(
+            mode="json"
+        )
 
-    @app.post("/api/scheduler/phases/reorder", response_model=SchedulerState)
+    @app.post(
+        "/api/scheduler/phases/reorder",
+        response_model=SchedulerState,
+        dependencies=[
+            Depends(
+                require_permissions("scheduler.state.read", "scheduler.queue.reorder")
+            )
+        ],
+    )
     def reorder(req: ReorderPhasesRequest) -> Any:
-        uid = require_user_id(allow_default=False)
+        uid = require_user_id()
         order = [
             PhaseKey(user_id=uid, scope=item.scope, phase=item.phase)
             for item in req.order
         ]
         return _call(runtime.scheduler, "reorder_phases", order).model_dump(mode="json")
 
-    @app.post("/api/scheduler/phases/{class_id}/{phase}/cancel")
+    @app.post(
+        "/api/scheduler/phases/{class_id}/{phase}/cancel",
+        dependencies=[
+            Depends(
+                require_permissions("scheduler.state.read", "scheduler.phase.cancel")
+            )
+        ],
+    )
     def cancel_phase(class_id: str, phase: str) -> Any:
         _safe_component(class_id)
         _safe_component(phase)
         _assert_scope(runtime, "class", class_id)
         return _call(runtime.scheduler, "cancel_phase", class_id, phase)
 
-    @app.post("/api/scheduler/scopes/{scope_kind}/{scope_id}/phases/{phase}/cancel")
+    @app.post(
+        "/api/scheduler/scopes/{scope_kind}/{scope_id}/phases/{phase}/cancel",
+        dependencies=[
+            Depends(
+                require_permissions("scheduler.state.read", "scheduler.phase.cancel")
+            )
+        ],
+    )
     def cancel_scoped_phase(scope_kind: str, scope_id: str, phase: str) -> Any:
         if scope_kind not in {"class", "course"}:
             raise HTTPException(status_code=400, detail="invalid scope_kind")
@@ -581,7 +788,14 @@ def create_app(runtime: Runtime) -> FastAPI:
             phase,
         )
 
-    @app.delete("/api/scheduler/classes/{class_id}/phases/{phase}/output")
+    @app.delete(
+        "/api/scheduler/classes/{class_id}/phases/{phase}/output",
+        dependencies=[
+            Depends(
+                require_permissions("scheduler.state.read", "scheduler.output.clear")
+            )
+        ],
+    )
     def clear_output(class_id: str, phase: str) -> dict[str, bool]:
         _safe_component(class_id)
         _safe_component(phase)
@@ -592,7 +806,14 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"ok": True}
 
-    @app.delete("/api/scheduler/scopes/{scope_kind}/{scope_id}/phases/{phase}/output")
+    @app.delete(
+        "/api/scheduler/scopes/{scope_kind}/{scope_id}/phases/{phase}/output",
+        dependencies=[
+            Depends(
+                require_permissions("scheduler.state.read", "scheduler.output.clear")
+            )
+        ],
+    )
     def clear_scoped_output(
         scope_kind: str, scope_id: str, phase: str
     ) -> dict[str, bool]:
@@ -615,6 +836,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/input/tree",
         response_model=CourseTreeResponse,
         response_model_exclude_unset=True,
+        dependencies=[Depends(require_permissions("input.course.read"))],
     )
     def input_tree() -> Any:
         return _call(_service(runtime, "input"), "get_tree")
@@ -623,6 +845,9 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/input/refresh",
         response_model=CourseTreeResponse,
         response_model_exclude_unset=True,
+        dependencies=[
+            Depends(require_permissions("input.course.read", "input.course.refresh"))
+        ],
     )
     def input_refresh() -> Any:
         return _call(_service(runtime, "input"), "refresh_tree")
@@ -631,19 +856,26 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/input/courses/{course_id}/classes",
         response_model=CourseTreeResponse,
         response_model_exclude_unset=True,
+        dependencies=[Depends(require_permissions("input.course.read"))],
     )
     def input_course_classes(course_id: str) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
         return _call(_service(runtime, "input"), "get_course_classes", course_id)
 
-    @app.get("/api/input/classes/{class_id}")
+    @app.get(
+        "/api/input/classes/{class_id}",
+        dependencies=[Depends(require_permissions("input.course.read"))],
+    )
     def input_class(class_id: str, resolve_media: bool = True) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
         return _call(_service(runtime, "input"), "get_class", class_id, resolve_media)
 
-    @app.get("/api/input/classes/{class_id}/media")
+    @app.get(
+        "/api/input/classes/{class_id}/media",
+        dependencies=[Depends(require_permissions("input.media.read"))],
+    )
     def input_local_media(class_id: str, part: int = 0) -> FileResponse:
         _safe_component(class_id)
         uid = _assert_scope(runtime, "class", class_id)
@@ -661,7 +893,10 @@ def create_app(runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=404, detail="Media file not found")
         return FileResponse(media)
 
-    @app.post("/api/prepare/classes/{class_id}/start")
+    @app.post(
+        "/api/prepare/classes/{class_id}/start",
+        dependencies=[Depends(require_permissions("prepare.run"))],
+    )
     def prepare_start(class_id: str, req: StartClassRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
@@ -669,18 +904,28 @@ def create_app(runtime: Runtime) -> FastAPI:
             _service(runtime, "prepare"), "start_class", class_id, req.auto_note
         )
 
-    @app.post("/api/prepare/manual")
+    @app.post(
+        "/api/prepare/manual",
+        dependencies=[
+            Depends(require_permissions("prepare.source.add", "prepare.run"))
+        ],
+    )
     def prepare_manual(req: ManualSourceRequest) -> Any:
         return _call(_service(runtime, "prepare"), "create_manual", **req.model_dump())
 
-    @app.post("/api/input/upload")
+    @app.post(
+        "/api/input/upload",
+        dependencies=[
+            Depends(require_permissions("input.recording.upload", "prepare.run"))
+        ],
+    )
     async def input_upload(
         file: UploadFile,
         title: str = Form(""),
         auto_note: bool = Form(True),
         course_id: str = Form(""),
     ) -> Any:
-        uid = require_user_id(allow_default=False)
+        uid = require_user_id()
         raw_name = Path(file.filename or "video.mp4").name
         safe_name = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+", "_", raw_name).strip("._")
         if not safe_name:
@@ -716,7 +961,10 @@ def create_app(runtime: Runtime) -> FastAPI:
             course_id=course_id.strip(),
         )
 
-    @app.delete("/api/input/courses/{course_id}")
+    @app.delete(
+        "/api/input/courses/{course_id}",
+        dependencies=[Depends(require_permissions("input.course.delete"))],
+    )
     def input_delete_course(course_id: str) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
@@ -728,6 +976,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/reader/documents/{class_id}",
         response_model=ClassDocumentsResponse,
         response_model_exclude_none=True,
+        dependencies=[Depends(require_permissions("reader.document.read"))],
     )
     def documents(class_id: str, scope_kind: str = "class") -> Any:
         if scope_kind not in {"class", "course"}:
@@ -741,7 +990,11 @@ def create_app(runtime: Runtime) -> FastAPI:
             scope_kind=scope_kind,
         )
 
-    @app.get("/api/reader/content", response_model=DocumentContentResponse)
+    @app.get(
+        "/api/reader/content",
+        response_model=DocumentContentResponse,
+        dependencies=[Depends(require_permissions("reader.document.read"))],
+    )
     def content(
         class_id: str,
         source_kind: str,
@@ -765,21 +1018,33 @@ def create_app(runtime: Runtime) -> FastAPI:
             scope_kind=scope_kind,
         )
 
-    @app.get("/api/manim")
+    @app.get(
+        "/api/manim",
+        dependencies=[Depends(require_permissions("manim_video.lecture.read"))],
+    )
     def manim_lectures() -> Any:
         return _call(_service(runtime, "manim-video"), "list_lectures")
 
-    @app.post("/api/manim/{lecture_id}/generate")
+    @app.post(
+        "/api/manim/{lecture_id}/generate",
+        dependencies=[Depends(require_permissions("manim_video.lecture.generate"))],
+    )
     def manim_generate(lecture_id: str) -> Any:
         return _call(_service(runtime, "manim-video"), "start", lecture_id)
 
-    @app.get("/api/manim/{lecture_id}/media/{name}")
+    @app.get(
+        "/api/manim/{lecture_id}/media/{name}",
+        dependencies=[Depends(require_permissions("manim_video.lecture.read"))],
+    )
     def manim_media(lecture_id: str, name: str) -> FileResponse:
         path = _call(_service(runtime, "manim-video"), "media", lecture_id, name)
         media_type = "text/vtt" if name == "subtitles.vtt" else "video/mp4"
         return FileResponse(path, media_type=media_type)
 
-    @app.post("/api/notes/{class_id}/generate")
+    @app.post(
+        "/api/notes/{class_id}/generate",
+        dependencies=[Depends(require_permissions("notes.generate"))],
+    )
     def generate_notes(class_id: str, req: NoteGenerateRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
@@ -787,13 +1052,23 @@ def create_app(runtime: Runtime) -> FastAPI:
             _service(runtime, "notes"), "generate", class_id, **req.model_dump()
         )
 
-    @app.post("/api/ask/{class_id}")
+    @app.post(
+        "/api/ask/{class_id}",
+        dependencies=[
+            Depends(require_permissions("ask.question.read", "ask.question.create"))
+        ],
+    )
     def ask(class_id: str, req: AskRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
         return _call(_service(runtime, "ask"), "ask", class_id, req.model_dump())
 
-    @app.post("/api/ask/{class_id}/{qa_id}/collapse")
+    @app.post(
+        "/api/ask/{class_id}/{qa_id}/collapse",
+        dependencies=[
+            Depends(require_permissions("ask.question.read", "ask.question.collapse"))
+        ],
+    )
     def collapse(class_id: str, qa_id: str, req: CollapseRequest) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
@@ -805,19 +1080,32 @@ def create_app(runtime: Runtime) -> FastAPI:
             req.collapsed,
         )
 
-    @app.delete("/api/ask/{class_id}/{qa_id}")
+    @app.delete(
+        "/api/ask/{class_id}/{qa_id}",
+        dependencies=[
+            Depends(require_permissions("ask.question.read", "ask.question.delete"))
+        ],
+    )
     def delete_qa(class_id: str, qa_id: str) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
         return _call(_service(runtime, "ask"), "delete_qa", class_id, qa_id)
 
-    @app.get("/api/stt/{class_id}", response_model=STTFeedResponse)
+    @app.get(
+        "/api/stt/{class_id}",
+        response_model=STTFeedResponse,
+        dependencies=[Depends(require_permissions("stt.transcript.read"))],
+    )
     def stt_feed(class_id: str) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
         return _call(_service(runtime, "stt"), "get_feed", class_id)
 
-    @app.get("/api/vlm/{class_id}", response_model=VLMFeedResponse)
+    @app.get(
+        "/api/vlm/{class_id}",
+        response_model=VLMFeedResponse,
+        dependencies=[Depends(require_permissions("vlm.board.read"))],
+    )
     def vlm_feed(class_id: str) -> Any:
         _safe_component(class_id)
         _assert_scope(runtime, "class", class_id)
@@ -825,7 +1113,10 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     # --------------------------------------------- Semester Review & Materials
 
-    @app.post("/api/courses/{course_id}/semester-review")
+    @app.post(
+        "/api/courses/{course_id}/semester-review",
+        dependencies=[Depends(require_permissions("semester.review.generate"))],
+    )
     def start_semester_review(
         course_id: str, req: SemesterReviewRequest | None = None
     ) -> Any:
@@ -839,19 +1130,28 @@ def create_app(runtime: Runtime) -> FastAPI:
             instruction=instruction,
         )
 
-    @app.get("/api/courses/{course_id}/semester-review")
+    @app.get(
+        "/api/courses/{course_id}/semester-review",
+        dependencies=[Depends(require_permissions("semester.review.read"))],
+    )
     def get_semester_review_status(course_id: str) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
         return _call(_service(runtime, "semester"), "status", course_id)
 
-    @app.get("/api/courses/{course_id}/materials")
+    @app.get(
+        "/api/courses/{course_id}/materials",
+        dependencies=[Depends(require_permissions("semester.material.read"))],
+    )
     def list_course_materials(course_id: str) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
         return _call(_service(runtime, "semester"), "list_materials", course_id)
 
-    @app.post("/api/courses/{course_id}/materials")
+    @app.post(
+        "/api/courses/{course_id}/materials",
+        dependencies=[Depends(require_permissions("semester.material.upload"))],
+    )
     async def upload_course_material(course_id: str, file: UploadFile) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
@@ -865,7 +1165,10 @@ def create_app(runtime: Runtime) -> FastAPI:
             raw_bytes,
         )
 
-    @app.delete("/api/courses/{course_id}/materials/{filename}")
+    @app.delete(
+        "/api/courses/{course_id}/materials/{filename}",
+        dependencies=[Depends(require_permissions("semester.material.delete"))],
+    )
     def delete_course_material(course_id: str, filename: str) -> Any:
         _safe_component(course_id)
         _safe_component(filename)
@@ -879,7 +1182,11 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     # ------------------------------------------------------------ Settings/LLM
 
-    @app.get("/api/settings", response_model=SettingsResponse)
+    @app.get(
+        "/api/settings",
+        response_model=SettingsResponse,
+        dependencies=[Depends(require_permissions("settings.personal.read"))],
+    )
     def settings_get() -> Any:
         settings = _service(runtime, "settings")
         groups: dict[str, list[dict[str, Any]]] = {}
@@ -892,8 +1199,21 @@ def create_app(runtime: Runtime) -> FastAPI:
             "values": _call(settings, "all", scope="user"),
         }
 
-    @app.put("/api/settings", response_model=SettingsResponse)
-    def settings_put(req: SettingsUpdateRequest) -> Any:
+    @app.put(
+        "/api/settings",
+        response_model=SettingsResponse,
+        dependencies=[
+            Depends(
+                require_permissions("settings.personal.read", "settings.personal.write")
+            )
+        ],
+    )
+    def settings_put(req: SettingsUpdateRequest, request: Request) -> Any:
+        if (
+            any(key.startswith("llm.") for key in req.values)
+            and "llm.configuration.write" not in request.state.permissions
+        ):
+            raise HTTPException(403)
         try:
             _call(
                 _service(runtime, "settings"), "update_values", req.values, scope="user"
@@ -906,6 +1226,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/llm/catalog",
         response_model=LLMCatalogResponse,
         response_model_exclude_unset=True,
+        dependencies=[Depends(require_permissions("llm.catalog.read"))],
     )
     def llm_catalog() -> Any:
         return _call(_service(runtime, "llm"), "catalog")
@@ -914,6 +1235,9 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/llm/configuration",
         response_model=LLMCatalogResponse,
         response_model_exclude_unset=True,
+        dependencies=[
+            Depends(require_permissions("llm.catalog.read", "llm.configuration.write"))
+        ],
     )
     def llm_configure(req: LLMConfigurationRequest) -> Any:
         return _call(_service(runtime, "llm"), "configure", req.models, req.roles)
@@ -922,6 +1246,9 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/llm/providers",
         response_model=LLMCatalogResponse,
         response_model_exclude_unset=True,
+        dependencies=[
+            Depends(require_permissions("llm.catalog.read", "llm.configuration.write"))
+        ],
     )
     def llm_provider_save(req: ProviderSaveRequest) -> Any:
         definition = req.model_dump(exclude_unset=True, exclude={"id"})
@@ -932,6 +1259,9 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/llm/providers/{provider_id}",
         response_model=LLMCatalogResponse,
         response_model_exclude_unset=True,
+        dependencies=[
+            Depends(require_permissions("llm.catalog.read", "llm.configuration.write"))
+        ],
     )
     def llm_provider_remove(provider_id: str) -> Any:
         _call(_service(runtime, "llm"), "remove_provider", provider_id)
@@ -941,6 +1271,7 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/llm/discover",
         response_model=LLMDiscoverResponse,
         response_model_exclude_unset=True,
+        dependencies=[Depends(require_permissions("llm.configuration.write"))],
     )
     def llm_discover(req: LLMProviderRequest) -> Any:
         return _call(_service(runtime, "llm"), "discover", req.provider)
@@ -949,6 +1280,9 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/llm/models",
         response_model=LLMCatalogResponse,
         response_model_exclude_unset=True,
+        dependencies=[
+            Depends(require_permissions("llm.catalog.read", "llm.configuration.write"))
+        ],
     )
     def llm_models(req: LLMModelsRequest) -> Any:
         models = [model.model_dump(exclude_unset=True) for model in req.models]
@@ -959,24 +1293,38 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/llm/roles",
         response_model=LLMCatalogResponse,
         response_model_exclude_unset=True,
+        dependencies=[
+            Depends(require_permissions("llm.catalog.read", "llm.configuration.write"))
+        ],
     )
     def llm_roles(req: LLMRoleRequest) -> Any:
         _call(_service(runtime, "llm"), "set_role", req.role, req.selector)
         return llm_catalog()
 
-    @app.post("/api/llm/credentials")
+    @app.post(
+        "/api/llm/credentials",
+        dependencies=[Depends(require_permissions("llm.credentials.write"))],
+    )
     def llm_credentials(req: LLMCredentialsRequest) -> Any:
         return _call(
             _service(runtime, "llm"), "set_credentials", req.provider, req.api_key
         )
 
-    @app.delete("/api/llm/credentials/{provider}")
+    @app.delete(
+        "/api/llm/credentials/{provider}",
+        dependencies=[Depends(require_permissions("llm.credentials.write"))],
+    )
     def llm_credentials_delete(provider: str) -> Any:
         return _call(_service(runtime, "llm"), "delete_credentials", provider)
 
-    @app.post("/api/llm/opencode/login", response_model=LLMLoginResponse)
+    @app.post(
+        "/api/llm/opencode/login",
+        response_model=LLMLoginResponse,
+        dependencies=[
+            Depends(require_permissions("admin.panel.open", "llm.opencode.manage"))
+        ],
+    )
     def llm_login(req: LLMLoginRequest, request: Request) -> Any:
-        _require_admin(request, runtime)
         return _call(
             _service(runtime, "llm"),
             "opencode_login",
@@ -984,14 +1332,22 @@ def create_app(runtime: Runtime) -> FastAPI:
             force=req.force,
         )
 
-    @app.delete("/api/llm/opencode/login", response_model=LLMLoginResponse)
+    @app.delete(
+        "/api/llm/opencode/login",
+        response_model=LLMLoginResponse,
+        dependencies=[
+            Depends(require_permissions("admin.panel.open", "llm.opencode.manage"))
+        ],
+    )
     def llm_login_cancel(request: Request) -> Any:
-        _require_admin(request, runtime)
         return _call(_service(runtime, "llm"), "opencode_cancel")
 
     # ------------------------------------------------- Learning & Preferences
 
-    @app.get("/api/learning")
+    @app.get(
+        "/api/learning",
+        dependencies=[Depends(require_permissions("learning.record.read"))],
+    )
     def learning_get(q: str = "") -> Any:
         service = _service(runtime, "learning")
         if q.strip():
@@ -1006,37 +1362,62 @@ def create_app(runtime: Runtime) -> FastAPI:
             for record in _call(service, "records")
         ]
 
-    @app.post("/api/learning")
+    @app.post(
+        "/api/learning",
+        dependencies=[Depends(require_permissions("learning.record.write"))],
+    )
     def learning_put(req: LearningUpsertRequest) -> Any:
         return _call(_service(runtime, "learning"), "upsert", **req.model_dump())
 
-    @app.delete("/api/learning/{record_id}")
+    @app.delete(
+        "/api/learning/{record_id}",
+        dependencies=[Depends(require_permissions("learning.record.delete"))],
+    )
     def learning_delete(record_id: int) -> Any:
         return _call(_service(runtime, "learning"), "delete", record_id)
 
-    @app.post("/api/learning/rebuild")
+    @app.post(
+        "/api/learning/rebuild",
+        dependencies=[Depends(require_permissions("learning.index.rebuild"))],
+    )
     def learning_rebuild() -> Any:
         return _call(_service(runtime, "learning"), "rebuild")
 
-    @app.get("/api/preferences")
+    @app.get(
+        "/api/preferences",
+        dependencies=[Depends(require_permissions("preference.entry.read"))],
+    )
     def preferences_get() -> Any:
         return _call(_service(runtime, "preference"), "list_all")
 
-    @app.post("/api/preferences")
+    @app.post(
+        "/api/preferences",
+        dependencies=[Depends(require_permissions("preference.entry.write"))],
+    )
     def preferences_post(req: PreferenceCreateRequest) -> Any:
         return _call(_service(runtime, "preference"), "create", **req.model_dump())
 
-    @app.post("/api/preferences/{pref_id}/resolve")
+    @app.post(
+        "/api/preferences/{pref_id}/resolve",
+        dependencies=[Depends(require_permissions("preference.entry.write"))],
+    )
     def preferences_resolve(pref_id: str, req: PreferenceResolveRequest) -> Any:
         return _call(_service(runtime, "preference"), "resolve", pref_id, req.accept)
 
-    @app.delete("/api/preferences/{pref_id}")
+    @app.delete(
+        "/api/preferences/{pref_id}",
+        dependencies=[Depends(require_permissions("preference.entry.delete"))],
+    )
     def preferences_delete(pref_id: str) -> Any:
         return _call(_service(runtime, "preference"), "delete", pref_id)
 
     # ---------------------------------------------------- Agent Logs & Media
 
-    @app.get("/api/agent/logs", response_model=list[AgentLogSession])
+    @app.get(
+        "/api/agent/logs",
+        response_model=list[AgentLogSession],
+        dependencies=[Depends(require_permissions("agent.log.read"))],
+    )
     def agent_logs() -> Any:
         return _call(_service(runtime, "agent"), "list_logs")
 
@@ -1044,12 +1425,16 @@ def create_app(runtime: Runtime) -> FastAPI:
         "/api/agent/logs/{session_id}",
         response_model=AgentLogResponse,
         response_model_exclude_none=True,
+        dependencies=[Depends(require_permissions("agent.log.read"))],
     )
     def agent_log(session_id: str) -> Any:
         _safe_component(session_id)
         return _call(_service(runtime, "agent"), "get_log", session_id)
 
-    @app.post("/api/agent/logs/{session_id}/message")
+    @app.post(
+        "/api/agent/logs/{session_id}/message",
+        dependencies=[Depends(require_permissions("agent.message.send"))],
+    )
     def agent_message(session_id: str, req: AgentMessageRequest) -> Any:
         _safe_component(session_id)
         return _call(
@@ -1060,7 +1445,11 @@ def create_app(runtime: Runtime) -> FastAPI:
             req.message,
         )
 
-    @app.api_route("/api/media", methods=["GET", "HEAD"])
+    @app.api_route(
+        "/api/media",
+        methods=["GET", "HEAD"],
+        dependencies=[Depends(require_permissions("input.media.read"))],
+    )
     async def media(src: str, request: Request) -> StreamingResponse:
         client = request.app.state.media_client
         headers = {
@@ -1092,8 +1481,12 @@ def create_app(runtime: Runtime) -> FastAPI:
             background=BackgroundTask(upstream.aclose),
         )
 
-    @app.get("/api/files/{class_id}/{phase}/{subpath:path}")
+    @app.get(
+        "/api/files/{class_id}/{phase}/{subpath:path}",
+        dependencies=[Depends(require_permissions("account.login"))],
+    )
     def files(
+        request: Request,
         class_id: str,
         phase: str,
         subpath: str,
@@ -1112,6 +1505,23 @@ def create_app(runtime: Runtime) -> FastAPI:
         ):
             raise HTTPException(status_code=404, detail="file not found")
         relative = Path(subpath)
+        key = {
+            "note": "reader.document.read",
+            "ask": "ask.question.read",
+            "semester": "semester.review.read",
+            "manim": "manim_video.lecture.read",
+        }.get(phase)
+        if phase == "prepare":
+            key = {
+                "transcript.jsonl": "stt.transcript.read",
+                "visual.jsonl": "vlm.board.read",
+            }.get(subpath)
+            if relative.parts[0] == "chunks" and relative.suffix == ".md":
+                key = "reader.document.read"
+        if key is None:
+            raise HTTPException(404)
+        if key not in request.state.permissions:
+            raise HTTPException(403)
         graph = (
             phase == "note"
             and relative.parent == Path("tikz-graphs")
@@ -1164,29 +1574,37 @@ def create_app(runtime: Runtime) -> FastAPI:
             return
         uid = user["id"]
         await ws.accept()
-        with lock:
-            clients[ws] = uid
+        with policy.lock:
+            account = runtime.central_db.get_user(uid)
+            granted = (
+                policy.granted(frozenset(account["roles"])) if account else frozenset()
+            )
+        if "account.login" not in granted:
+            await ws.close(code=4403)
+            return
+        clients[ws] = (uid, granted)
         try:
-            await ws.send_json(
-                {
-                    "type": "scheduler.updated",
-                    "payload": runtime.scheduler.user_snapshot(uid).model_dump(
-                        mode="json"
-                    ),
-                }
-            )
-            await ws.send_json(
-                {
-                    "type": "quota.updated",
-                    "payload": {"credits": runtime.quota.get_balances(uid)},
-                }
-            )
+            if "scheduler.state.read" in granted:
+                await ws.send_json(
+                    {
+                        "type": "scheduler.updated",
+                        "payload": runtime.scheduler.user_snapshot(uid).model_dump(
+                            mode="json"
+                        ),
+                    }
+                )
+            if "account.quota.read" in granted:
+                await ws.send_json(
+                    {
+                        "type": "quota.updated",
+                        "payload": {"credits": runtime.quota.get_balances(uid)},
+                    }
+                )
             while True:
                 await ws.receive_text()
         except WebSocketDisconnect:
             pass
         finally:
-            with lock:
-                clients.pop(ws, None)
+            clients.pop(ws, None)
 
     return app

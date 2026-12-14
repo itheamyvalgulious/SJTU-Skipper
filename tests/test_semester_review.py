@@ -13,6 +13,7 @@ from api.server import create_app
 from config import AppConfig
 from core.agent_types import IPCMethod
 from core.context import user_context
+from core.permissions import Decision
 from core.plugin import Plugin
 from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace, Scope
@@ -333,6 +334,16 @@ def test_semester_review_reuses_materials(tmp_path: Path, monkeypatch) -> None:
                         done.set()
 
             rt.bus.on("scheduler.updated", on_sched)
+            before = rt.permissions.matrix()["roles"]
+            denied = {
+                **before,
+                "user": {**before["user"], "prepare.run": Decision.DENY},
+            }
+            rt.permissions.update(before, denied)
+            blocked = client.post(f"/api/courses/{course_id}/semester-review", json={})
+            assert blocked.status_code == 403
+            assert not auto_prepare_calls
+            rt.permissions.update(denied, before)
             trig = client.post(f"/api/courses/{course_id}/semester-review", json={})
             assert trig.status_code == 200, trig.text
             assert trig.json()["auto_prepared_classes"] == ["lec-missing"]

@@ -2,35 +2,34 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 
-from .store import SettingsService, SettingsStore, UserSettingsStoreRegistry
+from .store import SettingsService, UserSettingsStoreRegistry
 
 
 class SettingsPlugin(Plugin):
     id = "settings"
+    permissions = (
+        PermissionSpec("settings.personal.read", "查看个人设置", Decision.ALLOW),
+        PermissionSpec("settings.personal.write", "修改个人设置", Decision.ALLOW),
+    )
     requires: tuple[str, ...] = ()
     provides: tuple[str, ...] = ("settings",)
 
     def __init__(self) -> None:
         self.store: UserSettingsStoreRegistry | None = None
-        self.server_store: SettingsStore | None = None
         self.service: SettingsService | None = None
 
     def setup(self, ctx: PluginContext) -> None:
         app_cfg = ctx.service("app_config")
-        server_defaults = getattr(app_cfg, "server_settings", None) or {}
         user_defaults = getattr(app_cfg, "user_defaults", None) or {}
         self.store = UserSettingsStoreRegistry(
             ctx.data_dir / "users", logger_=ctx.logger
         )
-        self.server_store = SettingsStore(
-            ctx.data_dir / "server_settings.json", logger_=ctx.logger
-        )
         self.service = SettingsService(
             self.store,
-            server_store=self.server_store,
-            server_defaults=server_defaults,
+            config=app_cfg,
             user_defaults=user_defaults,
             emit=ctx.events.emit,
             logger_=ctx.logger,
@@ -39,7 +38,6 @@ class SettingsPlugin(Plugin):
 
     def teardown(self) -> None:
         self.service = None
-        self.server_store = None
         self.store = None
 
     def schema(

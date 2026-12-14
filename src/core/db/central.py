@@ -8,7 +8,6 @@ from typing import Any, Literal
 
 from sqlalchemy import (
     JSON,
-    Boolean,
     CheckConstraint,
     Float,
     ForeignKey,
@@ -16,7 +15,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     delete,
-    false,
     or_,
     select,
 )
@@ -25,6 +23,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from core.context import validate_user_id
 from core.db.sqlite import create_sqlite_engine, transaction
+from core.permissions import RoleConflict
 
 CreditBucket = Literal["stt", "llm"]
 VALID_BUCKETS: frozenset[str] = frozenset({"stt", "llm"})
@@ -58,10 +57,17 @@ class _User(_Base):
     login_id: Mapped[str] = mapped_column(Text, server_default="")
     display_name: Mapped[str] = mapped_column(Text, server_default="")
     auth_mode: Mapped[str] = mapped_column(Text, server_default="canvas")
-    is_admin: Mapped[bool] = mapped_column(Boolean, server_default=false())
-    status: Mapped[str] = mapped_column(Text, server_default="active")
     created_at: Mapped[float] = mapped_column(Float)
     updated_at: Mapped[float] = mapped_column(Float)
+
+
+class _UserRole(_Base):
+    __tablename__ = "user_roles"
+
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    role: Mapped[str] = mapped_column(Text, primary_key=True, index=True)
 
 
 class _EmailVerification(_Base):
@@ -152,15 +158,24 @@ class CentralDB:
         return str(max((int(uid) for uid in ids if uid.isdigit()), default=0) + 1)
 
     @staticmethod
-    def _row_to_user(row: _User) -> dict[str, Any]:
+    def _roles(session: Session, uid: str) -> list[str]:
+        return list(
+            session.scalars(
+                select(_UserRole.role)
+                .where(_UserRole.user_id == uid)
+                .order_by(_UserRole.role)
+            )
+        )
+
+    @staticmethod
+    def _row_to_user(row: _User, roles: list[str]) -> dict[str, Any]:
         return {
             "id": row.id,
             "canvas_user_id": row.canvas_user_id,
             "login_id": row.login_id,
             "display_name": row.display_name,
             "auth_mode": row.auth_mode or "canvas",
-            "is_admin": row.is_admin,
-            "status": row.status,
+            "roles": roles,
             "created_at": row.created_at,
             "updated_at": row.updated_at,
         }
@@ -184,7 +199,6 @@ class CentralDB:
         canvas_token: str = "",
         initial_stt: int = DEFAULT_INITIAL_STT_SECONDS,
         initial_llm: int = DEFAULT_INITIAL_LLM_CREDITS,
-        is_admin: bool | None = None,
         explicit_user_id: str | None = None,
     ) -> dict[str, Any]:
         cid = str(canvas_user_id).strip()
@@ -212,13 +226,13 @@ class CentralDB:
                     canvas_user_id=cid,
                     login_id=login,
                     display_name=name or login or f"User {uid}",
-                    is_admin=bool(is_admin),
-                    status="active",
                     created_at=now,
                     updated_at=now,
                 )
                 session.add(user)
                 session.flush()
+                session.add(_UserRole(user_id=uid, role="user"))
+                roles = ["user"]
                 for bucket, initial in (("stt", initial_stt), ("llm", initial_llm)):
                     amount = max(0, int(initial))
                     session.add(
@@ -239,8 +253,7 @@ class CentralDB:
             else:
                 user.login_id = login or user.login_id
                 user.display_name = name or user.display_name or user.login_id
-                if is_admin is not None:
-                    user.is_admin = bool(is_admin)
+                roles = self._roles(session, user.id)
                 user.updated_at = now
 
             if canvas_token:
@@ -258,7 +271,7 @@ class CentralDB:
                         },
                     )
                 )
-            return self._row_to_user(user)
+            return self._row_to_user(user, roles)
 
     def upsert_email_user(
         self,
@@ -267,7 +280,6 @@ class CentralDB:
         display_name: str = "",
         initial_stt: int = DEFAULT_INITIAL_STT_SECONDS,
         initial_llm: int = DEFAULT_INITIAL_LLM_CREDITS,
-        is_admin: bool | None = None,
     ) -> dict[str, Any]:
         normalized = str(email).strip().lower()
         if not normalized:
@@ -291,13 +303,13 @@ class CentralDB:
                     login_id=normalized,
                     display_name=default_name,
                     auth_mode="email",
-                    is_admin=bool(is_admin),
-                    status="active",
                     created_at=now,
                     updated_at=now,
                 )
                 session.add(user)
                 session.flush()
+                session.add(_UserRole(user_id=uid, role="user"))
+                roles = ["user"]
                 for bucket, initial in (("stt", initial_stt), ("llm", initial_llm)):
                     amount = max(0, int(initial))
                     session.add(
@@ -321,10 +333,9 @@ class CentralDB:
                     display_name.strip() or user.display_name or default_name
                 )
                 user.auth_mode = "email"
-                if is_admin is not None:
-                    user.is_admin = bool(is_admin)
+                roles = self._roles(session, user.id)
                 user.updated_at = now
-            return self._row_to_user(user)
+            return self._row_to_user(user, roles)
 
     def save_email_code(
         self,
@@ -392,7 +403,9 @@ class CentralDB:
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with transaction(self._engine) as session:
             user = session.get(_User, str(user_id))
-            return self._row_to_user(user) if user is not None else None
+            if user is None:
+                return None
+            return self._row_to_user(user, self._roles(session, user.id))
 
     def find_user(self, identifier: str) -> dict[str, Any] | None:
         needle = str(identifier).strip()
@@ -411,17 +424,20 @@ class CentralDB:
                 if len(matches) != 1:
                     return None
                 user = matches[0]
-            return self._row_to_user(user)
-            return self._row_to_user(user) if user is not None else None
+            return self._row_to_user(user, self._roles(session, user.id))
 
     def list_users(self) -> list[dict[str, Any]]:
         with transaction(self._engine) as session:
             users = {
-                user.id: self._row_to_user(user) | {"credits": {"stt": 0, "llm": 0}}
+                user.id: self._row_to_user(user, []) | {"credits": {"stt": 0, "llm": 0}}
                 for user in session.scalars(
                     select(_User).order_by(_User.created_at, _User.id)
                 )
             }
+            for uid, role in session.execute(
+                select(_UserRole.user_id, _UserRole.role).order_by(_UserRole.role)
+            ):
+                users[uid]["roles"].append(role)
             for uid, bucket, balance in session.execute(
                 select(
                     _CreditAccount.user_id,
@@ -432,25 +448,29 @@ class CentralDB:
                 users[uid]["credits"][bucket] = balance
             return list(users.values())
 
-    @staticmethod
-    def _set_admin(session: Session, user_id: str, is_admin: bool) -> dict[str, Any]:
-        user = CentralDB._require_user(session, user_id)
-        user.is_admin = bool(is_admin)
-        user.updated_at = time.time()
-        return CentralDB._row_to_user(user)
+    def assigned_roles(self) -> set[str]:
+        with transaction(self._engine) as session:
+            return set(session.scalars(select(_UserRole.role).distinct()))
 
-    def set_admin(self, user_id: str, is_admin: bool) -> dict[str, Any]:
-        with transaction(self._engine, write=True) as session:
-            return self._set_admin(session, user_id, is_admin)
-
-    def set_user_status(self, user_id: str, status: str) -> dict[str, Any]:
-        if status not in {"active", "disabled"}:
-            raise ValueError("status must be 'active' or 'disabled'")
+    def set_user_roles(
+        self, user_id: str, roles: set[str], *, before: set[str] | None = None
+    ) -> dict[str, Any]:
         with transaction(self._engine, write=True) as session:
             user = self._require_user(session, user_id)
-            user.status = status
-            user.updated_at = time.time()
-            return self._row_to_user(user)
+            current = set(self._roles(session, user.id))
+            if before is not None and current != before:
+                raise RoleConflict("User roles changed")
+            if removed := current - roles:
+                session.execute(
+                    delete(_UserRole).where(
+                        _UserRole.user_id == user.id, _UserRole.role.in_(removed)
+                    )
+                )
+            for role in roles - current:
+                session.add(_UserRole(user_id=user.id, role=role))
+            if roles != current:
+                user.updated_at = time.time()
+            return self._row_to_user(user, sorted(roles))
 
     def get_canvas_credentials(self, user_id: str) -> tuple[str, str] | None:
         with transaction(self._engine) as session:

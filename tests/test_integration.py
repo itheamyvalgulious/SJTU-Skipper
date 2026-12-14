@@ -2,9 +2,11 @@ import json
 import threading
 
 from config import load_config
+from core.context import user_context
 from core.plugin import Plugin
 from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace
+from plugins.agent.plugin import AgentPlugin
 from plugins.notes import NotesPlugin
 from plugins.notes.prompts import NOTE_HEADERS
 from plugins.reader import ReaderPlugin
@@ -14,6 +16,7 @@ from tests.test_note_worker import WritingAgent
 
 
 class AgentFixture(Plugin):
+    permissions = AgentPlugin.permissions
     id = "agent"
     requires = ("settings",)
     provides = ("agent",)
@@ -26,10 +29,11 @@ class AgentFixture(Plugin):
         ctx.register_service("agent", self.agent)
 
 
+@user_context("student")
 def test_notes_scheduler_publishes_readable_notes_and_preserves_revisions(tmp_path):
     agent = AgentFixture()
     runtime = build_runtime(
-        load_config(data_dir=tmp_path),
+        load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml"),
         llm=FakeLLM(),
         plugins=[SettingsPlugin(), agent, ReaderPlugin(), NotesPlugin()],
     )
@@ -65,7 +69,7 @@ def test_notes_scheduler_publishes_readable_notes_and_preserves_revisions(tmp_pa
         assert {item["path"] for item in documents["published"]} == set(NOTE_HEADERS)
         for name in NOTE_HEADERS:
             published = (
-                runtime.data_dir / "users/default/classes/lecture/phases/note" / name
+                runtime.data_dir / "users/student/classes/lecture/phases/note" / name
             )
             assert (
                 reader.get_content("lecture", "published", "note", name)["markdown"]
@@ -77,7 +81,7 @@ def test_notes_scheduler_publishes_readable_notes_and_preserves_revisions(tmp_pa
         assert completed.wait(3), "Note revision did not complete"
         for name in NOTE_HEADERS:
             published = (
-                runtime.data_dir / "users/default/classes/lecture/phases/note" / name
+                runtime.data_dir / "users/student/classes/lecture/phases/note" / name
             )
             assert (
                 reader.get_content("lecture", "published", "note", name)["markdown"]

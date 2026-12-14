@@ -58,19 +58,19 @@ def test_repeat_login_preserves_account(central: CentralDB) -> None:
     )
     uid = user["id"]
     assert uid == "u-alice"
-    assert user["is_admin"] is False
+    assert user["roles"] == ["user"]
     assert "canvas_token" not in user
     assert central.get_user(uid) == user
     assert central.find_user("alice") == central.find_user("canvas-a") == user
     assert central.find_user(uid) == user
     assert central.get_balances(uid) == {"stt": 3, "llm": 0}
-    central.set_admin(uid, True)
+    central.set_user_roles(uid, {"root"})
     central.adjust_credits(uid, "stt", -1, reason="usage")
     again = central.upsert_canvas_user(
         " canvas-a ", canvas_base_url="https://canvas.test", explicit_user_id="other"
     )
     assert again["id"] == uid
-    assert again["is_admin"] is True
+    assert again["roles"] == ["root"]
     assert again["display_name"] == name
     assert central.get_canvas_credentials(uid) == ("https://canvas.test", "first")
     central.upsert_canvas_user(
@@ -130,18 +130,17 @@ def test_scope_ownership_and_metadata(central: CentralDB) -> None:
     assert central.list_scopes(b, scope_kind="course")[0]["meta"] == {}
 
 
-def test_atomic_scope_and_admin_updates(central: CentralDB) -> None:
+def test_scope_and_role_updates(central: CentralDB) -> None:
     uid = central.upsert_canvas_user("a", canvas_base_url="https://canvas.test")["id"]
-    with pytest.raises(KeyError), transaction(central._engine, write=True) as session:
-        CentralDB._set_admin(session, uid, True)
+    with pytest.raises(ValueError), transaction(central._engine, write=True) as session:
         CentralDB._register_scope(session, uid, "class", "x", {})
-        CentralDB._set_admin(session, "missing", True)
-    assert central.get_user(uid)["is_admin"] is False
+        raise ValueError("rollback")
     assert not central.owns_scope(uid, "class", "x")
-    with transaction(central._engine, write=True) as session:
-        CentralDB._register_scope(session, uid, "class", "x", {})
-        CentralDB._set_admin(session, uid, True)
-    assert central.get_user(uid)["is_admin"] is True
+    central.register_scope(uid, "class", "x")
+    with pytest.raises(KeyError):
+        central.set_user_roles("missing", {"root"})
+    assert central.set_user_roles(uid, set())["roles"] == []
+    assert central.get_user(uid)["roles"] == []
     assert central.owns_scope(uid, "class", "x")
 
 
@@ -641,8 +640,6 @@ def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
         cookie_secure=False,
         initial_stt_credits=36000,
         initial_llm_credits=1000,
-        admin_username="admin",
-        admin_password="test-admin-password",
     )
     rt = build_runtime(cfg)
     rt.start()
@@ -650,20 +647,13 @@ def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
         app = create_app(rt)
         with TestClient(app) as admin_client:
             normal_client = TestClient(app)
-            assert (
-                admin_client.post(
-                    "/api/admin/auth/login",
-                    json={"username": "admin", "password": "test-admin-password"},
-                ).status_code
-                == 200
-            )
+            seed_authenticated_client(rt, admin_client, roles={"root"})
             uid_student = seed_authenticated_client(
                 rt,
                 normal_client,
                 user_id="u-stu",
                 canvas_user_id="90002",
                 login_id="stu1",
-                is_admin=False,
             )
 
             # Non-admin receives 403
@@ -732,5 +722,4 @@ def test_admin_api_and_cli_quota_commands(tmp_path: Path, capsys) -> None:
 
     assert cli.main(["users", "--data-dir", str(tmp_path), "list"]) == 0
     users_out = json.loads(capsys.readouterr().out)
-    assert len(users_out["users"]) == 1
-    assert users_out["users"][0]["id"] == uid_student
+    assert {u["id"] for u in users_out["users"]} == {uid_student, "u-test-1"}

@@ -37,6 +37,7 @@ from core.context import (
     user_context,
     user_courses_dir,
 )
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import (
     FileSpec,
@@ -173,6 +174,13 @@ def extract_json_payload(raw_text: str) -> Any:
 
 class SemesterPlugin(Plugin):
     id = "semester"
+    permissions = (
+        PermissionSpec("semester.review.generate", "生成学期复习", Decision.ALLOW),
+        PermissionSpec("semester.review.read", "查看学期复习", Decision.ALLOW),
+        PermissionSpec("semester.material.read", "查看复习资料", Decision.ALLOW),
+        PermissionSpec("semester.material.upload", "上传复习资料", Decision.ALLOW),
+        PermissionSpec("semester.material.delete", "删除复习资料", Decision.ALLOW),
+    )
     requires = ("settings", "agent")
     optional_requires = ("input", "prepare", "notes", "reader", "learning")
     provides = ("semester",)
@@ -446,17 +454,23 @@ class SemesterPlugin(Plugin):
         auto_prepared: list[str] = []
         await_deps: list[PhaseDep] = []
 
+        missing = set()
+        if prepare is not None:
+            classes = user_classes_dir(self.ctx.data_dir, uid)
+            for cid in cids:
+                existing = active_by_key.get(("class", cid, "prepare"))
+                if existing is not None and existing.state != TaskState.COMPLETED:
+                    continue
+                if not self._class_has_usable_material(classes / cid):
+                    missing.add(cid)
+            if missing:
+                self.ctx.require_permission("prepare.run")
+
         for cid in cids:
-            cls_root = user_classes_dir(self.ctx.data_dir, uid) / cid
-            has_mat = self._class_has_usable_material(cls_root)
             prep_rec = active_by_key.get(("class", cid, "prepare"))
             note_rec = active_by_key.get(("class", cid, "note"))
 
-            if (
-                prepare is not None
-                and not has_mat
-                and (prep_rec is None or prep_rec.state == TaskState.COMPLETED)
-            ):
+            if cid in missing:
                 try:
                     with user_context(uid):
                         prepare.start_class(cid, auto_note=False)
@@ -1061,6 +1075,7 @@ class SemesterPlugin(Plugin):
             if event.type == AgentEventType.FILE:
                 self.ctx.events.emit(
                     "reader.updated",
+                    user_id=ctx.user_id,
                     scope_kind="course",
                     course_id=course_id,
                     class_id=course_id,

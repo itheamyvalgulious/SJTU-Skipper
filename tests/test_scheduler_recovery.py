@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from core.context import DEFAULT_USER_ID
+from core.context import user_context
 from core.scheduler import (
     FileSpec,
     PhaseDep,
@@ -23,10 +23,11 @@ from core.scheduler import (
 
 def _dependency(phase: str) -> PhaseDep:
     return PhaseDep(
-        key=PhaseKey(user_id=DEFAULT_USER_ID, scope=Scope(id="class"), phase=phase)
+        key=PhaseKey(user_id="u-alice", scope=Scope(id="class"), phase=phase)
     )
 
 
+@user_context("u-alice")
 def test_pool_registration_preserves_saved_work_and_factory_recovers_it(tmp_path: Path):
     engine = SchedulerEngine(tmp_path)
     engine.register_pool("test", "llm", "LLM", default_limit=1)
@@ -84,6 +85,7 @@ def test_pool_registration_preserves_saved_work_and_factory_recovers_it(tmp_path
     assert recovered.list_pools()[0]["used"] == 0
 
 
+@user_context("u-alice")
 def test_group_failure_stops_consumers_without_retry_and_can_rerun(tmp_path: Path):
     failed = threading.Event()
     consumer_stopped = threading.Event()
@@ -139,6 +141,7 @@ def test_group_failure_stops_consumers_without_retry_and_can_rerun(tmp_path: Pat
 
 
 @pytest.mark.parametrize("terminal", ["failure", "cancel"])
+@user_context("u-alice")
 def test_terminal_phase_can_clear_while_other_class_runs(tmp_path, terminal):
     other_started, release, reported = (threading.Event() for _ in range(3))
     errors = []
@@ -202,6 +205,7 @@ def test_terminal_phase_can_clear_while_other_class_runs(tmp_path, terminal):
         engine.stop()
 
 
+@user_context("u-alice")
 def test_cancel_cleans_every_step_and_draft_lookup_uses_exact_step(tmp_path: Path):
     ready = [threading.Event(), threading.Event()]
 
@@ -238,6 +242,7 @@ def test_cancel_cleans_every_step_and_draft_lookup_uses_exact_step(tmp_path: Pat
         engine.stop()
 
 
+@user_context("u-alice")
 def test_clear_traverses_only_declared_dependencies(tmp_path: Path):
     engine = SchedulerEngine(tmp_path)
     dependencies = {
@@ -265,6 +270,7 @@ def test_clear_traverses_only_declared_dependencies(tmp_path: Path):
     engine.create_phase("class", "origin", ())
 
 
+@user_context("u-alice")
 def test_replace_rejects_active_transitive_dependents(tmp_path: Path):
     engine = SchedulerEngine(tmp_path)
     engine.create_phase("class", "origin", ())
@@ -281,6 +287,7 @@ def test_replace_rejects_active_transitive_dependents(tmp_path: Path):
     engine.create_phase("other", "origin", (), replace_completed=True)
 
 
+@user_context("u-alice")
 def test_clear_rejects_active_downstream_without_deleting_output(tmp_path: Path):
     engine = SchedulerEngine(tmp_path)
     target = PhaseWorkspace(tmp_path, "class", "origin").resolve("saved.txt")
@@ -297,6 +304,7 @@ def test_clear_rejects_active_downstream_without_deleting_output(tmp_path: Path)
     assert target.read_text() == "preserved"
 
 
+@user_context("u-alice")
 def test_dynamic_quota_reads_staged_inputs_once(tmp_path: Path):
     target = PhaseWorkspace(tmp_path, "class", "prepare").resolve("quota.txt")
     target.parent.mkdir(parents=True)
@@ -335,6 +343,7 @@ def test_dynamic_quota_reads_staged_inputs_once(tmp_path: Path):
     assert calls == ["1"]
 
 
+@user_context("u-alice")
 def test_cancel_prepare_completes_pending_downstream_without_running_it(tmp_path: Path):
     engine = SchedulerEngine(tmp_path)
     started = threading.Event()
@@ -380,6 +389,7 @@ def test_channel_created_after_group_close_is_already_closed():
     assert channel.put("must-not-publish") is False
 
 
+@user_context("u-alice")
 def test_rejected_quota_does_not_clone_and_admission_isolates_inputs(
     tmp_path: Path, monkeypatch
 ):
@@ -459,6 +469,7 @@ def test_rejected_quota_does_not_clone_and_admission_isolates_inputs(
     assert source.read_bytes() == b"original"
 
 
+@user_context("u-alice")
 def test_preparation_failure_cleans_group_and_schedules_other_groups(
     tmp_path: Path, monkeypatch
 ):
@@ -512,6 +523,7 @@ def test_preparation_failure_cleans_group_and_schedules_other_groups(
     assert not list((tmp_path / "tmp").rglob("media"))
 
 
+@user_context("u-alice")
 def test_initialization_installs_full_dag_before_execution(tmp_path):
     entered, release, completed = (
         threading.Event(),
@@ -580,6 +592,7 @@ def test_initialization_installs_full_dag_before_execution(tmp_path):
 
 
 @pytest.mark.parametrize("failure", ["prepare", "factory", "callback"])
+@user_context("u-alice")
 def test_initialization_failure_notifies_once_and_can_retry(tmp_path, failure):
     errors, ran = [], []
     failed, completed = threading.Event(), threading.Event()
@@ -628,6 +641,7 @@ def test_initialization_failure_notifies_once_and_can_retry(tmp_path, failure):
         engine.stop()
 
 
+@user_context("u-alice")
 def test_initialization_restart_reuses_registered_factory(tmp_path):
     entered, completed = threading.Event(), threading.Event()
     callbacks, preparations = [], []
@@ -670,6 +684,7 @@ def test_initialization_restart_reuses_registered_factory(tmp_path):
         recovered.stop()
 
 
+@user_context("u-alice")
 def test_materialized_restart_does_not_repeat_initialization(tmp_path):
     entered, complete = threading.Event(), threading.Event()
     calls = []
@@ -713,6 +728,7 @@ def test_materialized_restart_does_not_repeat_initialization(tmp_path):
         recovered.stop()
 
 
+@user_context("u-alice")
 def test_process_failure_preserves_stderr(tmp_path):
     import subprocess
     import sys
@@ -724,7 +740,7 @@ def test_process_failure_preserves_stderr(tmp_path):
     )
 
     ctx = PreparationContext(
-        DEFAULT_USER_ID, Scope(id="class"), "prepare", CancellationEvent()
+        "u-alice", Scope(id="class"), "prepare", CancellationEvent()
     )
     with pytest.raises(ProcessError) as failure:
         ctx.run_process(
@@ -740,6 +756,7 @@ def test_process_failure_preserves_stderr(tmp_path):
 
 
 @pytest.mark.parametrize("self_cancel", [False, True])
+@user_context("u-alice")
 def test_failure_does_not_record_killed_peer_as_second_error(tmp_path, self_cancel):
     entered, finished = threading.Event(), threading.Event()
 

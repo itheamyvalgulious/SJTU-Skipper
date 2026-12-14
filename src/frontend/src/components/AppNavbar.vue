@@ -17,7 +17,7 @@ import {
 } from "@lucide/vue";
 import { computed, ref } from "vue";
 import { uploadMultipart } from "../api/client";
-import { type PageRegistration, pages } from "../core/pluginRegistry";
+import { commands, type PageRegistration, pages, tabs } from "../core/pluginRegistry";
 import { appStore, type RecentClassItem } from "../stores/app";
 import AppDropdown from "./AppDropdown.vue";
 import AppSelect from "./AppSelect.vue";
@@ -28,23 +28,37 @@ const theme = computed(() => appStore.state.themeMode);
 const user = computed(() => appStore.state.user);
 const credits = computed(() => appStore.state.credits);
 const sttMinutesLabel = computed(() => {
-  const sec = Math.max(0, credits.value.stt);
+  const sec = Math.max(0, credits.value?.stt ?? 0);
   const mins = Math.floor(sec / 60);
   return `${mins} 分 (${sec}s)`;
 });
-const llmCreditsLabel = computed(() => credits.value.llm.toLocaleString());
+const llmCreditsLabel = computed(() => credits.value?.llm.toLocaleString());
 
 const themeOptions = [
   { value: "system", label: "系统", icon: Monitor },
   { value: "light", label: "浅色", icon: Sun },
   { value: "dark", label: "深色", icon: Moon },
 ] as const;
-const menuGroups = [
+const groups = [
   { id: "course", title: "课程" },
   { id: "view", title: "视图" },
   { id: "settings", title: "设置" },
   { id: "debug", title: "调试" },
 ] as const;
+
+const left = computed(() => tabs.some((tab) => tab.side === "left"));
+const right = computed(() => tabs.some((tab) => tab.side === "right"));
+const recent = computed(() => pages.some((page) => page.id === "class-player"));
+const remote = computed(() => pages.some((page) => page.id === "manual-play"));
+const upload = computed(
+  () => appStore.can("input.recording.upload") && appStore.can("prepare.run"),
+);
+const menuGroups = computed(() =>
+  groups.filter(({ id }) => {
+    if (id === "course") return recent.value || remote.value || upload.value;
+    return (id === "view" && (left.value || right.value)) || pages.some((page) => page.menu === id);
+  }),
+);
 
 const uploadInput = ref<HTMLInputElement | null>(null);
 const uploading = ref(false);
@@ -86,17 +100,17 @@ async function handleLocalUpload(event: Event): Promise<void> {
   const target = event.target as HTMLInputElement;
   const file = target.files?.[0];
   target.value = "";
-  if (!file || uploading.value) return;
+  if (!file || !upload.value || uploading.value) return;
   uploading.value = true;
   const title = stemFromName(file.name);
   try {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("title", title);
-    formData.append("auto_note", "true");
+    formData.append("auto_note", String(appStore.can("notes.generate")));
     const result = await uploadMultipart<{ class_id: string }>("/api/input/upload", formData);
     window.dispatchEvent(new Event("input:refresh"));
-    appStore.selectClass(result.class_id);
+    if (recent.value) appStore.selectClass(result.class_id);
     appStore.openPage({
       id: `class:${result.class_id}`,
       title,
@@ -121,9 +135,9 @@ async function handleLogout(): Promise<void> {
       ><img src="/static/favicon.svg" width="24" height="24" alt=""><span>SJTU-Skipper</span></a
     >
     <div class="drawer-actions">
-      <button type="button" @click="emit('togglePanel', 'left')">
+      <button v-if="left" type="button" @click="emit('togglePanel', 'left')">
         <PanelLeft :size="16" aria-hidden="true" />课程
-      </button><button type="button" @click="emit('togglePanel', 'right')">
+      </button><button v-if="right" type="button" @click="emit('togglePanel', 'right')">
         <PanelRight :size="16" aria-hidden="true" />生成
       </button>
     </div>
@@ -136,7 +150,7 @@ async function handleLogout(): Promise<void> {
         compact
       >
         <template v-if="group.id === 'course'">
-          <div class="menu-section-label">最近课程</div>
+          <div v-if="recent" class="menu-section-label">最近课程</div>
           <button
             v-for="item in recentClasses"
             :key="item.classId"
@@ -146,13 +160,13 @@ async function handleLogout(): Promise<void> {
             <BookOpen :size="15" aria-hidden="true" />
             <span class="recent-title">{{ item.title }}</span>
           </button>
-          <div v-if="!recentClasses.length" class="menu-empty">暂无最近课程</div>
-          <hr class="menu-divider">
-          <button type="button" @click="openRemoteUrlPage">
+          <div v-if="recent && !recentClasses.length" class="menu-empty">暂无最近课程</div>
+          <hr v-if="recent && (remote || upload)" class="menu-divider">
+          <button v-if="remote" type="button" @click="openRemoteUrlPage">
             <Link :size="16" aria-hidden="true" />
             远程 URL 视频
           </button>
-          <button type="button" :disabled="uploading" @click="triggerLocalUpload">
+          <button v-if="upload" type="button" :disabled="uploading" @click="triggerLocalUpload">
             <Upload :size="16" aria-hidden="true" />
             {{ uploading ? "正在上传…" : "本地上传" }}
           </button>
@@ -168,15 +182,16 @@ async function handleLogout(): Promise<void> {
             {{ page.title }}
           </button>
           <template v-if="group.id === 'view'"
-            ><button type="button" @click="emit('togglePanel', 'left')">
+            ><button v-if="left" type="button" @click="emit('togglePanel', 'left')">
               <PanelLeft :size="16" aria-hidden="true" />切换课程面板
-            </button><button type="button" @click="emit('togglePanel', 'right')">
+            </button><button v-if="right" type="button" @click="emit('togglePanel', 'right')">
               <PanelRight :size="16" aria-hidden="true" />切换生成面板
             </button></template
           >
         </template>
       </AppDropdown>
       <input
+        v-if="upload"
         ref="uploadInput"
         type="file"
         accept="video/*,audio/*"
@@ -186,7 +201,7 @@ async function handleLogout(): Promise<void> {
     </nav>
     <span class="spacer"></span>
 
-    <div v-if="user" class="quota-pills" data-testid="navbar-quota-bar">
+    <div v-if="credits" class="quota-pills" data-testid="navbar-quota-bar">
       <span
         class="quota-pill"
         :class="{ exhausted: credits.stt <= 0 }"
@@ -219,7 +234,7 @@ async function handleLogout(): Promise<void> {
           <template v-if="user.auth_mode === 'email'">非校内登录 · {{ user.login_id }}</template>
           <template v-else>Canvas ID: {{ user.canvas_user_id }}</template>
         </small>
-        <small class="menu-quota"
+        <small v-if="credits" class="menu-quota"
           ><Coins :size="12" aria-hidden="true" /> STT {{ credits.stt }}s / LLM
           {{ llmCreditsLabel }}</small
         >
@@ -237,7 +252,12 @@ async function handleLogout(): Promise<void> {
       compact
       @update:model-value="appStore.setTheme($event)"
     />
-    <button type="button" aria-label="打开命令面板" @click="appStore.state.paletteOpen = true">
+    <button
+      v-if="commands.length"
+      type="button"
+      aria-label="打开命令面板"
+      @click="appStore.state.paletteOpen = true"
+    >
       <SquareTerminal :size="16" aria-hidden="true" />命令
     </button>
   </header>

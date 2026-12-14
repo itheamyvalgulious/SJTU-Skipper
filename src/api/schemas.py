@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.permissions import Decision
 from core.scheduler import PhaseKey, PhaseRecord, PhaseRef
 from core.settings_spec import SettingType
 
@@ -18,8 +19,7 @@ class UserInfo(APIModel):
     login_id: str = ""
     display_name: str = ""
     auth_mode: Literal["canvas", "email"] = "canvas"
-    is_admin: bool = False
-    status: str = "active"
+    roles: list[str]
 
 
 class CreditBalances(APIModel):
@@ -51,7 +51,20 @@ class EmailLoginRequest(APIModel):
 class AuthSessionResponse(APIModel):
     ok: bool = True
     user: UserInfo
-    credits: CreditBalances
+    credits: CreditBalances | None
+    permissions: list[str]
+
+
+class RoleMatrixRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
+    before: dict[str, dict[str, Decision]]
+    roles: dict[str, dict[str, Decision]]
+
+
+class UserRolesRequest(APIModel):
+    model_config = ConfigDict(extra="forbid")
+    before: set[str]
+    roles: set[str]
 
 
 class AdminCreditAdjustRequest(APIModel):
@@ -59,16 +72,6 @@ class AdminCreditAdjustRequest(APIModel):
     delta: int | None = None
     balance: int | None = None
     reason: str = "admin_adjust"
-
-
-class AdminLoginRequest(APIModel):
-    username: str
-    password: str
-
-
-class AdminAuthStatusResponse(APIModel):
-    authenticated: bool
-    username: str | None = None
 
 
 class PlatformLLMUpdateRequest(APIModel):
@@ -108,7 +111,8 @@ class BootstrapResponse(APIModel):
     plugins: list[str] = Field(default_factory=list)
     classes: list[ClassSummary] = Field(default_factory=list)
     scheduler: SchedulerState = Field(default_factory=SchedulerState)
-    user: UserInfo | None = None
+    user: UserInfo
+    permissions: list[str]
     credits: CreditBalances | None = None
 
 

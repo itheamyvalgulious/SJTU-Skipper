@@ -7,6 +7,7 @@ const plugin: FrontendPlugin = {
   id: "scheduler",
   setup(context) {
     context.registerCommand({
+      permissions: ["scheduler.state.read"],
       id: "scheduler.queue",
       title: "打开任务队列",
       icon: ListTodo,
@@ -15,6 +16,7 @@ const plugin: FrontendPlugin = {
         appStore.openPage({ id: "scheduler", title: "任务队列", kind: "scheduler", props: {} }),
     });
     context.registerPage({
+      permissions: ["scheduler.state.read"],
       id: "scheduler",
       title: "任务队列",
       icon: ListTodo,

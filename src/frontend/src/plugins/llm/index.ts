@@ -5,6 +5,7 @@ const plugin: FrontendPlugin = {
   id: "llm",
   setup(context) {
     context.registerSettingsSection({
+      permissions: ["settings.personal.read", "llm.catalog.read"],
       id: "llm",
       title: "LLM",
       component: LlmSettingsSection,

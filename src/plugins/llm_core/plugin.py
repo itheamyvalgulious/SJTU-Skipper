@@ -18,7 +18,8 @@ from core.byok import (
     namespace_provider_id,
     split_selector_thinking,
 )
-from core.context import get_current_user_id
+from core.context import require_user_id
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from integrations.opencode_go import (
     OpenCodeGoError,
@@ -151,6 +152,12 @@ class LLMService:
 
 class LLMPlugin(Plugin):
     id = "llm"
+    permissions = (
+        PermissionSpec("llm.catalog.read", "查看模型目录", Decision.ALLOW),
+        PermissionSpec("llm.configuration.write", "修改模型配置", Decision.ALLOW),
+        PermissionSpec("llm.credentials.write", "管理个人模型凭据", Decision.ALLOW),
+        PermissionSpec("llm.opencode.manage", "管理 OpenCode 授权"),
+    )
     requires = ("settings",)
     optional_requires = ("telemetry",)
     provides = ("llm",)
@@ -176,7 +183,7 @@ class LLMPlugin(Plugin):
             ctx.data_dir,
             settings=self._settings,
             telemetry=self._telemetry,
-            platform_llm=getattr(app_cfg, "platform_llm", None),
+            config=app_cfg,
         )
         service = LLMService(self)
         if self._telemetry is not None:
@@ -187,10 +194,17 @@ class LLMPlugin(Plugin):
         ctx.register_service("llm", service)
 
     def catalog(self) -> dict[str, Any]:
-        return self._with_login_state(self._call(IPCMethod.CATALOG))
+        result = self._call(IPCMethod.CATALOG)
+        if (
+            self._ctx
+            and self._ctx.can("admin.panel.open")
+            and self._ctx.can("llm.opencode.manage")
+        ):
+            return self._with_login_state(result)
+        return {**result, "login": None, "login_status": ""}
 
     def discover(self, provider: str) -> dict[str, Any]:
-        uid = get_current_user_id() or "default"
+        uid = require_user_id()
         assert_provider_id_allowed(uid, provider)
         return self._call(IPCMethod.DISCOVER, provider=provider)
 
@@ -202,7 +216,7 @@ class LLMPlugin(Plugin):
         )
 
     def set_provider(self, provider: str, **definition: Any) -> dict[str, Any]:
-        uid = get_current_user_id() or "default"
+        uid = require_user_id()
         assert_provider_id_allowed(uid, provider)
         if "base_url" in definition:
             definition["baseUrl"] = definition.pop("base_url").strip().rstrip("/")
@@ -217,24 +231,24 @@ class LLMPlugin(Plugin):
         )
 
     def remove_provider(self, provider: str) -> dict[str, Any]:
-        uid = get_current_user_id() or "default"
+        uid = require_user_id()
         assert_provider_id_allowed(uid, provider)
         return self._call(IPCMethod.PROVIDER_REMOVE, provider=provider)
 
     def set_models(
         self, provider: str, models: list[Mapping[str, Any]]
     ) -> dict[str, Any]:
-        uid = get_current_user_id() or "default"
+        uid = require_user_id()
         assert_provider_id_allowed(uid, provider)
         return self._call(IPCMethod.MODELS_SET, provider=provider, models=models)
 
     def set_role(self, role: str, selector: str) -> dict[str, Any]:
-        uid = get_current_user_id() or "default"
+        uid = require_user_id()
         assert_selector_allowed(uid, selector)
         return self._call(IPCMethod.ROLE_SET, role=role, selector=selector)
 
     def set_credentials(self, provider: str, key: str) -> dict[str, Any]:
-        uid = get_current_user_id() or "default"
+        uid = require_user_id()
         assert_provider_id_allowed(uid, provider)
         return (
             self._call(IPCMethod.CREDENTIALS, provider=provider, key=key)
@@ -243,7 +257,7 @@ class LLMPlugin(Plugin):
         )
 
     def delete_credentials(self, provider: str) -> dict[str, Any]:
-        uid = get_current_user_id() or "default"
+        uid = require_user_id()
         assert_provider_id_allowed(uid, provider)
         return self._call(IPCMethod.LOGOUT, provider=provider)
 
@@ -326,7 +340,12 @@ class LLMPlugin(Plugin):
     def _stream(self, method: IPCMethod, **params: Any):
         if self._runtime is None:
             raise RuntimeError("The LLM runtime is unavailable")
-        uid = str(params.get("user_id") or get_current_user_id() or "default")
+        if method == IPCMethod.IMPORT_CREDENTIALS:
+            yield from self._runtime.stream(method, **params)
+            return
+        uid = require_user_id()
+        if params.get("user_id", uid) != uid:
+            raise PermissionError("User context mismatch")
         quota = self._quota()
         byok_guess = False
         if method in (IPCMethod.GENERATE, IPCMethod.CREATE_SESSION):

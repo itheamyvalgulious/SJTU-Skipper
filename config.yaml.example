@@ -1,6 +1,6 @@
 # SJTU-Skipper 统一配置模板
 # 复制本文件为 ./config.yaml 后按需修改并启动服务；./config.yaml 已被 .gitignore 忽略。
-# 所有服务端配置、平台默认模型、SMTP、遥测、管理员账号与默认设置均集中在此文件。
+# 所有服务端配置、平台默认模型、SMTP、遥测、账户角色与默认设置均集中在此文件。
 
 server:
   data_dir: "data/agent"
@@ -14,11 +14,6 @@ server:
   enable_semester: true
   plugins: []
 
-# 独立管理员账号（用于登录前端「服务端管理」面板，与普通学生账号完全隔离）
-admin:
-  username: "admin"
-  password: "change-me-before-production"
-
 auth:
   cookie_secure: true
   session_ttl_seconds: 604800
@@ -26,6 +21,13 @@ auth:
   email_code_ttl_seconds: 600
   email_resend_cooldown_seconds: 60
   email_max_attempts: 5
+
+# Account permissions (not platform_llm.roles). Keep all three built-in roles.
+roles:
+  user: {}
+  root: {}
+  disable: {}
+  # editor: {notes.generate: allow}
 
 quota:
   initial_stt_credits: 36000

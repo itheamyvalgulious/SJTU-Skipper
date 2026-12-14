@@ -6,6 +6,8 @@ import pytest
 
 import config
 from config import load_config
+from core.permissions import Decision, RoleConflict
+from core.role_config import save_roles, save_section
 
 
 @pytest.fixture(autouse=True)
@@ -16,8 +18,14 @@ def isolate_config(tmp_path: Path, monkeypatch) -> None:
 def test_load_config_defaults_and_dirs(tmp_path: Path) -> None:
     cfg = load_config(data_dir=tmp_path / "agent")
     assert cfg.data_dir == (tmp_path / "agent").resolve()
-    assert cfg.settings_path == cfg.data_dir / "users" / "default" / "settings.json"
-    assert cfg.server_settings_path == cfg.data_dir / "server_settings.json"
+    with pytest.raises(PermissionError):
+        _ = cfg.settings_path
+    with pytest.raises(PermissionError):
+        _ = cfg.classes_dir
+    path = tmp_path / "config.yaml"
+    assert cfg.config_file == path
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert cfg.roles == {"user": {}, "root": {}, "disable": {}}
     assert cfg.users_dir.exists()
     assert cfg.runtime_dir.exists()
     assert cfg.cache_dir.exists()
@@ -33,9 +41,6 @@ def test_load_config_yaml(tmp_path: Path) -> None:
                 '  host: "0.0.0.0"',
                 "  port: 9999",
                 "  enable_stt: false",
-                "admin:",
-                '  username: "ops"',
-                '  password: "secret-admin-password"',
                 "platform_llm:",
                 '  provider_id: "platform"',
                 '  base_url: "https://models.sjtu.edu.cn/api/v1"',
@@ -53,8 +58,6 @@ def test_load_config_yaml(tmp_path: Path) -> None:
     assert cfg.host == "0.0.0.0"
     assert cfg.port == 9999
     assert cfg.enable_stt is False
-    assert cfg.admin_username == "ops"
-    assert cfg.admin_password == "secret-admin-password"
     assert cfg.platform_llm["base_url"] == "https://models.sjtu.edu.cn/api/v1"
     assert cfg.server_settings == {"pool.llm": 12}
     assert cfg.user_defaults == {"notes.chunk_seconds": 900}
@@ -102,3 +105,63 @@ def test_log_level_rejects_unknown_value(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError):
         load_config(config_file=config_file)
+
+
+@pytest.mark.parametrize(
+    "source", ["", "# retained\nplatform_llm:\n  roles: {default: m}"]
+)
+def test_initialize_once(tmp_path, source):
+    path = tmp_path / "custom.yaml"
+    path.write_text(source)
+    path.chmod(0o640)
+    cfg = load_config(config_file=path, data_dir=tmp_path)
+    assert path.read_text().startswith(source)
+    assert path.stat().st_mode & 0o777 == 0o640
+    inode = path.stat().st_ino
+    assert load_config(config_file=path, data_dir=tmp_path).roles == cfg.roles
+    assert path.stat().st_ino == inode
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [
+        "null",
+        "[]",
+        "{root: {}, user: {}}",
+        "{user: {}, root: {}, disable: {}, root: {}}",
+        "{user: {}, root: {}, disable: {}, Bad: {}}",
+        "{user: {}, root: {}, disable: {account.login: true}}",
+        "{user: {}, root: {}, disable: {account.login: deny, account.login: allow}}",
+    ],
+)
+def test_invalid_roles_not_replaced(tmp_path, roles):
+    path = tmp_path / "config.yaml"
+    source = f"roles: {roles}\n"
+    path.write_text(source)
+    with pytest.raises(ValueError):
+        load_config(data_dir=tmp_path)
+    assert path.read_text() == source
+
+
+def test_shared_source_and_external_change(tmp_path):
+    path = tmp_path / "config.yaml"
+    suffix = "# retained\ntelemetry: {enabled: false}\n"
+    path.write_text(
+        "roles:\n  user: {}\n  disable: {}\n  root: {offline.read: inherit}\n" + suffix
+    )
+    cfg = load_config(data_dir=tmp_path)
+    roles = dict(cfg.roles, editor={"notes.generate": Decision.ALLOW})
+    save_roles(cfg, roles)
+    assert "editor" not in cfg.roles
+    assert path.read_text().endswith(suffix)
+    save_section(cfg, "telemetry", {"enabled": True})
+    save_roles(cfg, roles)
+    fresh = load_config(data_dir=tmp_path)
+    assert fresh.telemetry == {"enabled": True}
+    assert fresh.roles["root"]["offline.read"] is Decision.INHERIT
+    assert fresh.roles == roles
+    external = path.read_text() + "# external\n"
+    path.write_text(external)
+    with pytest.raises(RoleConflict):
+        save_roles(cfg, cfg.roles)
+    assert path.read_text() == external

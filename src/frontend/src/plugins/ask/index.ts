@@ -8,6 +8,7 @@ const plugin: FrontendPlugin = {
       ["research", "提问（深度）"],
     ] as const) {
       context.registerSelectionAction({
+        permissions: ["reader.document.read", "ask.question.read", "ask.question.create"],
         id: `ask.ask.${intensity}`,
         title,
         run: ({ text, before, after, classId, targetPath, parentQaId }) => {

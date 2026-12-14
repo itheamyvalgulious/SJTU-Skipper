@@ -6,31 +6,64 @@
 
 插件继承 `Plugin`，实现 `setup(self, ctx: PluginContext) -> None`．可选清理方法为 `teardown(self) -> None`，**不接收 `ctx`**．
 
-| 声明                                 | 契约                                                                         |
-| ------------------------------------ | ---------------------------------------------------------------------------- |
-| `id: str`                            | 非空且唯一的插件 ID．                                                        |
-| `requires: tuple[str, ...]`          | 必需插件 ID，不是服务名；缺失依赖或依赖成环时加载失败．                      |
-| `optional_requires: tuple[str, ...]` | 可选插件 ID；存在时先加载，不存在时不阻止加载．                              |
-| `provides: tuple[str, ...]`          | 插件发布的服务名称；服务对象应只暴露调用方需要的方法，不应直接发布插件实例． |
+| 声明                                           | 契约                                                                                    |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `id: str`                                      | 非空且唯一的插件 ID．                                                                   |
+| `requires: tuple[str, ...]`                    | 必需插件 ID，不是服务名；缺失依赖或依赖成环时加载失败．                                 |
+| `optional_requires: tuple[str, ...]`           | 可选插件 ID；存在时先加载，不存在时不阻止加载．                                         |
+| `provides: tuple[str, ...]`                    | 插件发布的服务名称；服务对象应只暴露调用方需要的方法，不应直接发布插件实例．            |
+| `permissions: tuple[PermissionSpec, ...] = ()` | 插件声明的账户权限．插件管理器在 `setup` 前登记，加载失败或卸载时撤销，重载时重新登记． |
 
 `Runtime.add_plugin(plugin)` 和 `Runtime.load_plugin(plugin_or_spec)` 接受插件实例、插件类或字符串配置．`PluginManager` 按依赖顺序调用 `setup`．运行时动态卸载使用 `unload_plugin(plugin_id, cascade=False)`；仍有必需依赖方时，非级联卸载失败．`reload_plugin(plugin_id)` 需要可重新解析的原始配置，不能重载仅以实例注册的插件．
 
+### 声明和检查账户权限
+
+`PermissionSpec(name: str, label: str, user: Decision = Decision.INHERIT)` 指定完整权限名、中文功能名和账户角色 `user` 的初值．账户角色决定用户能执行哪些操作，与选择模型的 LLM 角色无关．
+
+```python
+from core.permissions import Decision, PermissionSpec
+from core.plugin import Plugin, PluginContext
+
+
+class ReportPlugin(Plugin):
+    id = "daily-report"
+    permissions = (
+        PermissionSpec("daily_report.entry.read", "查看日报", Decision.ALLOW),
+        PermissionSpec("daily_report.entry.publish", "发布日报"),
+    )
+
+    def setup(self, ctx: PluginContext) -> None:
+        self.ctx = ctx
+
+    def publish(self, entry: str) -> None:
+        self.ctx.require_permission("daily_report.entry.publish")
+        self.ctx.events.emit("daily-report.published", entry=entry)
+```
+
+权限名至少有两段，用句点分隔，每段须匹配 `[a-z][a-z0-9_]*`．首段是插件 ID，连字符改为下划线，例如 `manim-video` 对应 `manim_video`．中间各段表示资源，末段表示正向动作．内核保留 `account`、`scheduler` 和 `admin`．重名、跨命名空间或格式非法时，加载失败，错误信息列出插件 ID 和权限名．权限名须完全匹配，父子键不相互授权．
+
+**普通用户默认不获授权时，选「不变」而非「禁止」．** 至少一个账户角色允许且没有角色禁止时，用户才获得权限．如果 `user` 禁止某项权限，即使用户同时具有允许该项的 `root` 角色，也无法执行该操作．只有必须覆盖其他角色的允许决定时，才选「禁止」．
+
+在处理请求或任务时检查当前上下文中的账户，不要在 `setup` 时缓存判断结果，也不要用客户端提交的用户 ID 或权限列表授权．权限检查不能替代资源归属检查．
+
 ### PluginContext
 
-| 成员                                  | 用途与签名                                                                                                       |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `plugin_id`, `data_dir`, `logger`     | 插件 ID、数据根目录、插件日志器．`data_dir` 不是某个阶段目录．                                                   |
-| `class_dir(class_id) -> Path`         | 创建并返回 `data_dir/classes/<class_id>/`．                                                                      |
-| `phase_dir(class_id, phase) -> Path`  | 创建并返回课次下的 `phases/<phase>/`．                                                                           |
-| `service(name) -> Any \| None`        | 获取可选服务；不存在时返回 `None`．                                                                              |
-| `require(name) -> Any`                | 获取必需服务；不存在时抛出 `ServiceNotFound`．                                                                   |
-| `register_service(name, obj) -> None` | 按当前插件归属发布服务．非空 `provides` 限制可发布的名称．                                                       |
-| `services`                            | 服务注册表；支持 `get(name)`、`require(name)`、`call(name, method, *args, **kwargs)`．跨插件访问受依赖声明限制． |
-| `events`                              | 当前插件所属的事件订阅入口．                                                                                     |
-| `meta`                                | 当前插件所属的元信息提供器注册入口．                                                                             |
-| `llm`                                 | 延迟解析 `llm` 服务的 `LLMProxy`，不是模型实例．                                                                 |
-| `scheduler`                           | 共享 `SchedulerEngine`．                                                                                         |
-| `log(level, message, **fields)`       | 输出带结构化字段文本的插件日志．                                                                                 |
+| 成员                                          | 用途与签名                                                                                                       |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `plugin_id`, `data_dir`, `logger`             | 插件 ID、数据根目录、插件日志器．`data_dir` 不是某个阶段目录．                                                   |
+| `class_dir(class_id) -> Path`                 | 创建并返回 `data_dir/classes/<class_id>/`．                                                                      |
+| `phase_dir(class_id, phase) -> Path`          | 创建并返回课次下的 `phases/<phase>/`．                                                                           |
+| `service(name) -> Any \| None`                | 获取可选服务；不存在时返回 `None`．                                                                              |
+| `require(name) -> Any`                        | 获取必需服务；不存在时抛出 `ServiceNotFound`．                                                                   |
+| `register_service(name, obj) -> None`         | 按当前插件归属发布服务．非空 `provides` 限制可发布的名称．                                                       |
+| `services`                                    | 服务注册表；支持 `get(name)`、`require(name)`、`call(name, method, *args, **kwargs)`．跨插件访问受依赖声明限制． |
+| `can(permission: str) -> bool`                | 检查当前账户的权限．没有用户上下文或权限未登记时返回 `False`．                                                   |
+| `require_permission(permission: str) -> None` | 当前账户未获授权时抛出 `PermissionError`．                                                                       |
+| `events`                                      | 当前插件所属的事件订阅入口．                                                                                     |
+| `meta`                                        | 当前插件所属的元信息提供器注册入口．                                                                             |
+| `llm`                                         | 延迟解析 `llm` 服务的 `LLMProxy`，不是模型实例．                                                                 |
+| `scheduler`                                   | 共享 `SchedulerEngine`．                                                                                         |
+| `log(level, message, **fields)`               | 输出带结构化字段文本的插件日志．                                                                                 |
 
 调用其他插件的服务前，应在 `requires` 或 `optional_requires` 中声明服务所属插件．服务名与插件 ID 可以不同，例如插件 `llm` 发布服务 `llm`，插件 `notes` 发布服务 `notes`．不得从另一个插件的内部属性取得服务．
 

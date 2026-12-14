@@ -96,6 +96,8 @@ def test_email_domain_validation_and_code_login_flow(tmp_path: Path) -> None:
             assert login_resp.status_code == 200
             body = login_resp.json()
             assert body["ok"] is True
+            assert body["user"]["roles"] == ["user"]
+            assert "account.login" in body["permissions"]
             assert body["user"]["auth_mode"] == "email"
             assert body["user"]["login_id"] == "alice.zhang@sjtu.edu.cn"
             assert body["user"]["display_name"] == "alice.zhang"
@@ -114,6 +116,9 @@ def test_email_domain_validation_and_code_login_flow(tmp_path: Path) -> None:
             me = client.get("/api/auth/me")
             assert me.status_code == 200
             assert me.json()["user"]["auth_mode"] == "email"
+            rt.central_db.set_user_roles(body["user"]["id"], set())
+            assert client.get("/api/bootstrap").status_code == 403
+            assert SESSION_COOKIE_NAME not in client.cookies
     finally:
         rt.stop()
 

@@ -15,7 +15,6 @@ from typing import Any
 import httpx2
 import pytest
 
-from core.context import DEFAULT_USER_ID
 from core.scheduler import GroupChannel, Scope, StepContext
 from core.scheduler.models import CancellationEvent
 from plugins.stt.aliyun_bailian import (
@@ -988,7 +987,7 @@ def test_both_byok_providers_reject_invalid_wav_and_integrate_with_stt_plugin_ba
     plugin.setup(plugin_context(tmp_path, "stt", services={"settings": FakeSettings()}))
     try:
         ctx = StepContext(
-            DEFAULT_USER_ID,
+            "u-alice",
             Scope(id="lecture"),
             "prepare",
             "stt",

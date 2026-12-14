@@ -14,9 +14,10 @@ import AppButton from "../../components/AppButton.vue";
 import AppFormField from "../../components/AppFormField.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
+import SettingsLayout from "../../components/SettingsLayout.vue";
 import { settingsSections } from "../../core/pluginRegistry";
-
 import { useViewUpdates } from "../../core/viewUpdates";
+import { appStore } from "../../stores/app";
 
 const schema = shallowRef<SettingsGroup[]>([]);
 const values = reactive<JsonObject>({});
@@ -28,7 +29,11 @@ const groups = computed(() =>
     .map((group) => ({
       name: group.name,
       items: group.items.filter(
-        (item) => !item.hidden && item.type !== "action" && isVisible(item),
+        (item) =>
+          (item.key !== "notes.chunks_enabled" || appStore.can("notes.generate")) &&
+          !item.hidden &&
+          item.type !== "action" &&
+          isVisible(item),
       ),
     }))
     .filter((group) => group.items.length > 0),
@@ -59,6 +64,13 @@ const activeGroupSections = computed(() => {
   }
   return Array.from(sections, ([name, items]) => ({ name, items }));
 });
+function canEdit(key: string): boolean {
+  return (
+    appStore.can("settings.personal.write") &&
+    (!key.startsWith("llm.") || appStore.can("llm.configuration.write")) &&
+    (key !== "notes.chunks_enabled" || appStore.can("notes.generate"))
+  );
+}
 function isVisible(item: SettingDefinition): boolean {
   const condition = item.visible_when;
   if (!condition) return true;
@@ -78,19 +90,19 @@ function applySettings(response: SettingsResponse): void {
     }
 }
 async function load(): Promise<void> {
+  if (!appStore.can("settings.personal.read")) return;
   applySettings(await requestJson<SettingsResponse>("GET", "/api/settings"));
 }
 async function save(): Promise<void> {
+  if (!appStore.can("settings.personal.read") || !appStore.can("settings.personal.write")) return;
   busy.value = true;
   error.value = "";
   try {
-    const payload = { ...values };
+    const payload: JsonObject = {};
     for (const group of schema.value)
       for (const item of group.items) {
-        if (item.readonly || item.type === "action") {
-          delete payload[item.key];
-          continue;
-        }
+        if (item.readonly || item.type === "action" || !canEdit(item.key)) continue;
+        payload[item.key] = values[item.key] ?? null;
         if (item.type === "json")
           payload[item.key] = JSON.parse(payload[item.key] as string) as JsonValue;
         if (item.nullable && payload[item.key] === "") payload[item.key] = null;
@@ -109,6 +121,7 @@ onMounted(() => {
 });
 useViewUpdates(
   async () => {
+    if (!appStore.can("settings.personal.read")) return;
     const response = await requestJson<SettingsResponse>("GET", "/api/settings");
     if ("notes.chunks_enabled" in response.values)
       values["notes.chunks_enabled"] = response.values["notes.chunks_enabled"];
@@ -118,100 +131,87 @@ useViewUpdates(
 </script>
 
 <template>
-  <main class="settings-page">
+  <main v-if="appStore.can('settings.personal.read')" class="settings-page">
     <header>
       <h1>设置</h1>
-      <AppButton :icon="Save" variant="primary" type="button" :disabled="busy" @click="save"
+      <AppButton
+        v-if="appStore.can('settings.personal.write')"
+        :icon="Save"
+        variant="primary"
+        type="button"
+        :disabled="busy"
+        @click="save"
         >保存设置</AppButton
       >
     </header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <div class="settings-layout">
-      <nav class="settings-categories" aria-label="设置类别">
-        <button
-          v-for="category in categories"
-          :key="category.id"
-          type="button"
-          :data-category="category.id"
-          :aria-current="category.id === activeCategory ? 'page' : undefined"
-          @click="selectedCategory = category.id"
+    <SettingsLayout v-model="selectedCategory" :categories="categories">
+      <AppPanel v-if="activeGroup" :key="activeGroup.name" class="group" :title="activeGroup.name">
+        <section
+          v-for="section in activeGroupSections"
+          :key="section.name"
+          class="settings-section"
+          :data-settings-section="section.name"
         >
-          {{ category.title }}
-        </button>
-      </nav>
-      <div class="settings-content">
-        <AppPanel
-          v-if="activeGroup"
-          :key="activeGroup.name"
-          class="group"
-          :title="activeGroup.name"
-        >
-          <section
-            v-for="section in activeGroupSections"
-            :key="section.name"
-            class="settings-section"
-            :data-settings-section="section.name"
+          <h3 v-if="section.name">{{ section.name }}</h3>
+          <AppFormField
+            v-for="item in section.items"
+            :key="item.key"
+            :id="`setting-${item.key}`"
+            :label="item.label"
+            :description="item.description"
+            :checkbox="item.type === 'bool'"
+            :compact="item.type === 'int' || item.type === 'float'"
           >
-            <h3 v-if="section.name">{{ section.name }}</h3>
-            <AppFormField
-              v-for="item in section.items"
-              :key="item.key"
+            <input
+              v-if="item.type === 'bool'"
+              v-model="values[item.key]"
               :id="`setting-${item.key}`"
-              :label="item.label"
-              :description="item.description"
-              :checkbox="item.type === 'bool'"
-              :compact="item.type === 'int' || item.type === 'float'"
+              type="checkbox"
+              :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
+              :disabled="item.readonly || !canEdit(item.key)"
             >
-              <input
-                v-if="item.type === 'bool'"
-                v-model="values[item.key]"
-                :id="`setting-${item.key}`"
-                type="checkbox"
-                :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-                :disabled="item.readonly"
+            <AppSelect
+              v-else-if="item.type === 'select'"
+              :id="`setting-${item.key}`"
+              :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
+              :model-value="values[item.key] as JsonPrimitive"
+              @update:model-value="values[item.key] = $event"
+              :options="item.options"
+              :disabled="item.readonly || !canEdit(item.key)"
+              :aria-label="item.label"
+            />
+            <textarea
+              v-else-if="item.type === 'text' || item.type === 'json'"
+              :id="`setting-${item.key}`"
+              :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
+              :value="String(values[item.key] ?? '')"
+              @input="values[item.key] = ($event.target as HTMLTextAreaElement).value"
+              :placeholder="item.placeholder"
+              :readonly="item.readonly || !canEdit(item.key)"
+            />
+            <input
+              v-else
+              v-model="values[item.key]"
+              :id="`setting-${item.key}`"
+              :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
+              :type="item.type === 'int' || item.type === 'float' ? 'number' : 'text'"
+              :step="item.type === 'float' ? 'any' : undefined"
+              :placeholder="item.placeholder"
+              :readonly="item.readonly || !canEdit(item.key)"
+            >
+            <template #status>
+              <small v-if="item.nullable && !hasValue(values[item.key])" class="nullable"
+                >未设置</small
               >
-              <AppSelect
-                v-else-if="item.type === 'select'"
-                :id="`setting-${item.key}`"
-                :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-                :model-value="values[item.key] as JsonPrimitive"
-                @update:model-value="values[item.key] = $event"
-                :options="item.options"
-                :disabled="item.readonly"
-                :aria-label="item.label"
-              />
-              <textarea
-                v-else-if="item.type === 'text' || item.type === 'json'"
-                :id="`setting-${item.key}`"
-                :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-                :value="String(values[item.key] ?? '')"
-                @input="values[item.key] = ($event.target as HTMLTextAreaElement).value"
-                :placeholder="item.placeholder"
-                :readonly="item.readonly"
-              />
-              <input
-                v-else
-                v-model="values[item.key]"
-                :id="`setting-${item.key}`"
-                :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-                :type="item.type === 'int' || item.type === 'float' ? 'number' : 'text'"
-                :step="item.type === 'float' ? 'any' : undefined"
-                :placeholder="item.placeholder"
-                :readonly="item.readonly"
-              >
-              <template #status>
-                <small v-if="item.nullable && !hasValue(values[item.key])" class="nullable"
-                  >未设置</small
-                >
-              </template>
-            </AppFormField>
-          </section>
-        </AppPanel>
-        <KeepAlive>
-          <component v-if="activeSection" :is="activeSection.component" :key="activeSection.id" />
-        </KeepAlive>
-      </div>
-    </div>
+            </template>
+          </AppFormField>
+        </section>
+      </AppPanel>
+      <KeepAlive>
+        <component v-if="activeSection" :is="activeSection.component" :key="activeSection.id" />
+      </KeepAlive>
+    </SettingsLayout>
   </main>
 </template>
 
@@ -229,41 +229,6 @@ header {
 h1 {
   margin: 0;
   font-size: 1.35rem;
-}
-.settings-layout {
-  display: grid;
-  grid-template-columns: 168px minmax(0, 1fr);
-  align-items: start;
-  gap: 20px;
-  margin-top: 20px;
-}
-.settings-categories {
-  position: sticky;
-  top: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.settings-categories button {
-  min-height: 36px;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  text-align: left;
-}
-.settings-categories button:hover {
-  background: var(--hover);
-  color: var(--fg);
-}
-.settings-categories button[aria-current="page"] {
-  background: var(--accent-soft);
-  color: var(--selected-text);
-  font-weight: 600;
-}
-.settings-content {
-  min-width: 0;
 }
 .settings-section + .settings-section {
   margin-top: 24px;
@@ -290,13 +255,6 @@ textarea {
 @media (max-width: 640px) {
   .settings-page {
     padding: 12px;
-  }
-  .settings-layout {
-    grid-template-columns: 104px minmax(0, 1fr);
-    gap: 12px;
-  }
-  .settings-categories button {
-    padding: 8px;
   }
 }
 </style>

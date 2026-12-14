@@ -5,7 +5,7 @@ import threading
 
 from core.agent_types import AgentEventType, AgentToolName
 from core.class_material import collect_material, read_log, render
-from core.context import get_current_user_id, require_user_id, user_context
+from core.context import require_user_id, user_context
 from core.scheduler import (
     FileSpec,
     PhaseDep,
@@ -320,7 +320,9 @@ class NotesPipeline:
         )
 
     def _on_live_material(self, event):
-        uid = str(event.get("user_id") or get_current_user_id())
+        uid = event.get("user_id")
+        if not uid:
+            return
         live_key = (uid, event.get("class_id"))
         with self._live_condition:
             progress = self._live_progress.get(live_key)
@@ -340,7 +342,7 @@ class NotesPipeline:
 
     def live_step(self, meta, stt, vlm):
         class_id = meta["class_id"]
-        uid = str(meta.get("user_id") or get_current_user_id())
+        uid = meta["user_id"]
         streams = tuple(
             name
             for name, service in (("stt", stt), ("vlm", vlm))
@@ -352,7 +354,8 @@ class NotesPipeline:
             }
 
         def run(ctx):
-            self._live(ctx, meta)
+            with user_context(ctx.user_id):
+                self._live(ctx, meta)
 
         return StepSpec(
             "live_notes",
@@ -423,7 +426,9 @@ class NotesPipeline:
                     if ctx.is_cancelled():
                         return
                     ctx.workspace.commit((*names, f"chunks/{index:04d}/interval.json"))
-                    self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
+                    self.ctx.events.emit(
+                        "reader.updated", user_id=ctx.user_id, class_id=ctx.class_id
+                    )
                 index += 1
                 with self._live_condition:
                     self._live_reports[(ctx.user_id, ctx.class_id)] = (ctx, finish)
@@ -537,7 +542,9 @@ class NotesPipeline:
             if event.type == AgentEventType.FILE:
                 if diagrams is not None:
                     diagrams.changed(event.data["file"])
-                self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
+                self.ctx.events.emit(
+                    "reader.updated", user_id=ctx.user_id, class_id=ctx.class_id
+                )
 
         try:
             result = self.agent.run(session.id, prompt, on_event=on_event)
@@ -621,7 +628,10 @@ class NotesPipeline:
             if not files[name].is_file():
                 files[name].write_text(header, encoding="utf-8")
         diagrams = Diagrams(
-            ctx, lambda: self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
+            ctx,
+            lambda: self.ctx.events.emit(
+                "reader.updated", user_id=ctx.user_id, class_id=ctx.class_id
+            ),
         )
         files["tikz-graphs/*.tex"] = diagrams.root
         prepare = ctx.workspace.path("stream_status.json", phase="prepare").parent
@@ -673,7 +683,9 @@ class NotesPipeline:
         )
         self._validate(files)
         diagrams.finish()
-        self.ctx.events.emit("reader.updated", class_id=ctx.class_id)
+        self.ctx.events.emit(
+            "reader.updated", user_id=ctx.user_id, class_id=ctx.class_id
+        )
 
     @staticmethod
     def _validate(files):

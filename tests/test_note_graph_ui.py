@@ -16,8 +16,10 @@ from PIL import Image
 from app import create_app
 from config import AppConfig
 from core.agent_types import AgentEvent, AgentEventType
+from core.context import user_context
 from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace
+from plugins.ask.plugin import AskPlugin
 from plugins.llm_core import plugin as llm_plugin
 from plugins.notes import NotesPlugin
 from plugins.reader import ReaderPlugin
@@ -131,7 +133,13 @@ def reader_page(monkeypatch):
 
 
 @pytest.fixture
-def draft(tmp_path, reader_page):
+def student():
+    with user_context("student"):
+        yield
+
+
+@pytest.fixture
+def draft(tmp_path, reader_page, student):
     agent = AgentFixture()
     writer = GraphWriter()
     agent.agent = writer
@@ -177,7 +185,9 @@ def _serve(runtime, page, *, port=0):
         runtime.start()
         if page is not None:
             client = TestClient(server.config.app)
-            seed_authenticated_client(runtime, client, user_id="default", is_admin=True)
+            seed_authenticated_client(
+                runtime, client, user_id="student", roles={"root", "user"}
+            )
             page.context.add_cookies(
                 [
                     {"name": k, "value": v, "url": "http://127.0.0.1"}
@@ -285,7 +295,7 @@ def test_restart_requires_login(reader_page, tmp_path, account):
         saved = page.url
 
     with _serve(_login_runtime(tmp_path), None, port=urlsplit(url).port):
-        with page.expect_response("**/api/auth/me") as probe:
+        with page.expect_response("**/api/bootstrap") as probe:
             page.locator(".login-form").wait_for()
         assert probe.value.status == 401
         assert page.url == saved
@@ -336,13 +346,13 @@ def test_reconnect_after_network_error(reader_page, tmp_path):
         page.goto(_workspace_link(url))
         _login(page, "alice")
         original = _workspace(page)
-        page.route("**/api/auth/me", lambda route: route.abort(), times=1)
+        page.route("**/api/bootstrap", lambda route: route.abort(), times=1)
         with page.expect_event(
-            "requestfailed", predicate=lambda req: req.url.endswith("/api/auth/me")
+            "requestfailed", predicate=lambda req: req.url.endswith("/api/bootstrap")
         ):
             sockets[0].close()
         assert _workspace(page) == original
-        with page.expect_response("**/api/auth/me") as probe:
+        with page.expect_response("**/api/bootstrap") as probe:
             page.locator(".connection-dot.connected").wait_for()
         assert probe.value.status == 200
         assert _workspace(page) == original
@@ -364,7 +374,7 @@ def test_reconnect_after_account_change(reader_page, tmp_path):
         _login(other, "bob")
         other.close()
         page.bring_to_front()
-        with page.expect_response("**/api/auth/me") as probe:
+        with page.expect_response("**/api/bootstrap") as probe:
             sockets[0].close()
         assert probe.value.status == 200
         page.locator(".connection-dot.connected").wait_for()
@@ -498,7 +508,7 @@ class LogAgent(WritingAgent):
 
 
 @pytest.fixture
-def logs(tmp_path, reader_page):
+def logs(tmp_path, reader_page, student):
     plugin = AgentFixture()
     agent = plugin.agent = LogAgent()
     agent.add(
@@ -524,7 +534,7 @@ def logs(tmp_path, reader_page):
     runtime = build_runtime(
         AppConfig(data_dir=tmp_path, cookie_secure=False),
         llm=FakeLLM(),
-        plugins=[SettingsPlugin(), plugin, ReaderPlugin(), NotesPlugin()],
+        plugins=[SettingsPlugin(), plugin, ReaderPlugin(), NotesPlugin(), AskPlugin()],
     )
 
     def remove(session_id):
@@ -533,7 +543,7 @@ def logs(tmp_path, reader_page):
             "agent.log.updated",
             session_id=session_id,
             sessions_changed=True,
-            user_id="default",
+            user_id="student",
         )
 
     with _serve(runtime, reader_page) as url:
@@ -796,3 +806,64 @@ def test_assistant_role(reader_page, tmp_path, monkeypatch):
         page.locator('[data-llm-tab="roles"]').click()
         assert target.input_value() == "opencode/flash"
         assert resolved.inner_text() == "opencode/flash"
+
+
+def test_admin_permissions(reader_page, tmp_path):
+    from plugins.telemetry import TelemetryPlugin
+
+    page = reader_page
+    page.set_default_timeout(4000)
+    rt = build_runtime(
+        AppConfig(data_dir=tmp_path, cookie_secure=False),
+        plugins=[SettingsPlugin(), TelemetryPlugin()],
+    )
+    with _serve(rt, page) as url:
+        client = TestClient(create_app(rt))
+        seed_authenticated_client(rt, client, user_id="student")
+        uid = seed_authenticated_client(
+            rt, TestClient(client.app), user_id="member", canvas_user_id="2002"
+        )
+        page.goto(_page_url(url, "admin"))
+        page.locator("[data-category=telemetry]").click()
+        page.locator("#admin-telemetry").wait_for()
+        page.locator("[data-category=roles]").click()
+        page.locator("#admin-role-name").fill("auditor")
+        page.locator("#admin-role-add").click()
+        cell = page.locator(
+            '#admin-matrix [data-permission="scheduler.state.read"] [data-role=auditor]'
+        )
+        cell.locator("button").first.click()
+        page.locator("[role=listbox] [data-option-value=deny]").click()
+        with page.expect_response(
+            lambda r: r.url.endswith("/api/admin/roles") and r.request.method == "PUT"
+        ) as saved:
+            page.locator("#admin-role-save").click()
+        assert saved.value.ok
+        page.reload()
+        page.locator("[data-category=roles]").click()
+        cell.wait_for()
+        page.set_viewport_size({"width": 780, "height": 620})
+        page.screenshot(path="/tmp/skipper-admin-matrix.png")
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.locator("[data-category=users]").click()
+        page.locator("[data-user-id=member] button").click()
+        page.locator("input[name=role][value=auditor]").check()
+        with page.expect_response("**/users/member/roles") as assigned:
+            page.locator("#admin-member-save").click()
+        assert assigned.value.ok
+        page.locator("#admin-permissions-toggle").click()
+        row = page.locator(
+            '#admin-permissions [data-permission="scheduler.state.read"]'
+        )
+        row.wait_for()
+        assert row.locator("[data-source=allow]").inner_text() == "user"
+        assert row.locator("[data-source=deny]").inner_text() == "auditor"
+        assert rt.central_db.get_user(uid)["roles"] == ["auditor", "user"]
+        assert client.put(
+            "/api/admin/users/student/roles",
+            json={"before": ["root", "user"], "roles": ["user"]},
+        ).is_success
+        page.locator("[data-category=users]").wait_for(state="detached")
+        page.goto(_page_url(url, "admin"))
+        page.locator(".connection-dot.connected").wait_for()
+        assert not page.locator("[data-category]").count()

@@ -27,10 +27,12 @@ const toc = computed(() =>
 );
 let markdown = "";
 async function refresh() {
+  if (!appStore.can("reader.document.read")) return;
   const id = source.value;
   if (!id) return;
   try {
     const { documents } = await fetchDocuments(id);
+    if (!appStore.can("reader.document.read")) return;
     if (id !== source.value) return;
     const doc = preferredDocument(groupDocuments(documents));
     if (!doc) {
@@ -98,7 +100,7 @@ function jump(id: string) {
 }
 </script>
 <template>
-  <AppPanel class="reader-toc" title="目录">
+  <AppPanel v-if="appStore.can('reader.document.read')" class="reader-toc" title="目录">
     <p v-if="!toc?.items.length">暂无目录．</p>
     <nav v-else aria-label="目录">
       <button

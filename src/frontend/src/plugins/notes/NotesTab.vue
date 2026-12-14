@@ -28,19 +28,23 @@ import {
 type Doc = DocEntry;
 const classId = computed(() => appStore.state.selectedClassId);
 const logSteps = computed(() =>
-  appStore.state.agentLogSessions.filter(
-    (session) =>
-      session.class_id === classId.value &&
-      ((session.phase === "note" && session.step_id === "write") ||
-        (session.phase === "prepare" &&
-          (session.step_id.startsWith("chunk_note_") || session.step_id === "live_notes"))) &&
-      appStore.logSession(session.class_id, session.phase, session.step_id) === session,
-  ),
+  !appStore.can("agent.log.read")
+    ? []
+    : appStore.state.agentLogSessions.filter(
+        (session) =>
+          session.class_id === classId.value &&
+          ((session.phase === "note" && session.step_id === "write") ||
+            (session.phase === "prepare" &&
+              (session.step_id.startsWith("chunk_note_") || session.step_id === "live_notes"))) &&
+          appStore.logSession(session.class_id, session.phase, session.step_id) === session,
+      ),
 );
 const notePhase = computed(() =>
-  appStore.state.schedulerState.phases.find(
-    (phase) => phase.class_id === classId.value && phase.phase === "note",
-  ),
+  !appStore.can("scheduler.state.read")
+    ? undefined
+    : appStore.state.schedulerState.phases.find(
+        (phase) => phase.class_id === classId.value && phase.phase === "note",
+      ),
 );
 const docs = ref<Doc[]>([]);
 const visualOnly = ref(false);
@@ -60,6 +64,7 @@ const scopeSettings = shallowRef<SettingDefinition[]>([]);
 const scopes = ref<Record<string, JsonPrimitive>>({});
 const savingScope = ref(false);
 async function loadScopes(): Promise<void> {
+  if (!appStore.can("settings.personal.read") || !appStore.can("notes.generate")) return;
   const result = await requestJson<SettingsResponse>("GET", "/api/settings");
   scopeSettings.value = result.groups
     .flatMap((group) => group.items)
@@ -70,6 +75,12 @@ async function loadScopes(): Promise<void> {
     scopes.value[item.key] = (result.values[item.key] ?? item.default) as JsonPrimitive;
 }
 async function setScope(key: string, value: string | number | boolean | null): Promise<void> {
+  if (
+    !appStore.can("settings.personal.read") ||
+    !appStore.can("settings.personal.write") ||
+    !appStore.can("notes.generate")
+  )
+    return;
   const previous = scopes.value[key];
   scopes.value[key] = value;
   savingScope.value = true;
@@ -83,6 +94,7 @@ async function setScope(key: string, value: string | number | boolean | null): P
   }
 }
 async function refresh(): Promise<void> {
+  if (!appStore.can("reader.document.read")) return;
   if (!classId.value) {
     docs.value = [];
     visualOnly.value = false;
@@ -103,6 +115,7 @@ async function refresh(): Promise<void> {
   }
 }
 async function generate(): Promise<void> {
+  if (!appStore.can("notes.generate")) return;
   if (!classId.value) return;
   busy.value = true;
   error.value = "";
@@ -118,6 +131,7 @@ async function generate(): Promise<void> {
   }
 }
 async function deleteNotes(): Promise<void> {
+  if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.output.clear")) return;
   if (!classId.value) return;
   busy.value = true;
   error.value = "";
@@ -163,6 +177,7 @@ watch(
   <AppPanel class="notes-tab" title="笔记">
     <template #actions>
       <AppButton
+        v-if="appStore.can('reader.document.read')"
         :icon="RefreshCw"
         variant="text"
         type="button"
@@ -183,14 +198,21 @@ watch(
       >
         仅画面（STT 额度不足/未启用）
       </p>
-      <div v-if="scopeSettings.length" class="scope-settings">
+      <div
+        v-if="
+          appStore.can('settings.personal.read') &&
+          appStore.can('notes.generate') &&
+          scopeSettings.length
+        "
+        class="scope-settings"
+      >
         <label v-for="item in scopeSettings" :key="item.key" :for="`notes-scope-${item.key}`">
           {{ item.label }}
           <AppSelect
             :id="`notes-scope-${item.key}`"
             :model-value="scopes[item.key] ?? null"
             @update:model-value="setScope(item.key, $event)"
-            :disabled="savingScope"
+            :disabled="!appStore.can('settings.personal.write') || savingScope"
             :options="item.options"
             :aria-label="item.label"
           />
@@ -198,6 +220,7 @@ watch(
       </div>
       <div class="actions">
         <AppButton
+          v-if="appStore.can('notes.generate')"
           :icon="FilePenLine"
           variant="primary"
           type="button"
@@ -208,6 +231,7 @@ watch(
           }}</AppButton
         >
         <AppButton
+          v-if="appStore.can('scheduler.state.read') && appStore.can('scheduler.output.clear')"
           :icon="Trash2"
           variant="danger"
           type="button"
@@ -217,10 +241,11 @@ watch(
           删除笔记输出
         </AppButton>
       </div>
-      <label class="instruction"
+      <label v-if="appStore.can('notes.generate')" class="instruction"
         >生成说明<textarea v-model="instruction" rows="3" placeholder="可选的生成要求" /></label
       >
       <AppDropdown
+        v-if="appStore.can('agent.log.read')"
         data-notes-log-menu
         title="查看 Agent 日志"
         :icon="Logs"
@@ -235,6 +260,7 @@ watch(
         </AgentLogButton>
       </AppDropdown>
       <AppSplitButton
+        v-if="appStore.can('reader.document.read')"
         menu-label="选择笔记"
         :title="documentGroups[0]?.title ?? '打开笔记'"
         :icon="

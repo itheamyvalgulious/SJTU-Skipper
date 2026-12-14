@@ -13,6 +13,18 @@ from integrations.opencode_go import (
 )
 
 
+def test_catalog_hides_platform_login_status(monkeypatch):
+    from types import SimpleNamespace
+
+    from plugins.llm_core.plugin import LLMPlugin
+
+    plugin = LLMPlugin()
+    plugin._ctx = SimpleNamespace(can={"llm.catalog.read"}.__contains__)
+    plugin._login_status = "pending"
+    monkeypatch.setattr(plugin, "_call", lambda method: {})
+    assert plugin.catalog()["login_status"] == ""
+
+
 def test_start_device_flow(monkeypatch) -> None:
     def fake_post(url, *, json, timeout):
         assert url == "https://opencode.ai/console/auth/device/code"

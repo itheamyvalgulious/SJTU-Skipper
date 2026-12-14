@@ -17,10 +17,17 @@ const autoNote = ref(true);
 const chunksEnabled = ref<boolean | null>(null);
 const savingChunks = ref(false);
 async function loadChunkSetting(): Promise<void> {
+  if (!appStore.can("settings.personal.read") || !appStore.can("notes.generate")) return;
   const settings = await requestJson<SettingsResponse>("GET", "/api/settings");
   chunksEnabled.value = (settings.values["notes.chunks_enabled"] as boolean | undefined) ?? null;
 }
 async function setChunksEnabled(event: Event): Promise<void> {
+  if (
+    !appStore.can("settings.personal.read") ||
+    !appStore.can("settings.personal.write") ||
+    !appStore.can("notes.generate")
+  )
+    return;
   savingChunks.value = true;
   try {
     const settings = await requestJson<SettingsResponse>("PUT", "/api/settings", {
@@ -39,12 +46,15 @@ const title = computed(
   () => selection.value?.title ?? String(prepare.value?.meta.title ?? classId.value),
 );
 const prepare = computed(() =>
-  appStore.state.schedulerState.phases.find(
-    (phase) => phase.class_id === classId.value && phase.phase === "prepare",
-  ),
+  !appStore.can("scheduler.state.read")
+    ? undefined
+    : appStore.state.schedulerState.phases.find(
+        (phase) => phase.class_id === classId.value && phase.phase === "prepare",
+      ),
 );
 const running = computed(() => !!prepare.value && prepare.value.state !== "completed");
 async function load(): Promise<void> {
+  if (!appStore.can("input.course.read")) return;
   const id = classId.value;
   selection.value = null;
   error.value = "";
@@ -60,6 +70,7 @@ async function load(): Promise<void> {
   }
 }
 function openClass(): void {
+  if (!appStore.can("input.media.read")) return;
   appStore.openPage({
     id: `class:${classId.value}`,
     title: title.value,
@@ -68,6 +79,7 @@ function openClass(): void {
   });
 }
 async function cancel(): Promise<void> {
+  if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.phase.cancel")) return;
   busy.value = true;
   try {
     await requestJson(
@@ -81,13 +93,15 @@ async function cancel(): Promise<void> {
   }
 }
 async function start(): Promise<void> {
+  if (!appStore.can("prepare.run")) return;
   if (!classId.value) return;
   busy.value = true;
   error.value = "";
   try {
     await requestJson("POST", `/api/prepare/classes/${encodeURIComponent(classId.value)}/start`, {
-      auto_note: autoNote.value,
+      auto_note: appStore.can("notes.generate") && autoNote.value,
     } satisfies StartClassRequest);
+    if (!appStore.can("scheduler.state.read")) return;
     appStore.state.schedulerState = await requestJson("GET", "/api/scheduler/state");
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -96,6 +110,7 @@ async function start(): Promise<void> {
   }
 }
 async function clearPrepare(): Promise<void> {
+  if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.output.clear")) return;
   if (!classId.value) return;
   busy.value = true;
   error.value = "";
@@ -120,7 +135,7 @@ scheduleChunkSetting();
 </script>
 
 <template>
-  <AppPanel class="class-tab" title="课次">
+  <AppPanel v-if="appStore.can('input.course.read')" class="class-tab" title="课次">
     <p v-if="!classId">请先在课程列表中选择课次．</p>
     <template v-else>
       <h3>{{ title }}</h3>
@@ -134,26 +149,43 @@ scheduleChunkSetting();
         }}
       </p>
       <PrepareProgress v-if="prepare" :phase="prepare" />
-      <AppFormField id="chunks-enabled" label="生成分段笔记" checkbox>
+      <AppFormField
+        v-if="appStore.can('settings.personal.read') && appStore.can('notes.generate')"
+        id="chunks-enabled"
+        label="生成分段笔记"
+        checkbox
+      >
         <input
           id="chunks-enabled"
           type="checkbox"
           :checked="chunksEnabled === true"
-          :disabled="chunksEnabled === null || savingChunks"
+          :disabled="
+            !appStore.can('settings.personal.write') || chunksEnabled === null || savingChunks
+          "
           @change="setChunksEnabled"
         >
       </AppFormField>
-      <AppFormField id="auto-note" label="预处理后自动生成笔记" checkbox>
+      <AppFormField
+        v-if="appStore.can('notes.generate') && appStore.can('prepare.run')"
+        id="auto-note"
+        label="预处理后自动生成笔记"
+        checkbox
+      >
         <input id="auto-note" v-model="autoNote" type="checkbox" :disabled="busy || running">
       </AppFormField>
       <div class="class-actions">
-        <AppButton :icon="FolderOpen" variant="secondary" type="button" @click="openClass"
+        <AppButton
+          v-if="appStore.can('input.media.read')"
+          :icon="FolderOpen"
+          variant="secondary"
+          type="button"
+          @click="openClass"
           >打开课次</AppButton
         >
         <AppButton
           :icon="Play"
           variant="primary"
-          v-if="!running"
+          v-if="appStore.can('prepare.run') && !running"
           type="button"
           :disabled="busy"
           @click="start"
@@ -163,13 +195,18 @@ scheduleChunkSetting();
         <AppButton
           :icon="X"
           variant="secondary"
-          v-else
+          v-else-if="
+            appStore.can('scheduler.state.read') &&
+            appStore.can('scheduler.phase.cancel') &&
+            running
+          "
           type="button"
           :disabled="busy"
           @click="cancel"
           >取消处理</AppButton
         >
         <AppButton
+          v-if="appStore.can('scheduler.state.read') && appStore.can('scheduler.output.clear')"
           :icon="Trash2"
           variant="danger"
           type="button"

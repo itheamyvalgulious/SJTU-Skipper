@@ -157,8 +157,12 @@ function stepTimeRange(step: StepDetail): string {
   const end = typeof step.meta.end === "number" ? formatClock(step.meta.end) : "…";
   return `${start} – ${end}`;
 }
-
+function canReadFeed(kind: "stt" | "vlm"): boolean {
+  return appStore.can(kind === "stt" ? "stt.transcript.read" : "vlm.board.read");
+}
 async function fetchFeed(classId: string, kind: "stt" | "vlm"): Promise<void> {
+  if (!appStore.can("scheduler.state.read")) return;
+  if (!canReadFeed(kind)) return;
   if (!classId) return;
   const fKey = `${kind}:${classId}`;
   if (feedLoading.value.has(fKey)) return;
@@ -201,6 +205,7 @@ function stepOutputEntries(
   step: StepDetail,
 ): { start: number; end: number; text: string }[] {
   if (bucketId !== "stt" && bucketId !== "vlm") return [];
+  if (!canReadFeed(bucketId)) return [];
   const entries =
     bucketId === "stt" ? (sttFeeds.value[classId] ?? []) : (vlmFeeds.value[classId] ?? []);
   if (!entries.length) return [];
@@ -220,6 +225,7 @@ function stepOutputEntries(
 }
 
 async function reorder(index: number, offset: number) {
+  if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.queue.reorder")) return;
   const next = [...state.value.phase_order];
   const target = index + offset;
   if (target < 0 || target >= next.length || busy.value) return;
@@ -230,6 +236,7 @@ async function reorder(index: number, offset: number) {
 }
 
 async function cancel(phase: PhaseDetail) {
+  if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.phase.cancel")) return;
   await mutate(
     "POST",
     `/api/scheduler/scopes/${phaseKind(phase)}/${encodeURIComponent(phaseId(phase))}/phases/${encodeURIComponent(phase.phase)}/cancel`,
@@ -240,6 +247,7 @@ async function mutate(method: string, path: string, body?: ReorderPhasesRequest)
   busy.value = true;
   try {
     await requestJson(method, path, body);
+    if (!appStore.can("scheduler.state.read")) return;
     appStore.state.schedulerState = await requestJson<SchedulerState>(
       "GET",
       "/api/scheduler/state",
@@ -269,6 +277,7 @@ const pendingFeedClasses = new Set<string>();
 
 useViewUpdates(
   async () => {
+    if (!appStore.can("scheduler.state.read")) return;
     try {
       appStore.state.schedulerState = await requestJson<SchedulerState>(
         "GET",
@@ -297,7 +306,7 @@ useViewUpdates(
 </script>
 
 <template>
-  <main class="queue-page">
+  <main v-if="appStore.can('scheduler.state.read')" class="queue-page">
     <h1>任务队列</h1>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <section aria-label="资源池状态" class="pools">
@@ -328,6 +337,7 @@ useViewUpdates(
           </div>
           <div class="actions">
             <AppButton
+              v-if="appStore.can('scheduler.queue.reorder')"
               type="button"
               :disabled="busy || phase.state === 'completed' || index === 0"
               variant="secondary"
@@ -337,6 +347,7 @@ useViewUpdates(
               title="上移阶段"
               @click="reorder(index, -1)"
             /><AppButton
+              v-if="appStore.can('scheduler.queue.reorder')"
               type="button"
               :disabled="
                 busy || phase.state === 'completed' || index >= state.phase_order.length - 1
@@ -348,6 +359,7 @@ useViewUpdates(
               title="下移阶段"
               @click="reorder(index, 1)"
             /><AppButton
+              v-if="appStore.can('scheduler.phase.cancel')"
               type="button"
               :disabled="busy || phase.state === 'completed'"
               :icon="X"
@@ -407,7 +419,10 @@ useViewUpdates(
                     ]"
                     :key="session?.session_id"
                   >
-                    <AgentLogButton v-if="session" :session="session">
+                    <AgentLogButton
+                      v-if="appStore.can('agent.log.read') && session"
+                      :session="session"
+                    >
                       {{ step.meta.title || step.id }}
                     </AgentLogButton>
                     <strong v-else class="step-name">{{ step.meta.title || step.id }}</strong>
@@ -442,7 +457,9 @@ useViewUpdates(
                 </div>
                 <p
                   v-else-if="
-                    (bucket.id === 'stt' || bucket.id === 'vlm') && step.state === 'completed'
+                    (bucket.id === 'stt' || bucket.id === 'vlm') &&
+                    canReadFeed(bucket.id) &&
+                    step.state === 'completed'
                   "
                   class="step-feed-empty"
                 >
@@ -468,7 +485,10 @@ useViewUpdates(
                   ]"
                   :key="session?.session_id"
                 >
-                  <AgentLogButton v-if="session" :session="session">
+                  <AgentLogButton
+                    v-if="appStore.can('agent.log.read') && session"
+                    :session="session"
+                  >
                     {{ stepLabel(step) }}
                   </AgentLogButton>
                   <span v-else>{{ stepLabel(step) }}</span>

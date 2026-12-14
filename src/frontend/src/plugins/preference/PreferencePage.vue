@@ -12,6 +12,7 @@ import type {
 import AppButton from "../../components/AppButton.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
+import { appStore } from "../../stores/app";
 
 const preferences = ref<PreferencesResponse>({ confirmed: [], pending: [] });
 const text = ref("");
@@ -23,6 +24,7 @@ function scopeLabel(value: PreferenceValue): string {
   return value.scopes.map((item) => (item === "ask" ? "问答" : "笔记")).join("、");
 }
 async function load(): Promise<void> {
+  if (!appStore.can("preference.entry.read")) return;
   preferences.value = await requestJson<PreferencesResponse>("GET", "/api/preferences");
 }
 async function run(action: () => Promise<void>): Promise<void> {
@@ -37,6 +39,7 @@ async function run(action: () => Promise<void>): Promise<void> {
   }
 }
 async function add(): Promise<void> {
+  if (!appStore.can("preference.entry.write")) return;
   await run(async () => {
     await requestJson("POST", "/api/preferences", {
       text: text.value.trim(),
@@ -47,12 +50,14 @@ async function add(): Promise<void> {
   });
 }
 async function remove(item: PreferenceItem): Promise<void> {
+  if (!appStore.can("preference.entry.delete")) return;
   await run(async () => {
     await requestJson("DELETE", `/api/preferences/${encodeURIComponent(item.id)}`);
     await load();
   });
 }
 async function resolve(id: string, accept: boolean): Promise<void> {
+  if (!appStore.can("preference.entry.write")) return;
   await run(async () => {
     await requestJson("POST", `/api/preferences/${encodeURIComponent(id)}/resolve`, { accept });
     await load();
@@ -61,7 +66,7 @@ async function resolve(id: string, accept: boolean): Promise<void> {
 onMounted(() => void run(load));
 </script>
 <template>
-  <AppPanel class="preference-page" title="偏好">
+  <AppPanel v-if="appStore.can('preference.entry.read')" class="preference-page" title="偏好">
     <template #actions>
       <AppButton
         :icon="RefreshCw"
@@ -74,7 +79,7 @@ onMounted(() => void run(load));
         title="刷新偏好"
       />
     </template>
-    <form @submit.prevent="add">
+    <form v-if="appStore.can('preference.entry.write')" @submit.prevent="add">
       <label>偏好正文<textarea v-model="text" required /></label>
       <label for="preference-scope"
         >适用范围
@@ -111,6 +116,7 @@ onMounted(() => void run(load));
           <small>{{ scopeLabel(item.after) }}</small>
         </template>
         <AppButton
+          v-if="appStore.can('preference.entry.write')"
           :icon="Check"
           variant="primary"
           type="button"
@@ -119,6 +125,7 @@ onMounted(() => void run(load));
           >接受建议</AppButton
         >
         <AppButton
+          v-if="appStore.can('preference.entry.write')"
           :icon="X"
           variant="danger"
           type="button"
@@ -135,6 +142,7 @@ onMounted(() => void run(load));
         <p>{{ item.text }}</p>
         <small>{{ scopeLabel(item) }}</small>
         <AppButton
+          v-if="appStore.can('preference.entry.delete')"
           :icon="Trash2"
           variant="danger"
           type="button"

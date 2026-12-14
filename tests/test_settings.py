@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from config import load_config
+from core.context import user_context
 from core.runtime import build_runtime
 from core.settings_spec import SettingsSpec, SettingType
 from plugins.settings import SettingsPlugin, SettingsService, SettingsStore
@@ -21,7 +22,7 @@ def make_service(tmp_path: Path, specs=()) -> SettingsService:
 
 
 def make_runtime(tmp_path: Path):
-    cfg = load_config(data_dir=tmp_path)
+    cfg = load_config(data_dir=tmp_path, config_file=tmp_path / "config.yaml")
     runtime = build_runtime(cfg, plugins=[SettingsPlugin()])
     runtime.start()
     return runtime
@@ -323,24 +324,33 @@ def test_settings_changed_event_payload(tmp_path: Path) -> None:
     runtime = make_runtime(tmp_path)
     try:
         service = runtime.services.require("settings")
-        service.register(
-            SettingsSpec(key="x.n", label="N", type=SettingType.INT, default=1)
-        )
-        events: list[dict] = []
-        runtime.bus.on(
-            "settings.changed", lambda event: events.append(dict(event.payload))
-        )
+        with pytest.raises(PermissionError):
+            service.store_for()
+        assert not (tmp_path / "users" / "default").exists()
+        with user_context("u-alice"):
+            service.register(
+                SettingsSpec(key="x.n", label="N", type=SettingType.INT, default=1)
+            )
+            events: list[dict] = []
+            runtime.bus.on(
+                "settings.changed", lambda event: events.append(dict(event.payload))
+            )
 
-        service.set("x.n", "5")
-        assert runtime.bus.flush(2.0)
-        assert events == [{"key": "x.n", "old": 1, "new": 5}]
+            service.set("x.n", "5")
+            assert runtime.bus.flush(2.0)
+            assert events == [{"user_id": "u-alice", "key": "x.n", "old": 1, "new": 5}]
 
-        service.set("x.n", 5)
-        assert runtime.bus.flush(2.0)
-        assert len(events) == 1
-        service.reset("x.n")
-        assert runtime.bus.flush(2.0)
-        assert events[-1] == {"key": "x.n", "old": 5, "new": 1}
+            service.set("x.n", 5)
+            assert runtime.bus.flush(2.0)
+            assert len(events) == 1
+            service.reset("x.n")
+            assert runtime.bus.flush(2.0)
+            assert events[-1] == {
+                "user_id": "u-alice",
+                "key": "x.n",
+                "old": 5,
+                "new": 1,
+            }
     finally:
         runtime.stop()
 
@@ -349,26 +359,34 @@ def test_setting_persists_across_runtime_restart(tmp_path: Path) -> None:
     runtime = make_runtime(tmp_path)
     try:
         service = runtime.services.require("settings")
-        service.register(
-            SettingsSpec(key="llm.model", label="模型", default="deepseek-flash")
-        )
-        service.set("llm.model", "qwen")
+        with pytest.raises(PermissionError):
+            service.store_for()
+        assert not (tmp_path / "users" / "default").exists()
+        with user_context("u-alice"):
+            service.register(
+                SettingsSpec(key="llm.model", label="模型", default="deepseek-flash")
+            )
+            service.set("llm.model", "qwen")
     finally:
         runtime.stop()
 
     runtime = make_runtime(tmp_path)
     try:
         service = runtime.services.require("settings")
-        service.register(
-            SettingsSpec(key="llm.model", label="模型", default="deepseek-flash")
-        )
-        assert service.get("llm.model") == "qwen"
-        assert (
-            stat.S_IMODE(
-                (tmp_path / "users" / "default" / "settings.json").stat().st_mode
+        with pytest.raises(PermissionError):
+            service.store_for()
+        assert not (tmp_path / "users" / "default").exists()
+        with user_context("u-alice"):
+            service.register(
+                SettingsSpec(key="llm.model", label="模型", default="deepseek-flash")
             )
-            == 0o600
-        )
+            assert service.get("llm.model") == "qwen"
+            assert (
+                stat.S_IMODE(
+                    (tmp_path / "users" / "u-alice" / "settings.json").stat().st_mode
+                )
+                == 0o600
+            )
     finally:
         runtime.stop()
 

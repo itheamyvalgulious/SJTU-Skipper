@@ -16,6 +16,7 @@ const playback = ref("");
 const busy = ref(false);
 const error = ref("");
 async function submit(): Promise<void> {
+  if (!appStore.can("prepare.run") || !appStore.can("prepare.source.add")) return;
   busy.value = true;
   error.value = "";
   try {
@@ -23,9 +24,10 @@ async function submit(): Promise<void> {
       title: title.value,
       source: source.value,
       kind: kind.value,
-      auto_note: autoNote.value,
+      auto_note: appStore.can("notes.generate") && autoNote.value,
     } satisfies ManualSourceRequest);
     window.dispatchEvent(new Event("input:refresh"));
+    if (!appStore.can("input.course.read") || !appStore.can("input.media.read")) return;
     appStore.openPage({
       id: `class:${result.class_id}`,
       title: title.value,
@@ -41,7 +43,10 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <main class="manual-play">
+  <main
+    v-if="appStore.can('prepare.run') && appStore.can('prepare.source.add')"
+    class="manual-play"
+  >
     <h1>远程 URL 视频</h1>
     <form @submit.prevent="submit">
       <label>标题<input v-model="title" required></label>
@@ -59,8 +64,11 @@ async function submit(): Promise<void> {
           aria-label="来源类型"
         /></label
       >
-      <label class="check"><input v-model="autoNote" type="checkbox">自动生成笔记</label>
+      <label v-if="appStore.can('notes.generate')" class="check"
+        ><input v-model="autoNote" type="checkbox">自动生成笔记</label
+      >
       <AppButton
+        v-if="appStore.can('input.media.read')"
         :icon="Play"
         variant="secondary"
         type="button"
@@ -74,7 +82,11 @@ async function submit(): Promise<void> {
       }}</AppButton>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <VideoPlayer v-if="playback" :src="playback" :live="kind === 'live'" />
+    <VideoPlayer
+      v-if="appStore.can('input.media.read') && playback"
+      :src="playback"
+      :live="kind === 'live'"
+    />
   </main>
 </template>
 

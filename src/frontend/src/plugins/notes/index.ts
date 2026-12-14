@@ -5,6 +5,7 @@ const plugin: FrontendPlugin = {
   id: "notes",
   setup(context) {
     context.registerTab({
+      permissions: ["account.login"],
       id: "notes",
       title: "笔记",
       side: "right",

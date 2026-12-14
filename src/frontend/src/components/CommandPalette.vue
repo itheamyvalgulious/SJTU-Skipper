@@ -31,7 +31,7 @@ watch(query, () => {
 async function run(action: (typeof commands)[number]): Promise<void> {
   appStore.state.paletteOpen = false;
   try {
-    await action.run();
+    if (commands.includes(action) && action.permissions.every(appStore.can)) await action.run();
   } catch (error) {
     appStore.toast(error instanceof Error ? error.message : String(error), "error");
   }

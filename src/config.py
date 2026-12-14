@@ -4,11 +4,19 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
-
-import yaml
+from typing import TYPE_CHECKING, Any
 
 from applog import LogLevel, parse_log_level
+
+if TYPE_CHECKING:
+    from core.permissions import Decision
+
+
+def _initial_roles() -> dict[str, dict[str, Decision]]:
+    from core.permissions import default_roles
+
+    return default_roles()
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data" / "agent"
@@ -22,7 +30,7 @@ class AppConfig:
     """Runtime configuration loaded from ``./config.yaml``.
 
     Per-user editable preferences live in ``data_dir/users/<user_id>/settings.json``;
-    runtime-editable server settings live in ``data_dir/server_settings.json``.
+    Server settings use the selected YAML configuration file.
     """
 
     data_dir: Path = DATA_DIR
@@ -36,8 +44,8 @@ class AppConfig:
     enable_notes: bool = True
     enable_semester: bool = True
     config_file: Path | None = None
-    admin_username: str = "admin"
-    admin_password: str = ""
+    roles: dict[str, dict[str, Decision]] = field(default_factory=_initial_roles)
+    config_source: str | None = field(default=None, repr=False)
     cookie_secure: bool = True
     session_ttl_seconds: float = 7 * 86400.0
     initial_stt_credits: int = 36000
@@ -73,26 +81,22 @@ class AppConfig:
         return self.data_dir / "users"
 
     @property
-    def server_settings_path(self) -> Path:
-        return self.data_dir / "server_settings.json"
-
-    @property
     def runtime_dir(self) -> Path:
         return self.data_dir / "runtime"
 
     @property
     def settings_path(self) -> Path:
-        from core.context import get_current_user_id
+        from core.context import require_user_id
 
-        uid = get_current_user_id()
-        return self.users_dir / str(uid) / "settings.json"
+        uid = require_user_id()
+        return self.users_dir / uid / "settings.json"
 
     @property
     def classes_dir(self) -> Path:
-        from core.context import get_current_user_id
+        from core.context import require_user_id
 
-        uid = get_current_user_id()
-        return self.users_dir / str(uid) / "classes"
+        uid = require_user_id()
+        return self.users_dir / uid / "classes"
 
     @property
     def cache_dir(self) -> Path:
@@ -130,17 +134,13 @@ def load_config(
 ) -> AppConfig:
     """Build an :class:`AppConfig` exclusively from ``./config.yaml`` (or *config_file*)."""
 
-    cfg = AppConfig()
-    candidate = Path(config_file) if config_file else PROJECT_ROOT / "config.yaml"
-    if candidate.exists():
-        loaded = yaml.safe_load(candidate.read_text(encoding="utf-8"))
-        if loaded is None:
-            loaded = {}
-        if not isinstance(loaded, Mapping):
-            raise ValueError(f"{candidate} must contain a YAML mapping")
+    from core.role_config import load_document
 
+    candidate = Path(config_file) if config_file else PROJECT_ROOT / "config.yaml"
+    cfg = AppConfig(config_file=candidate.resolve())
+    loaded = load_document(cfg)
+    if loaded:
         server_section = _as_dict(loaded, "server")
-        admin_section = _as_dict(loaded, "admin")
         auth_section = _as_dict(loaded, "auth")
         quota_section = _as_dict(loaded, "quota")
         email_section = _as_dict(loaded, "email")
@@ -166,11 +166,6 @@ def load_config(
         cfg.enable_semester = _coerce_bool(
             server_section.get("enable_semester"), cfg.enable_semester
         )
-
-        if "username" in admin_section:
-            cfg.admin_username = str(admin_section["username"]).strip() or "admin"
-        if "password" in admin_section:
-            cfg.admin_password = str(admin_section["password"])
 
         cfg.cookie_secure = _coerce_bool(
             auth_section.get("cookie_secure"), cfg.cookie_secure
@@ -222,7 +217,6 @@ def load_config(
         cfg.platform_llm = _as_dict(loaded, "platform_llm")
         cfg.server_settings = _as_dict(loaded, "server_settings")
         cfg.user_defaults = _as_dict(loaded, "user_defaults")
-        cfg.config_file = candidate
 
     if data_dir is not None:
         cfg.data_dir = Path(data_dir)

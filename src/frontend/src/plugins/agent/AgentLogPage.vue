@@ -5,6 +5,7 @@ import { agentLogPage } from "./navigation";
 
 const props = defineProps<{ pageId: string; sessionId: string; agentId: string }>();
 function select(sessionId: string, agentId: string) {
+  if (!appStore.can("agent.log.read")) return;
   const state = appStore.state;
   const session = state.agentLogSessions.find((item) => item.session_id === sessionId);
   if (!session) return;
@@ -19,5 +20,11 @@ function select(sessionId: string, agentId: string) {
 </script>
 
 <template>
-  <AgentLog :session-id="sessionId" :agent-id="agentId" allow-session-switch @select="select" />
+  <AgentLog
+    v-if="appStore.can('agent.log.read')"
+    :session-id="sessionId"
+    :agent-id="agentId"
+    allow-session-switch
+    @select="select"
+  />
 </template>

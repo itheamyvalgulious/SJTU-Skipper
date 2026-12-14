@@ -161,7 +161,6 @@ def test_step_transcription_offsets_tail_and_rejects_incomplete_upload(
     import io
     import wave
 
-    from core.context import DEFAULT_USER_ID
     from core.scheduler import GroupChannel, Scope, StepContext
     from core.scheduler.models import CancellationEvent
     from plugins.stt.plugin import STTPlugin
@@ -195,7 +194,7 @@ def test_step_transcription_offsets_tail_and_rejects_incomplete_upload(
     plugin.setup(plugin_context(tmp_path, "stt", services={"settings": FakeSettings()}))
     try:
         ctx = StepContext(
-            DEFAULT_USER_ID,
+            "u-alice",
             Scope(id="lecture"),
             "prepare",
             "stt",

@@ -15,6 +15,7 @@ import type {
   WsEvent,
 } from "../api/schemas";
 import { WsClient } from "../api/ws";
+import { clearRegistrations } from "../core/pluginRegistry";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -61,10 +62,24 @@ const state = reactive({
   toasts: [] as ToastItem[],
   connected: false,
   user: null as UserInfo | null,
-  credits: { stt: 0, llm: 0 } as CreditBalances,
+  permissions: new Set<string>(),
+  plugins: [] as string[],
+  credits: null as CreditBalances | null,
   authenticated: false,
   authRequired: false,
 });
+
+function can(permission: string): boolean {
+  return state.permissions.has(permission);
+}
+
+let allowedKinds: readonly string[] = [];
+function allowedPage(page: OpenPage): boolean {
+  return (
+    allowedKinds.includes(page.kind) &&
+    (page.kind !== "reader" || page.props.scopeKind !== "course" || can("semester.review.read"))
+  );
+}
 
 let nextToastId = 1;
 let ws: WsClient | null = null;
@@ -198,11 +213,11 @@ function handleWs(event: WsEvent): void {
   if (event.type === "agent.log.updated" && event.payload.sessions_changed) {
     void refreshAgentLogSessions();
   }
-  if (event.type === "scheduler.updated") {
+  if (can("scheduler.state.read") && event.type === "scheduler.updated") {
     state.schedulerState = event.payload;
-  } else if (event.type === "scheduler.progress") {
+  } else if (can("scheduler.state.read") && event.type === "scheduler.progress") {
     applySchedulerProgress(state.schedulerState, event.payload);
-  } else if (event.type === "quota.updated") {
+  } else if (can("account.quota.read") && event.type === "quota.updated") {
     state.credits = event.payload.credits;
   }
   if (event.type === "toast") {
@@ -299,6 +314,7 @@ watch(
 );
 
 export const appStore = {
+  can,
   refreshAgentLogSessions,
   logSession,
   state,
@@ -307,17 +323,23 @@ export const appStore = {
     state.authRequired = false;
     try {
       const data = await requestJson<BootstrapResponse>("GET", "/api/bootstrap");
-      state.classes = data.classes;
-      defaultClassId = data.classes[0]?.class_id ?? "";
-      agentEnabled = data.plugins.includes("agent");
-      state.schedulerState = data.scheduler;
-      state.user = data.user ?? null;
-      loadRecentClasses(state.user?.id ?? "");
-      state.credits = data.credits ?? { stt: 0, llm: 0 };
+      if (!data.permissions.includes("account.login")) {
+        this.clearSession();
+        return null;
+      }
+      state.permissions = new Set(data.permissions);
+      state.plugins = data.plugins;
+      state.classes = can("input.course.read") ? data.classes : [];
+      defaultClassId = state.classes[0]?.class_id ?? "";
+      agentEnabled = data.plugins.includes("agent") && can("agent.log.read");
+      state.schedulerState = can("scheduler.state.read") ? data.scheduler : emptyScheduler();
+      state.user = data.user;
+      if (can("input.course.read") && can("input.media.read")) loadRecentClasses(data.user.id);
+      state.credits = can("account.quota.read") ? (data.credits ?? null) : null;
       state.authenticated = true;
       return data;
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
         if (!state.authRequired) this.clearSession();
         return null;
       }
@@ -352,10 +374,27 @@ export const appStore = {
     history.replaceState(null, "", url);
     this.clearSession();
   },
+  resetWorkspace(): void {
+    this.disposeNavigation();
+    cancelSessionRequests();
+    clearRegistrations();
+    state.agentLogSessions = [];
+    state.openPages = [];
+    state.activePageId = "";
+    state.selectedClassId = "";
+    state.selectedCourseId = "";
+  },
+  retryConnection() {
+    WsClient.scheduleReconnect();
+  },
   clearSession(authRequired = true): void {
     this.disconnectWebSocket();
     this.disposeNavigation();
     cancelSessionRequests();
+    state.permissions.clear();
+    state.plugins = [];
+    allowedKinds = [];
+    clearRegistrations();
     agentEnabled = false;
     indexRequest = undefined;
     indexChanged = false;
@@ -366,7 +405,7 @@ export const appStore = {
     state.paletteOpen = false;
     state.toasts = [];
     state.user = null;
-    state.credits = { stt: 0, llm: 0 };
+    state.credits = null;
     state.schedulerState = emptyScheduler();
     state.openPages = [];
     state.activePageId = "";
@@ -376,7 +415,7 @@ export const appStore = {
     state.authRequired = authRequired;
   },
   async refreshQuota(): Promise<void> {
-    if (!state.authenticated) return;
+    if (!can("account.quota.read")) return;
     try {
       state.credits = await requestJson<CreditBalances>("GET", "/api/quota");
     } catch {
@@ -385,18 +424,10 @@ export const appStore = {
   },
   connectWebSocket(onAccountChange: () => void): void {
     if (ws) return;
-    ws = new WsClient(
-      (connected) => {
-        state.connected = connected;
-        if (connected) void refreshAgentLogSessions();
-      },
-      (userId) => {
-        if (userId === state.user?.id) return true;
-        this.clearSession(false);
-        onAccountChange();
-        return false;
-      },
-    );
+    ws = new WsClient((connected) => {
+      state.connected = connected;
+      if (connected) void refreshAgentLogSessions();
+    }, onAccountChange);
     ws.subscribe(handleWs);
     ws.connect();
   },
@@ -406,6 +437,7 @@ export const appStore = {
   },
   initializeNavigation(kinds: readonly string[]): void {
     this.disposeNavigation();
+    allowedKinds = kinds;
     restoreNavigation = () => {
       restoringNavigation = true;
       const owner = history.state?.userId;
@@ -419,9 +451,10 @@ export const appStore = {
       } catch {
         /* Ignore malformed navigation data. */
       }
-      const restored = value.filter(
+      const restored = (Array.isArray(value) ? value : []).filter(
         (page) =>
-          kinds.includes(page.kind) &&
+          page?.props &&
+          allowedPage(page) &&
           (page.kind !== "agent-log" || (page.props?.sessionId && page.props.agentId)),
       );
       state.openPages = restored.map((page) =>
@@ -433,11 +466,15 @@ export const appStore = {
       state.activePageId =
         restored.find((page) => page.id === active)?.id ?? restored.at(-1)?.id ?? "";
       restoreSelection(params);
-      if (owner !== state.user?.id) {
+      const clean =
+        (owner && owner !== state.user?.id) ||
+        restored.length !== value?.length ||
+        (active && active !== state.activePageId);
+      if (clean || owner !== state.user?.id) {
         history.replaceState(
           { userId: state.user?.id },
           "",
-          owner ? navigationUrl() : location.href,
+          clean ? navigationUrl() : location.href,
         );
       }
       queueMicrotask(() => {
@@ -471,6 +508,7 @@ export const appStore = {
     state.selectedCourseId = courseId;
   },
   openPage(page: OpenPage): void {
+    if (!allowedPage(page)) return;
     const existing = state.openPages.findIndex((candidate) => candidate.id === page.id);
     if (existing >= 0) state.openPages.splice(existing, 1, page);
     else state.openPages.push(page);

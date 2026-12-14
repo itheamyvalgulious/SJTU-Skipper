@@ -19,6 +19,7 @@ from core.context import (
 )
 from core.lecture import source_id
 from core.media import SourceKind
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import Scope
 from core.settings_spec import SettingsSpec, SettingType
@@ -92,6 +93,13 @@ class InputService:
 
 class InputPlugin(Plugin):
     id = "input"
+    permissions = (
+        PermissionSpec("input.course.read", "查看课程和课次", Decision.ALLOW),
+        PermissionSpec("input.course.refresh", "刷新课程", Decision.ALLOW),
+        PermissionSpec("input.media.read", "查看课程媒体", Decision.ALLOW),
+        PermissionSpec("input.recording.upload", "上传录像", Decision.ALLOW),
+        PermissionSpec("input.course.delete", "删除课程", Decision.ALLOW),
+    )
     requires = ("settings",)
     provides = ("input",)
 
@@ -238,7 +246,36 @@ class InputPlugin(Plugin):
                 item.get("course_id") == default_node["course_id"] for item in tree
             ):
                 tree.append(default_node)
+        if not self._ctx.can("input.media.read"):
+            tree = [
+                {
+                    **node,
+                    "children": [
+                        self._summary_child(child) for child in node["children"]
+                    ],
+                }
+                for node in tree
+            ]
         return {"tree": tree, "classes": self.get_classes(), "errors": errors}
+
+    @staticmethod
+    def _summary_child(child):
+        action = child["action"]
+        value = action["value"]
+        summary = {
+            key: value[key]
+            for key in (
+                "id",
+                "kind",
+                "course",
+                "name",
+                "label",
+                "class_begin",
+                "class_end",
+            )
+            if key in value
+        }
+        return {**child, "action": {**action, "value": summary}}
 
     def get_classes(self):
         uid = require_user_id()
@@ -430,6 +467,21 @@ class InputPlugin(Plugin):
         return meta
 
     def get_class(self, class_id, *, resolve_media=True):
+        if not self._ctx.can("input.media.read"):
+            meta = self._class_metadata(class_id, load=False)
+            return {
+                key: meta[key]
+                for key in (
+                    "class_id",
+                    "title",
+                    "course_id",
+                    "source_kind",
+                    "kind",
+                    "mode",
+                    "duration",
+                )
+                if key in meta
+            }
         meta = self._class_metadata(class_id, load=resolve_media)
         return self._resolve_media(meta) if resolve_media else meta
 
@@ -595,7 +647,7 @@ class InputPlugin(Plugin):
         """Return a local main recording without resolving or downloading media."""
         if type(video_number) is not int or video_number < 1:
             raise ValueError("Invalid video number")
-        meta = self.get_class(class_id, resolve_media=False)
+        meta = self._class_metadata(class_id, load=False)
         if meta.get("mode") == "live":
             if video_number != 1:
                 raise ValueError("Live classes have only one recording")

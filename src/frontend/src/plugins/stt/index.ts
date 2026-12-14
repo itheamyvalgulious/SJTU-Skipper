@@ -7,6 +7,7 @@ const plugin: FrontendPlugin = {
   id: "stt",
   setup(context) {
     context.registerPage({
+      permissions: ["stt.transcript.read"],
       id: "stt-debug",
       title: "STT 调试",
       icon: AudioLines,
@@ -14,6 +15,7 @@ const plugin: FrontendPlugin = {
       menu: "debug",
     });
     context.registerCommand({
+      permissions: ["stt.transcript.read"],
       id: "stt.debug",
       title: "打开 STT 调试",
       icon: AudioLines,

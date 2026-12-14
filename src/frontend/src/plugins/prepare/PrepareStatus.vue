@@ -12,7 +12,7 @@ const prepare = computed(() =>
 </script>
 
 <template>
-  <section v-if="prepare">
+  <section v-if="appStore.can('scheduler.state.read') && prepare">
     <PrepareProgress :phase="prepare" />
     <p
       v-for="step in prepare.groups.flatMap((group) => group.steps).filter((step) => step.error)"

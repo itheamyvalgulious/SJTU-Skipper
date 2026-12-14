@@ -142,7 +142,7 @@ watch(log, async () => {
   if (followOutput && entries.value) entries.value.scrollTop = entries.value.scrollHeight;
 });
 watch(selectedAgentId, async () => {
-  submission++;
+  ++submission;
   message.value = "";
   busy.value = false;
   sendError.value = "";
@@ -158,8 +158,8 @@ function onMessageKeydown(event: KeyboardEvent): void {
 let request = 0;
 let submission = 0;
 function clearSession() {
-  request++;
-  submission++;
+  ++request;
+  ++submission;
   log.value = undefined;
   message.value = "";
   busy.value = false;
@@ -168,6 +168,7 @@ function clearSession() {
   followOutput = true;
 }
 async function refresh() {
+  if (!appStore.can("agent.log.read")) return;
   const id = props.sessionId;
   const sequence = ++request;
   try {
@@ -185,6 +186,7 @@ async function refresh() {
   }
 }
 async function sendMessage() {
+  if (!appStore.can("agent.log.read") || !appStore.can("agent.message.send")) return;
   const recipient = selectedAgent.value;
   if (!recipient?.can_message || !message.value.trim() || busy.value) return;
   const id = props.sessionId;
@@ -237,7 +239,11 @@ watch(
 );
 </script>
 <template>
-  <section class="agent-log" :class="{ inline: props.inline }">
+  <section
+    v-if="appStore.can('agent.log.read')"
+    class="agent-log"
+    :class="{ inline: props.inline }"
+  >
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <p v-if="sendError" role="alert" class="error">{{ sendError }}</p>
     <header class="agent-toolbar">
@@ -344,7 +350,7 @@ watch(
       <p v-if="!selectedAgent" class="empty-state">暂无所选 Agent 的日志．</p>
     </section>
     <form
-      v-if="selectedAgent?.can_message"
+      v-if="appStore.can('agent.message.send') && selectedAgent?.can_message"
       class="execution-composer"
       @submit.prevent="sendMessage"
     >

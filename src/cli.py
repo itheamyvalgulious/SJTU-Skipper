@@ -89,12 +89,13 @@ def cmd_users(args: argparse.Namespace) -> int:
             users = db.list_users()
             print(json.dumps({"users": users}, ensure_ascii=False, indent=2))
             return 0
-        if args.users_action == "set-admin":
-            user = db.find_user(args.user)
-            if user is None:
-                print(f"error: user {args.user!r} not found", file=sys.stderr)
+        if args.users_action == "set-roles":
+            roles = set(args.roles)
+            unknown = roles.difference(cfg.roles)
+            if unknown:
+                print(f"error: unknown roles: {sorted(unknown)}", file=sys.stderr)
                 return 1
-            updated = db.set_admin(user["id"], bool(args.admin))
+            updated = db.set_user_roles(args.user_id, roles)
             print(
                 json.dumps({"ok": True, "user": updated}, ensure_ascii=False, indent=2)
             )
@@ -182,17 +183,15 @@ def build_parser() -> argparse.ArgumentParser:
     users_sub = users.add_subparsers(dest="users_action", required=True)
     users_list = users_sub.add_parser("list", help="list all users and credit balances")
     users_list.set_defaults(func=cmd_users)
-    users_admin = users_sub.add_parser(
-        "set-admin", help="grant or revoke admin privilege"
+    assign = users_sub.add_parser(
+        "set-roles",
+        help="stop the server first; replace all roles or omit roles to clear",
     )
-    users_admin.add_argument("user", help="user_id, canvas_user_id, or login_id")
-    users_admin.add_argument(
-        "--admin",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="enable or disable admin role",
+    assign.add_argument(
+        "user_id", metavar="USER_ID", help="internal ID from users list"
     )
-    users_admin.set_defaults(func=cmd_users)
+    assign.add_argument("roles", metavar="ROLE", nargs="*")
+    assign.set_defaults(func=cmd_users)
 
     quota = sub.add_parser("quota", help="manage two-bucket (stt, llm) user credits")
     _add_common(quota)

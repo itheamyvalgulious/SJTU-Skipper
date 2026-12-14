@@ -11,6 +11,7 @@ const classId = computed(() => appStore.state.selectedClassId);
 const feed = ref<VlmFeedResponse>({ class_id: "", entries: [], items: [] });
 const error = ref("");
 async function refresh() {
+  if (!appStore.can("vlm.board.read")) return;
   const requestedClassId = classId.value;
   if (!classId.value) {
     feed.value = { class_id: "", entries: [], items: [] };
@@ -44,7 +45,7 @@ function imageUrl(entry: BoardEntry): string | null {
 watch(classId, schedule, { immediate: true });
 </script>
 <template>
-  <main class="debug-page">
+  <main v-if="appStore.can('vlm.board.read')" class="debug-page">
     <h1>VLM 调试</h1>
     <AppButton
       variant="secondary"

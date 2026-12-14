@@ -8,6 +8,7 @@ import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
 import VideoPlayer from "../../components/VideoPlayer.vue";
 import { classPanels } from "../../core/pluginRegistry";
+import { appStore } from "../../stores/app";
 
 const loading = ref(false);
 const view = ref("main");
@@ -56,6 +57,7 @@ const live = computed(() =>
   [media.value?.kind, media.value?.source_kind, media.value?.mode].includes("live"),
 );
 async function refresh(): Promise<void> {
+  if (!appStore.can("input.course.read") || !appStore.can("input.media.read")) return;
   const id = props.classId;
   const request = ++requestId;
   loading.value = true;
@@ -89,7 +91,10 @@ watch(
 );
 </script>
 <template>
-  <main class="class-player">
+  <main
+    v-if="appStore.can('input.course.read') && appStore.can('input.media.read')"
+    class="class-player"
+  >
     <header>
       <h1>{{ media?.title || "课次播放" }}</h1>
       <AppButton

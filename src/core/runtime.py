@@ -23,6 +23,7 @@ from .context import get_current_user_id
 from .db import CentralDB
 from .events import Clock, EventBus
 from .meta import MetaRegistry
+from .permissions import PermissionService
 from .plugin import Plugin, PluginContext, PluginManager, resolve_plugin_spec
 from .quota import QuotaService
 from .services import ServiceRegistry
@@ -106,6 +107,7 @@ class Runtime:
         central_db: CentralDB,
         quota: QuotaService,
         auth: AuthService,
+        permissions: PermissionService,
     ) -> None:
         self.config = config
         self.bus = bus
@@ -118,6 +120,7 @@ class Runtime:
         self.central_db = central_db
         self.quota = quota
         self.auth = auth
+        self.permissions = permissions
         self._lock = threading.RLock()
         self._started = False
         self._db_closed = False
@@ -147,6 +150,7 @@ class Runtime:
                 self.scheduler.start()
             except Exception:
                 self.scheduler.stop()
+                self.plugins.teardown()
                 self.clock.stop()
                 self.bus.stop()
                 raise
@@ -200,7 +204,7 @@ class Runtime:
                 "plugins_loaded": self.plugins.loaded,
                 "services": self.services.snapshot(),
             },
-            "scheduler": self.scheduler.snapshot().model_dump(),
+            "scheduler": self.scheduler.global_snapshot().model_dump(),
         }
 
 
@@ -245,8 +249,10 @@ def build_runtime(
             dev_mode=config.email_dev_mode,
         )
     )
+    permissions = PermissionService(config, central_db, bus)
     auth = AuthService(
         central_db,
+        permissions=permissions,
         verifier=canvas_verifier,
         session_ttl_seconds=config.session_ttl_seconds,
         initial_stt_credits=config.initial_stt_credits,
@@ -257,8 +263,6 @@ def build_runtime(
         email_code_ttl_seconds=config.email_code_ttl_seconds,
         email_resend_cooldown_seconds=config.email_resend_cooldown_seconds,
         email_max_attempts=config.email_max_attempts,
-        admin_username=config.admin_username,
-        admin_password=config.admin_password,
     )
     services.register("auth", auth, plugin_id="<injected>")
 
@@ -321,7 +325,7 @@ def build_runtime(
 
     def update_pool(event):
         key = event.get("key", "")
-        uid = event.get("user_id") or get_current_user_id(default=None)
+        uid = event.get("user_id") or get_current_user_id()
         if key.startswith("pool."):
             scheduler.set_pool_limit(key.removeprefix("pool."), int(event.get("new")))
         if uid:
@@ -348,6 +352,7 @@ def build_runtime(
         services=services,
         meta=meta,
         context_factory=context_factory,
+        permissions=permissions,
         scheduler=scheduler,
     )
     runtime = Runtime(
@@ -362,6 +367,7 @@ def build_runtime(
         central_db=central_db,
         quota=quota,
         auth=auth,
+        permissions=permissions,
     )
     scheduler.runtime = runtime
     if plugins:

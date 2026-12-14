@@ -7,6 +7,7 @@ const plugin: FrontendPlugin = {
   id: "learning",
   setup(context) {
     context.registerPage({
+      permissions: ["learning.record.read"],
       id: "learning",
       title: "学情",
       icon: GraduationCap,
@@ -14,6 +15,7 @@ const plugin: FrontendPlugin = {
       menu: "settings",
     });
     context.registerCommand({
+      permissions: ["learning.record.read"],
       id: "learning.open",
       title: "打开学情",
       icon: GraduationCap,

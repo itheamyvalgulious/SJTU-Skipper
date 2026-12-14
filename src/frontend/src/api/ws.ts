@@ -1,5 +1,4 @@
-import { ApiError, requestJson } from "./client";
-import type { AuthSessionResponse, WsEvent } from "./schemas";
+import type { WsEvent } from "./schemas";
 
 export type WsHandler = (event: WsEvent) => void;
 
@@ -11,7 +10,7 @@ export class WsClient {
   private readonly handlers = new Set<WsHandler>();
   constructor(
     private readonly onConnectionChange?: (connected: boolean) => void,
-    private readonly canReconnect?: (userId: string) => boolean,
+    private readonly refreshAccess?: () => void,
   ) {}
 
   connect(): void {
@@ -49,38 +48,35 @@ export class WsClient {
     socket.addEventListener("message", (message) => {
       if (WsClient.socket !== socket) return;
       const value: WsEvent = JSON.parse(message.data);
-      for (const client of WsClient.clients) for (const handler of client.handlers) handler(value);
+      for (const client of WsClient.clients) {
+        if (value.type === "access.updated") {
+          if (client.refreshAccess) return client.refreshAccess();
+        } else {
+          for (const handler of client.handlers) handler(value);
+        }
+      }
     });
-    socket.addEventListener("close", () => {
+    socket.addEventListener("close", (event) => {
       if (WsClient.socket !== socket) return;
       WsClient.socket = null;
       for (const client of WsClient.clients) client.onConnectionChange?.(false);
-      if (WsClient.clients.size) WsClient.scheduleReconnect();
+      if (event.code === 4403 || event.code === 4401) {
+        window.dispatchEvent(new CustomEvent("auth:unauthorized"));
+      } else if (WsClient.clients.size) WsClient.scheduleReconnect();
     });
     socket.addEventListener("error", () => socket.close());
   }
 
-  private static scheduleReconnect(): void {
+  static scheduleReconnect(): void {
     if (WsClient.reconnectTimer !== null) return;
     const delay = WsClient.retryMs;
     WsClient.retryMs = Math.min(WsClient.retryMs * 2, 30_000);
-    const timer = window.setTimeout(async () => {
-      let session: AuthSessionResponse;
-      try {
-        session = await requestJson<AuthSessionResponse>("GET", "/api/auth/me");
-      } catch (error) {
-        if (WsClient.reconnectTimer !== timer) return;
-        WsClient.reconnectTimer = null;
-        if (error instanceof ApiError && error.status === 401) return;
-        WsClient.scheduleReconnect();
-        return;
-      }
+    const timer = window.setTimeout(() => {
       if (WsClient.reconnectTimer !== timer) return;
       WsClient.reconnectTimer = null;
       for (const client of WsClient.clients) {
-        if (client.canReconnect?.(session.user.id) === false) return;
+        if (client.refreshAccess) return client.refreshAccess();
       }
-      if (WsClient.clients.size && !WsClient.socket) WsClient.open();
     }, delay);
     WsClient.reconnectTimer = timer;
   }

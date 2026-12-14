@@ -16,11 +16,11 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from config import AppConfig
 from core.agent_types import IPCMethod, RuntimeFrameType
 from core.byok import (
     assert_provider_id_allowed,
     assert_selector_allowed,
-    is_multi_user_uid,
     namespace_provider_id,
     parse_namespaced_provider,
     resolve_user_role_selector,
@@ -28,12 +28,12 @@ from core.byok import (
     validate_byok_provider_definition,
 )
 from core.context import (
-    DEFAULT_USER_ID,
-    get_current_user_id,
+    require_user_id,
     runtime_shared_dir,
     user_context,
     user_settings_path,
 )
+from core.role_config import save_section
 
 logger = logging.getLogger(__name__)
 
@@ -65,14 +65,12 @@ class RuntimeClient:
         *,
         settings=None,
         telemetry=None,
-        platform_llm: Mapping[str, Any] | None = None,
+        config: AppConfig | None = None,
     ):
         self.data_dir = Path(data_dir).resolve()
         self._settings = settings
         self._telemetry = telemetry
-        self._platform_llm_config: dict[str, Any] = (
-            deepcopy(dict(platform_llm)) if isinstance(platform_llm, Mapping) else {}
-        )
+        self._config = config or AppConfig(data_dir=self.data_dir)
         self._shared_dir: Path | None = None
         self._reader: threading.Thread | None = None
         self._process = None
@@ -81,9 +79,6 @@ class RuntimeClient:
         self._pending_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._pending: dict[str, queue.Queue] = {}
-        self._pending_users: dict[str, str] = {}
-        self._last_user_id: str | None = None
-        self._suppress_settings_persist = False
         self._reader_error: str | None = None
         self._closed = False
         self._callback_handler: Callable[[dict[str, Any]], Any] | None = None
@@ -98,33 +93,8 @@ class RuntimeClient:
             },
         }
         self._role_owners: dict[str, str] = {}
-        self._saved_role_selectors_by_user: dict[str, dict[str, str]] = {}
-        self._deferred_role_selectors: dict[str, str] = {}
-        self._registry_persistence = False
         self._roles_ready = threading.Event()
         self._roles_ready.set()
-
-    @property
-    def _saved_role_selectors(self) -> dict[str, str]:
-        return self._load_role_selectors()
-
-    @_saved_role_selectors.setter
-    def _saved_role_selectors(self, value: dict[str, str] | None) -> None:
-        uid = get_current_user_id() or DEFAULT_USER_ID
-        if value is None:
-            self._saved_role_selectors_by_user.pop(uid, None)
-        else:
-            self._saved_role_selectors_by_user[uid] = dict(value)
-
-    def _load_role_selectors(self) -> dict[str, str]:
-        uid = get_current_user_id() or DEFAULT_USER_ID
-        if uid not in self._saved_role_selectors_by_user:
-            settings = self._settings or self._settings_store(uid)
-            with user_context(uid):
-                self._saved_role_selectors_by_user[uid] = dict(
-                    settings.get("llm.roles") or {}
-                )
-        return self._saved_role_selectors_by_user[uid]
 
     @staticmethod
     def _selector_alias(pattern: str) -> tuple[str | None, str]:
@@ -207,13 +177,11 @@ class RuntimeClient:
 
     def _role_selectors(self, saved: dict[str, str]) -> dict[str, str]:
         selectors = self._registered_selectors(self._roles.values(), saved)
-        self._deferred_role_selectors = {}
         for role in self._affected_roles(selectors):
             replacement = (
                 self._default_selector(saved) if role == "default" else "@default"
             )
             selectors[role] = replacement
-            self._deferred_role_selectors[role] = replacement
         return selectors
 
     def list_roles(self) -> list[dict[str, Any]]:
@@ -235,16 +203,10 @@ class RuntimeClient:
         if self._reader_error is not None:
             raise RuntimeError(self._reader_error)
         with self._roles_lock:
-            selectors = self._role_selectors(
-                self._load_role_selectors() or _DEFAULT_PLATFORM_ROLES
-            )
+            _, platform_roles = self._load_platform_llm()
+            selectors = self._role_selectors(platform_roles)
             roles = self.list_roles()
-            self._registry_persistence = True
-        try:
-            self._raw_call(IPCMethod.ROLES_SYNC, roles=roles, selectors=selectors)
-        finally:
-            with self._roles_lock:
-                self._registry_persistence = False
+        self._raw_call(IPCMethod.ROLES_SYNC, roles=roles, selectors=selectors)
 
     def register_role(
         self,
@@ -266,13 +228,12 @@ class RuntimeClient:
             or len(set(input)) != len(input)
         ):
             raise ValueError("Role input must contain unique text or image formats")
-        with self._roles_sync_lock, user_context(DEFAULT_USER_ID):
+        with self._roles_sync_lock:
             if self._closed:
                 raise RuntimeError("Agent runtime is closed")
             with self._roles_lock:
                 if role in self._roles:
                     raise ValueError(f"Role {role!r} is already registered")
-                self._load_role_selectors()
                 self._roles[role] = {"id": role, "title": title, "input": list(input)}
                 if default_selector is not None:
                     self._roles[role]["default_selector"] = default_selector
@@ -286,7 +247,7 @@ class RuntimeClient:
                 raise
 
     def unregister_roles(self, owner: str) -> None:
-        with self._roles_sync_lock, user_context(DEFAULT_USER_ID):
+        with self._roles_sync_lock:
             with self._roles_lock:
                 removed = {
                     role: self._roles[role]
@@ -295,31 +256,15 @@ class RuntimeClient:
                 }
                 if not removed:
                     return
-                saved = self._load_role_selectors()
-                previous = {role: saved[role] for role in removed if role in saved}
-                affected = self._affected_roles(saved, removed)
-                default_selector = (
-                    self._default_selector(saved) if "default" in affected else None
-                )
                 for role in removed:
                     del self._roles[role]
                     del self._role_owners[role]
-                    saved.pop(role, None)
-                changed = {
-                    role: selector
-                    for role, selector in saved.items()
-                    if role in affected
-                }
-                for role in changed:
-                    saved[role] = default_selector if role == "default" else "@default"
             try:
                 self._sync_roles()
             except Exception:
                 with self._roles_lock:
                     self._roles.update(removed)
                     self._role_owners.update({role: owner for role in removed})
-                    saved.update(previous)
-                    saved.update(changed)
                 raise
 
     @property
@@ -335,9 +280,6 @@ class RuntimeClient:
 
     def _auth_json_path(self) -> Path:
         return self._ensure_shared_dir() / "auth.json"
-
-    def _platform_llm_path(self) -> Path:
-        return self._ensure_shared_dir() / "platform_llm.json"
 
     def _load_saved_credentials(self) -> dict[str, Any]:
         path = self._auth_json_path()
@@ -390,33 +332,12 @@ class RuntimeClient:
         return {}, {}, api_key
 
     def _load_platform_llm_record(self) -> dict[str, Any]:
-        pfile = self._platform_llm_path()
-        if pfile.is_file():
-            try:
-                raw = json.loads(pfile.read_text("utf-8"))
-                models = raw.get("models")
-                roles = raw.get("roles")
-                if isinstance(models, dict) and isinstance(
-                    models.get("providers"), dict
-                ):
-                    return {
-                        "provider_id": str(raw.get("provider_id") or "").strip(),
-                        "api_key": str(raw.get("api_key") or "").strip(),
-                        "models": deepcopy(models),
-                        "roles": dict(roles or _DEFAULT_PLATFORM_ROLES),
-                    }
-            except (OSError, ValueError):
-                pass
-        if self._platform_llm_config:
-            models, roles, api_key = self._build_platform_llm_from_config(
-                self._platform_llm_config
-            )
+        cfg = self._config.platform_llm
+        if cfg:
+            models, roles, api_key = self._build_platform_llm_from_config(cfg)
             if models:
                 return {
-                    "provider_id": str(
-                        self._platform_llm_config.get("provider_id") or "platform"
-                    ).strip()
-                    or "platform",
+                    "provider_id": str(cfg.get("provider_id") or "platform").strip(),
                     "api_key": api_key,
                     "models": models,
                     "roles": roles,
@@ -440,27 +361,23 @@ class RuntimeClient:
         provider_id: str | None = None,
         api_key: str | None = None,
     ) -> None:
-        pfile = self._platform_llm_path()
         if api_key is None or provider_id is None:
             previous = self._load_platform_llm_record()
             if api_key is None:
                 api_key = previous["api_key"]
             if provider_id is None:
                 provider_id = previous["provider_id"]
-        pfile.write_text(
-            json.dumps(
-                {
-                    "provider_id": provider_id,
-                    "api_key": api_key,
-                    "models": dict(models),
-                    "roles": dict(roles),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-        pfile.chmod(0o600)
+        provider = models["providers"][provider_id]
+        data = {
+            "provider_id": provider_id,
+            "api_key": api_key,
+            "base_url": provider["baseUrl"],
+            "api": provider["api"],
+            "models": provider["models"],
+            "roles": dict(roles),
+        }
+        save_section(self._config, "platform_llm", data)
+        self._config.platform_llm = data
 
     def get_platform_llm(self) -> dict[str, Any]:
         rec = self._load_platform_llm_record()
@@ -536,22 +453,15 @@ class RuntimeClient:
         )
         with self._byok_lock:
             merged = self._collect_all_multi_user_providers(next_models)
-            prev_suppress = self._suppress_settings_persist
-            self._suppress_settings_persist = True
-            try:
-                if next_key != rec["api_key"] or pid != rec["provider_id"]:
-                    if next_key:
-                        self._raw_call(
-                            IPCMethod.CREDENTIALS, provider=pid, key=next_key
-                        )
-                    elif pid == rec["provider_id"]:
-                        self._raw_call(IPCMethod.LOGOUT, provider=pid)
-                self._raw_call(IPCMethod.CONFIGURE, models=merged, roles=next_roles)
-            finally:
-                self._suppress_settings_persist = prev_suppress
+            if next_key != rec["api_key"] or pid != rec["provider_id"]:
+                if next_key:
+                    self._raw_call(IPCMethod.CREDENTIALS, provider=pid, key=next_key)
+                elif pid == rec["provider_id"]:
+                    self._raw_call(IPCMethod.LOGOUT, provider=pid)
+            self._raw_call(IPCMethod.CONFIGURE, models=merged, roles=next_roles)
         return self.get_platform_llm()
 
-    def _settings_store(self, uid: str | None = None):
+    def _settings_store(self, uid: str):
         from plugins.settings.store import SettingsStore
 
         return SettingsStore(user_settings_path(self.data_dir, uid))
@@ -581,7 +491,6 @@ class RuntimeClient:
                 self._settings.set_many(payload)
         else:
             self._settings_store(uid).update(payload)
-        self._saved_role_selectors_by_user[uid] = dict(roles)
 
     def _collect_all_multi_user_providers(
         self,
@@ -598,13 +507,13 @@ class RuntimeClient:
         uids: set[str] = set()
         if users_root.is_dir():
             for child in users_root.iterdir():
-                if child.is_dir() and is_multi_user_uid(child.name):
+                if child.is_dir():
                     uids.add(child.name)
-        if override_uid and is_multi_user_uid(override_uid):
+        if override_uid:
             uids.add(override_uid)
         for cred_key in saved_creds:
             parsed = parse_namespaced_provider(cred_key)
-            if parsed is not None and is_multi_user_uid(parsed[0]):
+            if parsed is not None:
                 uids.add(parsed[0])
 
         for uid in sorted(uids):
@@ -648,22 +557,12 @@ class RuntimeClient:
                 "type": "api_key",
                 "key": str(rec["api_key"]),
             }
-        with self._roles_lock, user_context(DEFAULT_USER_ID):
-            saved = self._load_role_selectors()
+        with self._roles_lock:
             bootstrap: dict[str, Any] = {
                 "credentials": creds,
                 "registered_roles": self.list_roles(),
+                "roles": self._role_selectors(platform_roles),
             }
-            effective_roles = {**platform_roles, **saved}
-            selectors = self._role_selectors(effective_roles)
-            if (
-                saved
-                or platform_roles != _DEFAULT_PLATFORM_ROLES
-                or self._deferred_role_selectors
-            ):
-                self._saved_role_selectors_by_user[DEFAULT_USER_ID] = effective_roles
-                bootstrap["roles"] = {**effective_roles, **selectors}
-            self._registry_persistence = True
         if merged_models.get("providers"):
             bootstrap["models"] = merged_models
         if self._telemetry is not None:
@@ -679,45 +578,7 @@ class RuntimeClient:
             self._raw_call(IPCMethod.TELEMETRY_CONFIGURE, **config)
 
     def _persist(self, message):
-        if "settings" in message and not self._suppress_settings_persist:
-            uid = get_current_user_id() or DEFAULT_USER_ID
-            if not is_multi_user_uid(uid):
-                if "roles" in message["settings"]:
-                    with self._roles_lock:
-                        saved = self._load_role_selectors()
-                        for role, selector in message["settings"]["roles"].items():
-                            if (
-                                self._registry_persistence
-                                and self._deferred_role_selectors.get(role) == selector
-                            ):
-                                continue
-                            saved[role] = selector
-                            self._deferred_role_selectors.pop(role, None)
-                        self._registry_persistence = False
-                raw_models = message["settings"].get("models")
-                clean_settings = deepcopy(message["settings"])
-                if isinstance(raw_models, Mapping) and isinstance(
-                    raw_models.get("providers"), Mapping
-                ):
-                    platform_providers = {
-                        k: v
-                        for k, v in raw_models["providers"].items()
-                        if parse_namespaced_provider(k) is None
-                    }
-                    clean_settings["models"] = {
-                        **dict(raw_models),
-                        "providers": platform_providers,
-                    }
-                    if platform_providers:
-                        self._save_platform_llm(
-                            clean_settings["models"],
-                            clean_settings.get("roles") or _DEFAULT_PLATFORM_ROLES,
-                        )
-                values = {f"llm.{key}": value for key, value in clean_settings.items()}
-                if self._settings is not None:
-                    self._settings.set_many(values)
-                else:
-                    self._settings_store(DEFAULT_USER_ID).update(values)
+        # Runtime settings describe the merged catalog, not a personal profile.
         if "credentials" in message:
             auth_path = self._auth_json_path()
             descriptor, name = tempfile.mkstemp(
@@ -823,12 +684,7 @@ class RuntimeClient:
             for line in process.stdout:
                 message = json.loads(line)
                 if message.get("type") == "persistence":
-                    req_uid = (
-                        self._pending_users.get(str(message.get("id", "")))
-                        or self._last_user_id
-                    )
-                    with user_context(req_uid):
-                        self._persist(message)
+                    self._persist(message)
                     continue
                 if message.get("type") == "callback":
                     threading.Thread(
@@ -838,8 +694,6 @@ class RuntimeClient:
                     ).start()
                     continue
                 message["type"] = RuntimeFrameType(message["type"])
-                with self._roles_lock:
-                    self._registry_persistence = False
                 self._roles_ready.set()
                 with self._pending_lock:
                     target = self._pending.get(str(message.get("id", "")))
@@ -879,10 +733,6 @@ class RuntimeClient:
             if self._reader_error is not None:
                 raise RuntimeError(self._reader_error)
             self._pending[request_id] = target
-            cur_uid = get_current_user_id()
-            if cur_uid:
-                self._pending_users[request_id] = cur_uid
-                self._last_user_id = cur_uid
         try:
             with self._write_lock:
                 process = self._process
@@ -907,7 +757,6 @@ class RuntimeClient:
         finally:
             with self._pending_lock:
                 self._pending.pop(request_id, None)
-                self._pending_users.pop(request_id, None)
 
     def _raw_call(self, method: IPCMethod, **params) -> dict[str, Any]:
         for message in self._raw_stream(method, **params):
@@ -1100,16 +949,11 @@ class RuntimeClient:
                 override_uid=uid,
                 override_user_models=cleaned_models,
             )
-            prev_suppress = self._suppress_settings_persist
-            self._suppress_settings_persist = True
-            try:
-                self._raw_call(
-                    IPCMethod.CONFIGURE,
-                    models=merged_models,
-                    roles=platform_roles,
-                )
-            finally:
-                self._suppress_settings_persist = prev_suppress
+            self._raw_call(
+                IPCMethod.CONFIGURE,
+                models=merged_models,
+                roles=platform_roles,
+            )
             self._write_user_llm(uid, cleaned_models, cleaned_roles)
         return self._build_user_catalog(uid)
 
@@ -1154,12 +998,12 @@ class RuntimeClient:
             params["selector"] = namespaced(selector)
 
     def stream(self, method: IPCMethod, *, on_sent=None, **params):
-        uid = str(
-            params.pop("user_id", None) or get_current_user_id() or DEFAULT_USER_ID
-        )
-        if not is_multi_user_uid(uid):
+        if method == IPCMethod.IMPORT_CREDENTIALS:
             yield from self._raw_stream(method, on_sent=on_sent, **params)
             return
+        uid = require_user_id()
+        if params.pop("user_id", uid) != uid:
+            raise PermissionError("User context mismatch")
 
         # Multi-user BYOK routing & cross-user guard
         if method in (IPCMethod.GENERATE, IPCMethod.CREATE_SESSION):
@@ -1334,16 +1178,11 @@ class RuntimeClient:
                         edit_models["providers"][clean_pid]
                     )
                 if ns_id in merged["providers"]:
-                    prev_suppress = self._suppress_settings_persist
-                    self._suppress_settings_persist = True
-                    try:
-                        self._raw_call(
-                            IPCMethod.CONFIGURE,
-                            models=merged,
-                            roles=platform_roles,
-                        )
-                    finally:
-                        self._suppress_settings_persist = prev_suppress
+                    self._raw_call(
+                        IPCMethod.CONFIGURE,
+                        models=merged,
+                        roles=platform_roles,
+                    )
             return res
 
         if method == IPCMethod.LOGOUT:

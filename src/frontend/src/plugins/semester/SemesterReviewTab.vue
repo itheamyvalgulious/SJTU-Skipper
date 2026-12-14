@@ -19,15 +19,18 @@ const autoPreparedInfo = ref("");
 const fileInput = ref<HTMLInputElement | null>(null);
 
 const semesterPhase = computed(() =>
-  appStore.state.schedulerState.phases.find(
-    (p) => phaseKind(p) === "course" && phaseId(p) === courseId.value && p.phase === "semester",
-  ),
+  !appStore.can("scheduler.state.read")
+    ? undefined
+    : appStore.state.schedulerState.phases.find(
+        (p) => phaseKind(p) === "course" && phaseId(p) === courseId.value && p.phase === "semester",
+      ),
 );
 const isRunning = computed(() =>
   Boolean(semesterPhase.value && semesterPhase.value.state !== "completed"),
 );
 
 async function refresh(): Promise<void> {
+  if (!appStore.can("semester.review.read")) return;
   if (!courseId.value) {
     materials.value = [];
     hasPublished.value = false;
@@ -39,7 +42,7 @@ async function refresh(): Promise<void> {
       `/api/courses/${encodeURIComponent(courseId.value)}/semester-review`,
     );
     if (res.course_id !== courseId.value) return;
-    materials.value = res.materials ?? [];
+    materials.value = appStore.can("semester.material.read") ? (res.materials ?? []) : [];
     hasPublished.value = Boolean(res.has_published);
     error.value = "";
   } catch (cause) {
@@ -48,6 +51,7 @@ async function refresh(): Promise<void> {
 }
 
 async function onUploadChange(ev: Event): Promise<void> {
+  if (!appStore.can("semester.material.upload")) return;
   const input = ev.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file || !courseId.value) return;
@@ -67,6 +71,7 @@ async function onUploadChange(ev: Event): Promise<void> {
 }
 
 async function removeMaterial(materialId: string): Promise<void> {
+  if (!appStore.can("semester.material.read") || !appStore.can("semester.material.delete")) return;
   if (!courseId.value) return;
   busy.value = true;
   try {
@@ -83,6 +88,7 @@ async function removeMaterial(materialId: string): Promise<void> {
 }
 
 async function startReview(): Promise<void> {
+  if (!appStore.can("semester.review.generate")) return;
   if (!courseId.value) return;
   busy.value = true;
   error.value = "";
@@ -106,6 +112,7 @@ async function startReview(): Promise<void> {
 }
 
 async function stopReview(): Promise<void> {
+  if (!appStore.can("scheduler.state.read") || !appStore.can("scheduler.phase.cancel")) return;
   if (!courseId.value) return;
   busy.value = true;
   try {
@@ -122,6 +129,7 @@ async function stopReview(): Promise<void> {
 }
 
 function openReviewDoc(): void {
+  if (!appStore.can("reader.document.read")) return;
   if (!courseId.value) return;
   appStore.openPage({
     id: `reader:course:${courseId.value}:semester`,
@@ -154,7 +162,7 @@ watch(
 </script>
 
 <template>
-  <AppPanel class="semester-tab" title="学期复习">
+  <AppPanel v-if="appStore.can('semester.review.read')" class="semester-tab" title="学期复习">
     <template #actions>
       <AppButton
         :icon="RefreshCw"
@@ -174,6 +182,7 @@ watch(
         <header class="box-head">
           <strong>复习资料（.md / .txt / .pdf）</strong>
           <input
+            v-if="appStore.can('semester.material.upload')"
             ref="fileInput"
             type="file"
             accept=".md,.txt,.pdf"
@@ -182,6 +191,7 @@ watch(
             @change="onUploadChange"
           >
           <AppButton
+            v-if="appStore.can('semester.material.upload')"
             type="button"
             variant="secondary"
             :icon="FileUp"
@@ -191,10 +201,11 @@ watch(
             上传资料
           </AppButton>
         </header>
-        <ul v-if="materials.length" class="material-list">
+        <ul v-if="appStore.can('semester.material.read') && materials.length" class="material-list">
           <li v-for="item in materials" :key="item.id" class="material-row">
             <span>{{ item.name || item.filename }}</span>
             <AppButton
+              v-if="appStore.can('semester.material.delete')"
               type="button"
               variant="text"
               :icon="Trash2"
@@ -204,10 +215,12 @@ watch(
             />
           </li>
         </ul>
-        <p v-else class="muted">暂无上传资料（可直接基于各课次笔记或转写画面汇总）．</p>
+        <p v-else-if="appStore.can('semester.material.read')" class="muted">
+          暂无上传资料（可直接基于各课次笔记或转写画面汇总）．
+        </p>
       </section>
 
-      <label class="instruction">
+      <label v-if="appStore.can('semester.review.generate')" class="instruction">
         复习重点说明
         <textarea
           v-model="instruction"
@@ -231,7 +244,7 @@ watch(
 
       <div class="actions">
         <AppButton
-          v-if="!isRunning"
+          v-if="appStore.can('semester.review.generate') && !isRunning"
           type="button"
           variant="primary"
           :icon="Play"
@@ -242,7 +255,11 @@ watch(
           {{ hasPublished ? "重新生成学期复习" : "生成学期复习" }}
         </AppButton>
         <AppButton
-          v-else
+          v-else-if="
+            appStore.can('scheduler.state.read') &&
+            appStore.can('scheduler.phase.cancel') &&
+            isRunning
+          "
           type="button"
           variant="secondary"
           :icon="Square"
@@ -252,6 +269,7 @@ watch(
           取消生成
         </AppButton>
         <AppButton
+          v-if="appStore.can('reader.document.read')"
           type="button"
           variant="secondary"
           :icon="BookOpenCheck"

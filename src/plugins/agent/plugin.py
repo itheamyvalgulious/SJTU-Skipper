@@ -33,6 +33,7 @@ from core.context import (
     validate_user_id,
 )
 from core.file_access import publication_lock
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.workspace import FileWorkspace
 
@@ -311,7 +312,7 @@ class AgentService:
         user_id: str | None = None,
     ) -> AgentSessionInfo:
         uid = validate_user_id(user_id) if user_id is not None else require_user_id()
-        if get_current_user_id(default=uid) != uid:
+        if get_current_user_id() != uid:
             raise PermissionError("Cannot create an agent session for another user")
         if isinstance(agent, str):
             with self._lock:
@@ -701,6 +702,10 @@ class AgentService:
 
 class AgentPlugin(Plugin):
     id = "agent"
+    permissions = (
+        PermissionSpec("agent.log.read", "查看智能体日志", Decision.ALLOW),
+        PermissionSpec("agent.message.send", "向智能体发送消息", Decision.ALLOW),
+    )
     requires = ("llm",)
     provides = ("agent",)
 

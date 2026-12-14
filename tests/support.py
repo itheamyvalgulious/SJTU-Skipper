@@ -181,7 +181,7 @@ def seed_authenticated_client(
     login_id: str = "student1",
     display_name: str = "Test Student",
     canvas_token: str = "test-canvas-token",
-    is_admin: bool = False,
+    roles: set[str] | None = None,
 ) -> str:
     """Seed a user and attach a login cookie for this runtime to the client."""
     from core.auth import SESSION_COOKIE_NAME
@@ -194,8 +194,9 @@ def seed_authenticated_client(
         canvas_token=canvas_token,
         initial_stt=runtime.config.initial_stt_credits,
         initial_llm=runtime.config.initial_llm_credits,
-        is_admin=is_admin,
         explicit_user_id=user_id,
     )
+    if roles is not None:
+        runtime.central_db.set_user_roles(user["id"], roles)
     client.cookies.set(SESSION_COOKIE_NAME, runtime.auth.issue_token(user["id"]))
     return str(user["id"])

@@ -2,12 +2,16 @@ import { type Component, shallowReactive } from "vue";
 
 export type SidebarSide = "left" | "right";
 
-interface ClassPanelRegistration {
+interface Registration {
+  permissions: readonly string[];
+}
+
+interface ClassPanelRegistration extends Registration {
   id: string;
   component: Component;
 }
 
-export interface TabRegistration {
+export interface TabRegistration extends Registration {
   id: string;
   title: string;
   side: SidebarSide;
@@ -15,7 +19,7 @@ export interface TabRegistration {
   component?: Component;
 }
 
-export interface PageRegistration {
+export interface PageRegistration extends Registration {
   id: string;
   title: string;
   icon: Component;
@@ -23,7 +27,7 @@ export interface PageRegistration {
   menu?: "course" | "view" | "settings" | "debug";
 }
 
-export interface CommandRegistration {
+export interface CommandRegistration extends Registration {
   id: string;
   title: string;
   icon: Component;
@@ -40,13 +44,13 @@ export interface SelectionContext {
   parentQaId?: string;
 }
 
-export interface SelectionActionRegistration {
+export interface SelectionActionRegistration extends Registration {
   id: string;
   title: string;
   run: (context: SelectionContext) => void | Promise<void>;
 }
 
-export interface SettingsSectionRegistration {
+export interface SettingsSectionRegistration extends Registration {
   id: string;
   title: string;
   component: Component;
@@ -91,26 +95,44 @@ const pluginLoaders: Record<string, () => Promise<{ default: FrontendPlugin }>> 
   preference: () => import("../plugins/preference"),
 };
 
-const context: FrontendPluginContext = {
-  registerClassPanel: (panel) => classPanels.push(panel),
-  registerTab: (tab) => tabs.push(tab),
-  registerPage: (page) => pages.push(page),
-  registerCommand: (command) => commands.push(command),
-  registerSelectionAction: (action) => selectionActions.push(action),
-  registerSettingsSection: (section) => settingsSections.push(section),
-};
+let generation = 0;
 
-export async function mountEnabledPlugins(enabledIds: readonly string[]): Promise<void> {
+export function clearRegistrations(): void {
+  ++generation;
   tabs.length = 0;
   classPanels.length = 0;
   pages.length = 0;
   commands.length = 0;
   selectionActions.length = 0;
   settingsSections.length = 0;
+}
+
+export async function mountEnabledPlugins(
+  enabledIds: readonly string[],
+  can: (permission: string) => boolean,
+): Promise<void> {
+  clearRegistrations();
+  const current = generation;
+  function register<T extends Registration>(items: T[]) {
+    return (item: T) => {
+      if (current === generation && item.permissions.length && item.permissions.every(can)) {
+        items.push(item);
+      }
+    };
+  }
+  const context: FrontendPluginContext = {
+    registerClassPanel: register(classPanels),
+    registerTab: register(tabs),
+    registerPage: register(pages),
+    registerCommand: register(commands),
+    registerSelectionAction: register(selectionActions),
+    registerSettingsSection: register(settingsSections),
+  };
   for (const id of enabledIds) {
     const load = pluginLoaders[id];
     if (!load) continue;
     const module = await load();
+    if (current !== generation) return;
     if (module.default.id !== id) throw new Error(`Frontend plugin ID mismatch: ${id}`);
     module.default.setup(context);
   }

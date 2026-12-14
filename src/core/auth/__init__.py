@@ -1,6 +1,5 @@
 from .email_sender import EmailSender, SmtpConfig, build_smtp_sender
 from .service import (
-    ADMIN_SESSION_COOKIE_NAME,
     DEFAULT_CANVAS_BASE_URL,
     SESSION_COOKIE_NAME,
     AuthError,
@@ -15,7 +14,6 @@ from .service import (
 )
 
 __all__ = [
-    "ADMIN_SESSION_COOKIE_NAME",
     "DEFAULT_CANVAS_BASE_URL",
     "SESSION_COOKIE_NAME",
     "AuthError",

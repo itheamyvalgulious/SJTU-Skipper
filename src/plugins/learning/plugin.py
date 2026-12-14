@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from core.context import require_user_id
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 
 from .embeddings import EmbeddingClient, EmbeddingError, EmbeddingSettings
@@ -57,6 +58,12 @@ class LearningService:
 
 class LearningPlugin(Plugin):
     id = "learning"
+    permissions = (
+        PermissionSpec("learning.record.read", "查看学情记录", Decision.ALLOW),
+        PermissionSpec("learning.record.write", "修改学情记录", Decision.ALLOW),
+        PermissionSpec("learning.record.delete", "删除学情记录", Decision.ALLOW),
+        PermissionSpec("learning.index.rebuild", "重建学情索引", Decision.ALLOW),
+    )
     requires = ("settings", "agent")
     optional_requires = ("ask", "notes")
     provides = ("learning",)

@@ -9,6 +9,7 @@ from config import load_config
 from core.auth import CanvasIdentity
 from core.runtime import build_runtime
 from plugins.builtin import builtin_plugins
+from tests.support import seed_authenticated_client
 
 
 def test_config_yaml_server_panel_scope_separation_and_platform_llm(
@@ -24,9 +25,6 @@ server:
   enable_notes: false
   enable_semester: false
   enable_input: true
-admin:
-  username: "srvadmin"
-  password: "strong-admin-password"
 platform_llm:
   provider_id: "platform"
   base_url: "https://models.sjtu.edu.cn/api/v1"
@@ -107,24 +105,14 @@ user_defaults:
             assert stu_client.get("/api/admin/settings").status_code == 403
             assert stu_client.get("/api/admin/platform-llm").status_code == 403
 
-            # Unauthenticated admin check returns authenticated=False
-            assert admin_client.get("/api/admin/auth/me").json() == {
-                "authenticated": False,
-                "username": None,
-            }
-
-            # Independent admin login
-            wrong = admin_client.post(
-                "/api/admin/auth/login",
-                json={"username": "srvadmin", "password": "wrong"},
+            assert admin_client.get("/api/admin/settings").status_code == 401
+            seed_authenticated_client(
+                rt,
+                admin_client,
+                user_id="manager",
+                canvas_user_id="2002",
+                roles={"root"},
             )
-            assert wrong.status_code == 401
-            ok = admin_client.post(
-                "/api/admin/auth/login",
-                json={"username": "srvadmin", "password": "strong-admin-password"},
-            )
-            assert ok.status_code == 200
-            assert ok.json() == {"ok": True, "username": "srvadmin"}
 
             # Admin reads server settings & updates scheduler pool live
             srv_get = admin_client.get("/api/admin/settings")
@@ -174,5 +162,111 @@ user_defaults:
                     admin_client.get("/api/admin/platform-llm").json()["api_key"] == key
                 )
             assert pllm["roles"]["default"] == "platform/qwen"
+            saved_cfg = load_config(config_file=cfg_file)
+            assert saved_cfg.server_settings["pool.llm"] == 24
+            assert saved_cfg.platform_llm["api_key"] == ""
+            assert saved_cfg.platform_llm["roles"] == pllm["roles"]
     finally:
         rt.stop()
+
+
+def test_role_matrix(tmp_path):
+    from copy import deepcopy
+
+    from plugins.notes import NotesPlugin
+    from plugins.reader import ReaderPlugin
+    from plugins.settings import SettingsPlugin
+    from plugins.telemetry import TelemetryPlugin
+    from tests.support import FakeLLM
+    from tests.test_integration import AgentFixture
+
+    path = tmp_path / "config.yaml"
+
+    def build():
+        cfg = load_config(config_file=path, data_dir=tmp_path / "data")
+        return build_runtime(
+            cfg,
+            llm=FakeLLM(),
+            plugins=[
+                SettingsPlugin(),
+                TelemetryPlugin(),
+                AgentFixture(),
+                ReaderPlugin(),
+                NotesPlugin(),
+            ],
+        )
+
+    rt = build()
+    app = create_app(rt)
+
+    @app.get("/api/unbound")
+    def unbound():
+        return True
+
+    with (
+        TestClient(app, base_url="https://testserver") as manager,
+        TestClient(app, base_url="https://testserver") as member,
+    ):
+        seed_authenticated_client(rt, manager, user_id="boss", roles={"root"})
+        uid = seed_authenticated_client(
+            rt, member, user_id="student", canvas_user_id="10002"
+        )
+        assert manager.get("/api/unbound").status_code == 403
+        endpoint = "/api/admin/users/" + uid
+        matrix = "/api/admin/roles"
+        assert member.get(endpoint + "/permissions").status_code == 403
+        assert manager.get("/api/admin/users/missing/permissions").status_code == 404
+        before = manager.get(matrix).json()["roles"]
+        after = deepcopy(before)
+        after["auditor"] = dict.fromkeys(before["root"], "inherit")
+        after["auditor"]["notes.generate"] = "deny"
+        body = {"before": before, "roles": after}
+        assert manager.put(matrix, json=body).status_code == 200
+        assert manager.put(matrix, json=body).status_code == 409
+
+        def assign(old, new):
+            return manager.put(endpoint + "/roles", json={"before": old, "roles": new})
+
+        roles = ["root", "user", "auditor"]
+        assert assign(["user"], roles).status_code == 200
+        assert assign(["user"], []).status_code == 409
+
+        def explain(key):
+            rows = manager.get(endpoint + "/permissions").json()["permissions"]
+            row = next(r for r in rows if r["name"] == key)
+            return row["allowed"], row["allowed_by"], row["denied_by"]
+
+        assert explain("notes.generate") == (False, ["root", "user"], ["auditor"])
+        assert member.post("/api/notes/demo/generate", json={}).status_code == 403
+        assert not rt.scheduler.user_snapshot(uid).phases
+        changed = deepcopy(after)
+        changed["auditor"]["notes.generate"] = "inherit"
+        changed["disable"]["account.login"] = "inherit"
+        assert (
+            manager.put(matrix, json={"before": after, "roles": changed}).status_code
+            == 200
+        )
+        assert explain("notes.generate") == (True, ["root", "user"], [])
+        assert assign(roles, ["auditor"]).status_code == 200
+        assert explain("notes.generate") == (False, [], [])
+        assert assign(["auditor"], ["disable", "root"]).status_code == 200
+        assert member.get("/api/auth/me").json()["permissions"] == ["account.login"]
+        assert member.get("/api/bootstrap").json()["credits"] is None
+        assert member.get("/api/quota").status_code == 403
+        assert member.get("/api/auth/me").status_code == 200
+        assert assign(["disable", "root"], []).status_code == 200
+        assert explain("account.login") == (False, [], [])
+        assert member.get("/api/auth/me").status_code == 403
+        telemetry = "/api/admin/telemetry"
+        data = manager.get(telemetry).json()
+        data.update(
+            service_name="unit", headers={"x-id": "demo"}, export_interval_seconds=9
+        )
+        assert manager.put(telemetry, json=data).json() == data
+        assert rt.services.require("telemetry").config().service_name == "unit"
+        assert not (rt.data_dir / "users" / "default").exists()
+    restarted = build()
+    with TestClient(create_app(restarted), base_url="https://testserver") as client:
+        seed_authenticated_client(restarted, client, user_id="boss")
+        assert client.get(matrix).json()["roles"] == changed
+        assert client.get(telemetry).json() == data

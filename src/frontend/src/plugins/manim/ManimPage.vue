@@ -36,6 +36,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let closed = false;
 
 async function refresh() {
+  if (!appStore.can("manim_video.lecture.read")) return;
   if (loading.value || closed) return;
   clearTimeout(timer);
   loading.value = true;
@@ -57,6 +58,7 @@ async function refresh() {
 }
 
 async function generate() {
+  if (!appStore.can("manim_video.lecture.generate")) return;
   if (!selected.value || state.value.active || submitting.value) return;
   submitting.value = true;
   try {
@@ -77,7 +79,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="manim-page">
+  <main v-if="appStore.can('manim_video.lecture.read')" class="manim-page">
     <h1>Manim 视频</h1>
     <p v-if="error" role="alert">{{ error }}</p>
     <AppFormField v-if="options.length" id="manim-lecture" label="已发布讲义">
@@ -86,7 +88,7 @@ onUnmounted(() => {
     <p v-else-if="!loading && !error">还没有已发布的知识讲义。请先在课程笔记页生成并发布讲义。</p>
     <div class="actions">
       <AppButton
-        v-if="selected"
+        v-if="appStore.can('manim_video.lecture.generate') && selected"
         type="button"
         :disabled="submitting || !!state.active"
         @click="generate"

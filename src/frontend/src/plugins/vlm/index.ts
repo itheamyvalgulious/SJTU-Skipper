@@ -7,6 +7,7 @@ const plugin: FrontendPlugin = {
   id: "vlm",
   setup(context) {
     context.registerPage({
+      permissions: ["vlm.board.read"],
       id: "vlm-debug",
       title: "VLM 调试",
       icon: ScanEye,
@@ -14,6 +15,7 @@ const plugin: FrontendPlugin = {
       menu: "debug",
     });
     context.registerCommand({
+      permissions: ["vlm.board.read"],
       id: "vlm.debug",
       title: "打开 VLM 调试",
       icon: ScanEye,

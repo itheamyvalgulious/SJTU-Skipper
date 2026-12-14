@@ -22,7 +22,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
+from config import AppConfig
 from core.context import require_user_id, validate_user_id
+from core.role_config import save_section
 from core.settings_spec import SettingsSpec
 
 logger = logging.getLogger("lecture_agent.plugins.settings")
@@ -252,8 +254,7 @@ class SettingsService:
         self,
         store: SettingsStore | UserSettingsStoreRegistry,
         *,
-        server_store: SettingsStore | None = None,
-        server_defaults: Mapping[str, Any] | None = None,
+        config: AppConfig | None = None,
         user_defaults: Mapping[str, Any] | None = None,
         emit: Callable[..., Any] | None = None,
         logger_: logging.Logger | None = None,
@@ -263,16 +264,7 @@ class SettingsService:
         self._emit = emit
         self._logger = logger_ or logger
         self._seed_env = seed_env
-        if server_store is not None:
-            self._server_store = server_store
-        elif isinstance(store, UserSettingsStoreRegistry):
-            self._server_store = SettingsStore(
-                store.users_dir.parent / "server_settings.json",
-                logger_=self._logger,
-            )
-        else:
-            self._server_store = store
-        self._server_defaults: dict[str, Any] = dict(server_defaults or {})
+        self._config = config or AppConfig()
         self._user_defaults: dict[str, Any] = dict(user_defaults or {})
         self._specs: dict[str, SettingsSpec] = {}
         self._owners: dict[str, str] = {}
@@ -284,10 +276,6 @@ class SettingsService:
         if isinstance(self._store, UserSettingsStoreRegistry):
             return self._store.store_for(user_id)
         return self._store
-
-    @property
-    def server_store(self) -> SettingsStore:
-        return self._server_store
 
     def specs(
         self, *, scope: Literal["user", "server"] | None = None
@@ -354,16 +342,11 @@ class SettingsService:
             if scope is None or spec.scope == scope
         ]
         if scope == "server":
-            if self._server_store is not self._store:
-                keys = self._server_store.keys()
-                declared.extend(key for key in keys if key not in all_specs)
             return declared
         keys = self._store.keys()
         if scope == "user":
             declared.extend(key for key in keys if key not in all_specs)
             return declared
-        if self._server_store is not self._store:
-            keys.extend(self._server_store.keys())
         return list(dict.fromkeys([*declared, *keys]))
 
     def register_section(
@@ -412,9 +395,11 @@ class SettingsService:
     def register(self, spec: SettingsSpec, *, plugin_id: str = "") -> SettingsSpec:
         if not isinstance(spec, SettingsSpec):
             raise TypeError("register() expects a SettingsSpec")
-        defaults_map = (
-            self._server_defaults if spec.scope == "server" else self._user_defaults
-        )
+        if spec.scope == "server" and spec.key in self._config.server_settings:
+            self._config.server_settings[spec.key] = spec.coerce(
+                self._config.server_settings[spec.key]
+            )
+        defaults_map = self._user_defaults if spec.scope == "user" else {}
         if spec.key in defaults_map:
             try:
                 spec = replace(spec, default=spec.coerce(defaults_map[spec.key]))
@@ -485,9 +470,7 @@ class SettingsService:
     def get(self, key: str, *, user_id: str | None = None) -> Any:
         spec = self.get_spec(key)
         if spec is not None and spec.scope == "server":
-            if self._server_store.has(key):
-                return self._server_store.get(key)
-            return spec.default
+            return self._config.server_settings.get(key, spec.default)
         store = self.store_for(user_id) if user_id is not None else self._store
         if store.has(key):
             return store.get(key)
@@ -547,19 +530,16 @@ class SettingsService:
                 delete_keys=defaults_user,
             )
         if pending_server:
-            defaults_server = {
-                key
-                for key, value in pending_server.items()
-                if key in specs and _values_equal(value, specs[key].default)
-            }
-            self._server_store.update(
-                {
-                    key: value
-                    for key, value in pending_server.items()
-                    if key not in defaults_server
-                },
-                delete_keys=defaults_server,
-            )
+            with self._lock:
+                updated = self._config.server_settings.copy()
+                for key, value in pending_server.items():
+                    if _values_equal(value, specs[key].default):
+                        updated.pop(key, None)
+                    else:
+                        updated[key] = value
+                if updated != self._config.server_settings:
+                    save_section(self._config, "server_settings", updated)
+                    self._config.server_settings = updated
 
         combined = {**pending_user, **pending_server}
         for key, new in combined.items():
@@ -572,12 +552,9 @@ class SettingsService:
     def reset(self, key: str) -> Any:
         old = self.get(key)
         spec = self.get_spec(key)
-        store = (
-            self._server_store
-            if spec is not None and spec.scope == "server"
-            else self._store
-        )
-        existed = store.delete(key)
+        if spec is not None and spec.scope == "server":
+            return self.set(key, spec.default)
+        existed = self._store.delete(key)
         new = self.get(key)
         if existed or old != new:
             self._emit_changed(key, old, new)

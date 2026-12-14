@@ -11,6 +11,7 @@ const classId = computed(() => appStore.state.selectedClassId);
 const feed = ref<SttFeedResponse>({ class_id: "", entries: [], items: [] });
 const error = ref("");
 async function refresh() {
+  if (!appStore.can("stt.transcript.read")) return;
   const requestedClassId = classId.value;
   if (!classId.value) {
     feed.value = { class_id: "", entries: [], items: [] };
@@ -37,7 +38,7 @@ const { schedule } = useViewUpdates(
 watch(classId, schedule, { immediate: true });
 </script>
 <template>
-  <main class="debug-page">
+  <main v-if="appStore.can('stt.transcript.read')" class="debug-page">
     <h1>STT 调试</h1>
     <AppButton
       variant="secondary"

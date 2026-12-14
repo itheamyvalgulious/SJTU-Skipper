@@ -4,6 +4,7 @@ import math
 import threading
 
 from core.context import require_user_id, user_context
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import StepGroupSpec, StepSpec
 from core.settings_spec import SettingsSpec, SettingType
@@ -40,6 +41,10 @@ def intervals(duration, seconds):
 
 class PreparePlugin(Plugin):
     id = "prepare"
+    permissions = (
+        PermissionSpec("prepare.source.add", "添加远程录像", Decision.ALLOW),
+        PermissionSpec("prepare.run", "预处理课次", Decision.ALLOW),
+    )
     requires = ("input", "settings")
     optional_requires = ("stt", "vlm", "notes")
     provides = ("prepare",)
@@ -97,6 +102,10 @@ class PrepareService:
     def _initialized_phase(self, record):
         if record.meta["auto_note"] and self._ctx.service("notes") is not None:
             with user_context(record.user_id):
+                if not (
+                    self._ctx.can("account.login") and self._ctx.can("notes.generate")
+                ):
+                    return
                 self._ctx.require("notes").generate(record.class_id)
 
     def _restore_phase(self, record):
@@ -106,7 +115,7 @@ class PrepareService:
             self._live_groups
             if record.meta["mode"] == "live"
             else self._recording_groups
-        )(record.meta, stt, vlm)
+        )({**record.meta, "user_id": record.user_id}, stt, vlm)
 
     def start_class(self, class_id: str, auto_note: bool = True):
         meta = self._input.get_class(class_id, resolve_media=False)
@@ -139,7 +148,11 @@ class PrepareService:
             for name in ("stt", "vlm")
             if (service := self._ctx.service(name)) is not None and service.enabled()
         ]
-        meta["chunks_enabled"] = self._ctx.service("notes") is not None and bool(
+        can_note = self._ctx.service("notes") is not None and self._ctx.can(
+            "notes.generate"
+        )
+        meta["auto_note"] = can_note and meta["auto_note"]
+        meta["chunks_enabled"] = can_note and bool(
             self._settings.get("notes.chunks_enabled")
         )
         if "vlm" in meta["services"]:

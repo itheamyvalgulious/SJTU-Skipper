@@ -5,6 +5,7 @@ const plugin: FrontendPlugin = {
   id: "semester",
   setup(context) {
     context.registerTab({
+      permissions: ["semester.review.read"],
       id: "semester",
       title: "学期复习",
       side: "left",

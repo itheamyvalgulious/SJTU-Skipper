@@ -3,8 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from config import load_config
+from config import AppConfig
 from core.agent_types import IPCMethod
+from core.context import user_context
 from core.runtime import build_runtime
 from plugins.settings import SettingsPlugin
 
@@ -25,7 +26,9 @@ REGISTERED_ROLES = [
 class ConfigurationRuntime:
     """In-memory stand-in for the Bun runtime's configuration surface."""
 
-    def __init__(self, directory: Path, *, settings=None, telemetry=None) -> None:
+    def __init__(
+        self, directory: Path, *, settings=None, telemetry=None, config=None
+    ) -> None:
         self.directory = directory
         self.calls: list[tuple[IPCMethod, dict]] = []
         self.closed = False
@@ -267,12 +270,13 @@ def catalog(tmp_path, monkeypatch):
 
     monkeypatch.setattr(llm_plugin, "RuntimeClient", ConfigurationRuntime)
     runtime = build_runtime(
-        load_config(data_dir=tmp_path),
+        AppConfig(data_dir=tmp_path),
         plugins=[SettingsPlugin(), llm_plugin.LLMPlugin()],
     )
     runtime.start()
     try:
-        yield runtime.services.require("llm")
+        with user_context("catalog-owner"):
+            yield runtime.services.require("llm")
     finally:
         runtime.stop()
 

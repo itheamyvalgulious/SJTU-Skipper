@@ -14,6 +14,7 @@ from time import monotonic
 from urllib.parse import quote
 
 from core.context import require_user_id, user_context, validate_user_id
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 
 from .lecture_video.progress import observe_stages
@@ -206,6 +207,10 @@ class ManimVideoService:
 
 class ManimVideoPlugin(Plugin):
     id = "manim-video"
+    permissions = (
+        PermissionSpec("manim_video.lecture.read", "查看讲解视频", Decision.ALLOW),
+        PermissionSpec("manim_video.lecture.generate", "生成讲解视频", Decision.ALLOW),
+    )
     requires = ("llm",)
     provides = ("manim-video",)
 

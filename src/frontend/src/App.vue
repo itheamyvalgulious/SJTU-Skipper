@@ -4,19 +4,16 @@ import CommandPalette from "./components/CommandPalette.vue";
 import LoginPage from "./components/LoginPage.vue";
 import SplitWorkspace from "./components/SplitWorkspace.vue";
 import ToastBanner from "./components/ToastBanner.vue";
-import { mountEnabledPlugins, pages, tabs } from "./core/pluginRegistry";
-import ServerAdminPage from "./plugins/admin/ServerAdminPage.vue";
+import { commands, mountEnabledPlugins, pages, tabs } from "./core/pluginRegistry";
 import { appStore } from "./stores/app";
 
-const isAdminRoute =
-  window.location.pathname === "/admin" || window.location.pathname.startsWith("/admin/");
 const ready = ref(false);
 const startupError = ref("");
 const authRequired = computed(() => appStore.state.authRequired);
-let initializing = false;
+let generation = 0;
 
 function onKeydown(event: KeyboardEvent): void {
-  if (!ready.value || authRequired.value) return;
+  if (!ready.value || authRequired.value || !commands.length) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p") {
     event.preventDefault();
     appStore.state.paletteOpen = !appStore.state.paletteOpen;
@@ -24,6 +21,7 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 function onUnauthorized(): void {
+  ++generation;
   ready.value = false;
   appStore.clearSession();
 }
@@ -31,28 +29,41 @@ function onUnauthorized(): void {
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("auth:unauthorized", onUnauthorized);
-  appStore.disconnectWebSocket();
-  appStore.disposeNavigation();
+  ++generation;
+  appStore.clearSession(false);
 });
 
-async function initialize(): Promise<void> {
-  if (initializing) return;
-  initializing = true;
+async function initialize(
+  refreshed?: Awaited<ReturnType<typeof appStore.loadBootstrap>>,
+): Promise<void> {
+  const current = ++generation;
+  if (!refreshed) appStore.clearSession(false);
+  else appStore.resetWorkspace();
   startupError.value = "";
   ready.value = false;
   try {
-    const boot = await appStore.loadBootstrap();
-    if (!boot) {
+    const boot = refreshed ?? (await appStore.loadBootstrap());
+    if (!boot || current !== generation) {
       return;
     }
-    await mountEnabledPlugins(Array.from(new Set(["scheduler", ...(boot.plugins ?? [])])));
+    appStore.connectWebSocket(async () => {
+      try {
+        const data = await appStore.loadBootstrap();
+        if (!data || current !== generation) return;
+        appStore.disconnectWebSocket();
+        await initialize(data);
+      } catch {
+        if (current === generation) appStore.retryConnection();
+      }
+    });
+    await mountEnabledPlugins([...new Set(["scheduler", ...boot.plugins])], appStore.can);
+    if (current !== generation || !appStore.state.authenticated) return;
     appStore.initializeNavigation([...pages, ...tabs].map((page) => page.id));
-    appStore.connectWebSocket(initialize);
     ready.value = true;
   } catch (error) {
+    if (current !== generation || authRequired.value) return;
+    appStore.clearSession(false);
     startupError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    initializing = false;
   }
 }
 
@@ -64,7 +75,6 @@ watch(authRequired, (required) => {
 
 onMounted(() => {
   appStore.initializeTheme();
-  if (isAdminRoute) return;
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("auth:unauthorized", onUnauthorized);
   void initialize();
@@ -72,15 +82,14 @@ onMounted(() => {
 </script>
 
 <template>
-  <ServerAdminPage v-if="isAdminRoute" />
-  <LoginPage v-else-if="authRequired" @authenticated="initialize" />
+  <LoginPage v-if="authRequired" @authenticated="initialize" />
   <SplitWorkspace v-else-if="ready" />
   <div v-else-if="startupError" class="loading" role="alert">
     <p>启动失败：{{ startupError }}</p>
-    <button type="button" @click="initialize">重新加载</button>
+    <button type="button" @click="initialize()">重新加载</button>
   </div>
   <div v-else class="loading">正在加载…</div>
-  <CommandPalette v-if="!isAdminRoute && ready && !authRequired" />
+  <CommandPalette v-if="ready && !authRequired" />
   <ToastBanner />
 </template>
 

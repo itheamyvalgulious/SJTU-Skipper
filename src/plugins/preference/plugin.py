@@ -6,6 +6,7 @@ from typing import Any, TypedDict
 
 from core.agent_extensions import AgentExtension, AgentExtensionTool
 from core.context import require_user_id
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 
 from .store import Operation, Preference, PreferenceStore, Scope
@@ -86,6 +87,11 @@ class PreferenceService:
 
 class PreferencePlugin(Plugin):
     id = "preference"
+    permissions = (
+        PermissionSpec("preference.entry.read", "查看偏好", Decision.ALLOW),
+        PermissionSpec("preference.entry.write", "修改偏好", Decision.ALLOW),
+        PermissionSpec("preference.entry.delete", "删除偏好", Decision.ALLOW),
+    )
     requires = ("agent",)
     optional_requires = ("ask", "notes", "semester")
     provides = ("preference",)

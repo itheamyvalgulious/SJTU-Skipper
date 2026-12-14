@@ -175,7 +175,7 @@ class EventBus:
     def emit(self, event_type: str | EventType, **payload: Any) -> Event:
         name = str(event_type)
         if name not in (CLOCK_TICK, EVENT_ERROR) and "user_id" not in payload:
-            uid = get_current_user_id(default=None)
+            uid = get_current_user_id()
             if uid is not None:
                 payload["user_id"] = uid
         with self._lock:

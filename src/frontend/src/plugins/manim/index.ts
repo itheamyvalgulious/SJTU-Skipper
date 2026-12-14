@@ -7,6 +7,7 @@ const plugin: FrontendPlugin = {
   id: "manim-video",
   setup(context) {
     context.registerPage({
+      permissions: ["manim_video.lecture.read"],
       id: "manim-video",
       title: "Manim 视频",
       icon: Film,
@@ -14,6 +15,7 @@ const plugin: FrontendPlugin = {
       menu: "debug",
     });
     context.registerCommand({
+      permissions: ["manim_video.lecture.read"],
       id: "manim.debug",
       title: "打开 Manim 视频",
       description: "从已发布讲义生成精简视频。",

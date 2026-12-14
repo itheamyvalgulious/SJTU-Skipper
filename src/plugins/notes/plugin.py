@@ -1,3 +1,4 @@
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin
 from core.scheduler import TaskState
 
@@ -42,6 +43,7 @@ class NotesService:
 
 class NotesPlugin(Plugin):
     id = "notes"
+    permissions = (PermissionSpec("notes.generate", "生成笔记", Decision.ALLOW),)
     requires = ("settings", "agent", "reader")
     optional_requires = ("input", "stt", "vlm", "telemetry")
     provides = ("notes",)

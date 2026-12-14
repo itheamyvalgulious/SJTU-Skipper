@@ -8,6 +8,7 @@ const plugin: FrontendPlugin = {
   id: "reader",
   setup(context) {
     context.registerPage({
+      permissions: ["reader.document.read"],
       id: "reader",
       title: "笔记",
       icon: BookOpen,
@@ -15,6 +16,7 @@ const plugin: FrontendPlugin = {
       menu: "view",
     });
     context.registerCommand({
+      permissions: ["reader.document.read"],
       id: "reader.open",
       title: "打开笔记",
       icon: BookOpen,
@@ -30,6 +32,7 @@ const plugin: FrontendPlugin = {
       },
     });
     context.registerTab({
+      permissions: ["reader.document.read"],
       id: "reader",
       title: "目录",
       side: "left",

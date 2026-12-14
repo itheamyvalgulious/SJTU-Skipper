@@ -32,8 +32,7 @@ export interface UserInfo {
   login_id: string;
   display_name: string;
   auth_mode?: "canvas" | "email";
-  is_admin: boolean;
-  status: string;
+  roles: string[];
 }
 
 export interface EmailCodeResponse {
@@ -51,7 +50,8 @@ export interface CreditBalances {
 export interface AuthSessionResponse {
   ok: boolean;
   user: UserInfo;
-  credits: CreditBalances;
+  permissions: string[];
+  credits: CreditBalances | null;
 }
 
 export interface PoolInfo {
@@ -149,7 +149,8 @@ export interface BootstrapResponse {
   plugins: string[];
   classes: ClassSummary[];
   scheduler: SchedulerState;
-  user?: UserInfo | null;
+  user: UserInfo;
+  permissions: string[];
   credits?: CreditBalances | null;
 }
 
@@ -532,6 +533,7 @@ export interface AgentMessageRequest {
 }
 
 export type WsEventType =
+  | "access.updated"
   | "scheduler.updated"
   | "scheduler.progress"
   | "agent.log.updated"

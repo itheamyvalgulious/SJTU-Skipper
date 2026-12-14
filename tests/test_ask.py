@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.context import require_user_id, user_context
 from core.scheduler import GroupChannel, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
 from plugins.ask.plugin import AskPlugin
@@ -43,6 +44,11 @@ class AnswerAgent:
 
 @pytest.fixture
 def ask_env(tmp_path):
+    with user_context("ask-user"):
+        yield from _ask_env(tmp_path)
+
+
+def _ask_env(tmp_path):
     settings, agent, llm = FakeSettings(), AnswerAgent(), FakeLLM()
     reader = ReaderPlugin()
     reader_ctx = plugin_context(tmp_path, "reader")
@@ -279,6 +285,7 @@ def test_concurrent_answers_preserve_other_answers_and_new_questions(
     groups = plugin._groups("lecture")
     third = ask("Three")
 
+    @user_context(require_user_id())
     def execute(group):
         (step,) = group.steps
         with StepWorkspace(tmp_path, "lecture", "ask", step.id) as workspace:

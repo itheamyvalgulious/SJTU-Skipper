@@ -83,11 +83,11 @@ def test_instance_identity(tmp_path: Path) -> None:
 
         db = runtime.central_db
         first = login(a, "https://a.test/")["id"]
-        db.set_admin(first, True)
+        db.set_user_roles(first, {"root"})
         db.register_scope(first, "class", "private")
         other = login(b, "https://b.test")
         assert other["id"] != first
-        assert not other["is_admin"]
+        assert other["roles"] == ["user"]
         assert not db.owns_scope(other["id"], "class", "private")
         assert db.find_user(other["canvas_user_id"]) is None
         assert login(a, "https://a.test")["id"] == first
@@ -239,34 +239,55 @@ def test_independent_device_logins(tmp_path: Path) -> None:
         _assert_ws_updates(second, login["credits"])
 
 
-def test_login_uses_current_permissions(tmp_path: Path) -> None:
-    runtime = build_runtime(
-        AppConfig(data_dir=tmp_path, admin_username="admin", admin_password="secret"),
-        plugins=[],
-        canvas_verifier=_verifier,
-    )
-    with TestClient(create_app(runtime), base_url="https://testserver") as client:
-        uid = _login(client)["user"]["id"]
+@pytest.mark.parametrize("roles", [set(), {"disable", "root"}])
+def test_login_uses_current_permissions(tmp_path: Path, roles: set[str]) -> None:
+    with _devices(AppConfig(data_dir=tmp_path)) as (runtime, client, other):
+        login = _login(client)
+        uid = login["user"]["id"]
+        assert login["user"]["roles"] == ["user"]
+        assert "admin.panel.open" not in login["permissions"]
         assert client.get("/api/admin/users").status_code == 403
-        # Independent admin credentials grant access regardless of user row flags.
-        assert (
-            client.post(
-                "/api/admin/auth/login",
-                json={"username": "admin", "password": "secret"},
-            ).status_code
-            == 200
-        )
+        assert client.get("/api/auth/me").status_code == 200
+        runtime.central_db.set_user_roles(uid, {"root"})
         assert client.get("/api/admin/users").status_code == 200
-        assert client.post("/api/admin/auth/logout").status_code == 200
+        assert client.post("/api/admin/" + "auth/login").status_code == 404
+        assert "admin.panel.open" in client.get("/api/bootstrap").json()["permissions"]
+        runtime.central_db.set_user_roles(uid, {"user"})
         assert client.get("/api/admin/users").status_code == 403
-
-        runtime.central_db.set_user_status(uid, "disabled")
-        assert client.get("/api/auth/me").status_code == 401
-        _assert_ws_denied(client)
+        _login(other)
+        runtime.central_db.set_user_roles(uid, roles)
+        for device in (client, other):
+            assert device.get("/api/auth/me").status_code == 403
+            assert SESSION_COOKIE_NAME not in device.cookies
+            _assert_ws_denied(device)
         denied = client.post(
             "/api/auth/login", json={"canvas_token": "canvas-tok-alice-secret"}
         )
         assert denied.status_code == 403
+        assert SESSION_COOKIE_NAME not in client.cookies
+        assert runtime.central_db.get_user(uid)["roles"] == sorted(roles)
+
+
+def test_revoke_connected_user(tmp_path: Path) -> None:
+    with _devices(AppConfig(data_dir=tmp_path)) as (runtime, member, manager):
+        login = _login(member)
+        uid = login["user"]["id"]
+        manager_id = _login(manager, "bob")["user"]["id"]
+        runtime.central_db.set_user_roles(manager_id, {"root"})
+        with member.websocket_connect("wss://testserver/ws") as ws:
+            assert ws.receive_json()["type"] == "scheduler.updated"
+            assert ws.receive_json()["type"] == "quota.updated"
+            response = manager.put(
+                f"/api/admin/users/{uid}/roles",
+                json={"before": ["user"], "roles": []},
+            )
+            assert response.status_code == 200
+            message = ws.receive()
+            assert message["type"] == "websocket.close"
+            assert message["code"] == 4403
+        assert member.get("/api/quota").status_code == 403
+        assert member.get("/api/auth/me").status_code == 401
+        assert manager.get("/api/admin/users").status_code == 200
 
 
 @pytest.mark.parametrize(("configured", "ttl"), [(0.5, 1), (60.5, 60)])
@@ -306,8 +327,6 @@ def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
         initial_stt_credits=100,
-        admin_username="admin",
-        admin_password="secret",
     )
     with _devices(cfg) as (runtime, first, second):
         uid = _login(first)["user"]["id"]
@@ -317,6 +336,7 @@ def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
             second.cookies[SESSION_COOKIE_NAME],
         )
         db = runtime.central_db
+        db.set_user_roles(uid, {"root", "user"})
         db.register_scope(uid, "class", "demo")
         db.adjust_credits(uid, "stt", -17, reason="usage")
         credits = db.get_balances(uid)
@@ -332,7 +352,8 @@ def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
             login = _login(client)
             assert login["user"]["id"] == uid
             assert login["credits"] == credits
-            assert client.get("/api/admin/users").status_code == 403
+            assert login["user"]["roles"] == ["root", "user"]
+            assert client.get("/api/admin/users").status_code == 200
             _assert_ws_updates(client, credits)
         assert restarted.central_db.owns_scope(uid, "class", "demo")
 

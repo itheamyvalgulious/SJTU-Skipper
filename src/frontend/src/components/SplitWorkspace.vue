@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { pages, type SidebarSide, tabs } from "../core/pluginRegistry";
+import { commands, pages, type SidebarSide, tabs } from "../core/pluginRegistry";
 import { logViewKey } from "../plugins/agent/navigation";
 import { appStore } from "../stores/app";
 import AppNavbar from "./AppNavbar.vue";
@@ -37,8 +37,8 @@ const phaseCounts = computed(() => {
   let running = 0;
   let pending = 0;
   for (const phase of appStore.state.schedulerState.phases) {
-    if (phase.state === "running") running++;
-    else if (phase.state === "pending") pending++;
+    if (phase.state === "running") ++running;
+    else if (phase.state === "pending") ++pending;
   }
   return { running, pending };
 });
@@ -119,7 +119,10 @@ onUnmounted(() => {
     <div
       ref="workspace"
       class="workspace"
-      :class="{ 'left-collapsed': collapsed.left, 'right-collapsed': collapsed.right }"
+      :class="{
+        'left-collapsed': collapsed.left || !leftTabs.length,
+        'right-collapsed': collapsed.right || !rightTabs.length,
+      }"
       :style="{ '--left-width': `${widths.left}px`, '--right-width': `${widths.right}px` }"
     >
       <button
@@ -198,7 +201,7 @@ onUnmounted(() => {
           <div v-if="!activePage" class="welcome-empty">
             <img src="/static/favicon.svg" width="56" height="56" alt="">
             <h1>未打开页面</h1>
-            <p>从左侧课程列表选择课次，或按 Ctrl+P 打开命令面板．</p>
+            <p v-if="commands.length">按 Ctrl+P 打开命令面板．</p>
           </div>
         </div>
       </main>
@@ -246,7 +249,7 @@ onUnmounted(() => {
         </div>
       </aside>
       <button
-        v-if="collapsed.left"
+        v-if="collapsed.left && leftTabs.length"
         class="sidebar-restore restore-left"
         type="button"
         aria-label="展开课程面板"
@@ -255,7 +258,7 @@ onUnmounted(() => {
         <ChevronRight :size="16" :stroke-width="1.75" aria-hidden="true" />
       </button>
       <button
-        v-if="collapsed.right"
+        v-if="collapsed.right && rightTabs.length"
         class="sidebar-restore restore-right"
         type="button"
         aria-label="展开生成面板"
@@ -267,7 +270,8 @@ onUnmounted(() => {
     <footer class="statusbar" role="status">
       <span class="connection-dot" :class="{ connected: appStore.state.connected }" />
       <span>{{ appStore.state.connected ? "已连接" : "连接中" }}</span>
-      <span>运行中 {{ phaseCounts.running }}</span><span>等待中 {{ phaseCounts.pending }}</span>
+      <span v-if="appStore.can('scheduler.state.read')">运行中 {{ phaseCounts.running }}</span
+      ><span v-if="appStore.can('scheduler.state.read')">等待中 {{ phaseCounts.pending }}</span>
       <span v-for="pool in appStore.state.schedulerState.pools" :key="pool.id"
         >{{ pool.title }} {{ pool.used }}/{{ pool.limit }}</span
       >

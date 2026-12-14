@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.context import require_user_id, user_context
 from core.scheduler import GroupChannel, PhaseWorkspace, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
 from plugins.notes.prompts import NOTE_HEADERS
@@ -13,6 +14,12 @@ from plugins.notes.prompts import NOTE_HEADERS
 
 @pytest.fixture(autouse=True)
 def progress_clock(monkeypatch):
+    with user_context("live-user"):
+        _set_progress_clock(monkeypatch)
+        yield
+
+
+def _set_progress_clock(monkeypatch):
     ticks = count(1)
     monkeypatch.setattr(
         "core.scheduler.models.time",
@@ -29,7 +36,13 @@ def publish(ctx, tmp_path, stream, end, *, text="", final=False):
             handle.write(
                 json.dumps({"start": end - 1, "end": end, "text": text}) + "\n"
             )
-    ctx.events.emit(f"{stream}.updated", class_id="lecture", end=end, final=final)
+    ctx.events.emit(
+        f"{stream}.updated",
+        user_id=require_user_id(),
+        class_id="lecture",
+        end=end,
+        final=final,
+    )
     assert ctx.events.flush()
 
 
@@ -38,7 +51,13 @@ def test_live_chunks_publish_before_eof_and_flush_tail(
 ):
     pipeline, ctx, agent, _ = note_env
     step = pipeline.live_step(
-        {"class_id": "lecture", "notes_chunk_seconds": 10}, object(), object()
+        {
+            "user_id": require_user_id(),
+            "class_id": "lecture",
+            "notes_chunk_seconds": 10,
+        },
+        object(),
+        object(),
     )
     first = threading.Event()
     ctx.events.on("reader.updated", lambda event: first.set())
@@ -98,7 +117,13 @@ def test_live_notes_reuse_published_chunks_after_restart(note_env, tmp_path):
         name: root.resolve(f"chunks/0000/{name}").read_bytes() for name in NOTE_HEADERS
     }
     step = pipeline.live_step(
-        {"class_id": "lecture", "notes_chunk_seconds": 10}, object(), None
+        {
+            "user_id": require_user_id(),
+            "class_id": "lecture",
+            "notes_chunk_seconds": 10,
+        },
+        object(),
+        None,
     )
     publish(ctx, tmp_path, "stt", 15, text="Remaining proof", final=True)
     with StepWorkspace(tmp_path, "lecture", "prepare", step.id) as workspace:
@@ -124,7 +149,13 @@ def test_live_notes_reuse_published_chunks_after_restart(note_env, tmp_path):
 def test_live_cancellation_wakes_without_flushing_incomplete_chunk(note_env, tmp_path):
     pipeline, ctx, agent, _ = note_env
     step = pipeline.live_step(
-        {"class_id": "lecture", "notes_chunk_seconds": 10}, object(), None
+        {
+            "user_id": require_user_id(),
+            "class_id": "lecture",
+            "notes_chunk_seconds": 10,
+        },
+        object(),
+        None,
     )
     cancel = CancellationEvent()
     with (
@@ -154,7 +185,13 @@ def test_live_cancellation_wakes_without_flushing_incomplete_chunk(note_env, tmp
 def test_silent_live_intervals_complete_without_agent_calls(note_env, tmp_path):
     pipeline, ctx, agent, _ = note_env
     step = pipeline.live_step(
-        {"class_id": "lecture", "notes_chunk_seconds": 10}, object(), None
+        {
+            "user_id": require_user_id(),
+            "class_id": "lecture",
+            "notes_chunk_seconds": 10,
+        },
+        object(),
+        None,
     )
     publish(ctx, tmp_path, "stt", 15, final=True)
     progress = []

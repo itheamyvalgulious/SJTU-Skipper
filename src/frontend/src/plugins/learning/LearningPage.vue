@@ -5,6 +5,7 @@ import { requestJson } from "../../api/client";
 import AppButton from "../../components/AppButton.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
+import { appStore } from "../../stores/app";
 
 interface Assessment {
   id?: number;
@@ -38,12 +39,14 @@ async function run(action: () => Promise<void>): Promise<void> {
   }
 }
 async function rebuild(): Promise<void> {
+  if (!appStore.can("learning.index.rebuild")) return;
   await run(async () => {
     await requestJson("POST", "/api/learning/rebuild");
     await search();
   });
 }
 async function search(): Promise<void> {
+  if (!appStore.can("learning.record.read")) return;
   try {
     rows.value = await requestJson<Assessment[]>(
       "GET",
@@ -55,6 +58,7 @@ async function search(): Promise<void> {
   }
 }
 async function save(): Promise<void> {
+  if (!appStore.can("learning.record.write")) return;
   await run(async () => {
     await requestJson("POST", "/api/learning", {
       topic: topic.value,
@@ -72,6 +76,7 @@ function edit(row: Assessment): void {
   evidence.value = row.evidence;
 }
 async function remove(row: Assessment): Promise<void> {
+  if (!appStore.can("learning.record.delete")) return;
   await run(async () => {
     if (row.id !== undefined) {
       await requestJson("DELETE", `/api/learning/${row.id}`);
@@ -84,8 +89,8 @@ onMounted(() => {
 });
 </script>
 <template>
-  <AppPanel class="learning-page" title="学情">
-    <form @submit.prevent="save">
+  <AppPanel v-if="appStore.can('learning.record.read')" class="learning-page" title="学情">
+    <form v-if="appStore.can('learning.record.write')" @submit.prevent="save">
       <input v-model="topic" aria-label="知识点" placeholder="知识点" required>
       <AppSelect
         v-model="level"
@@ -98,7 +103,13 @@ onMounted(() => {
       <input v-model="query" aria-label="搜索学情" placeholder="搜索知识点">
       <AppButton :icon="Search" variant="primary" type="submit">搜索</AppButton>
     </form>
-    <AppButton :icon="RefreshCw" variant="secondary" type="button" :disabled="busy" @click="rebuild"
+    <AppButton
+      v-if="appStore.can('learning.index.rebuild')"
+      :icon="RefreshCw"
+      variant="secondary"
+      type="button"
+      :disabled="busy"
+      @click="rebuild"
       >重建搜索索引</AppButton
     >
     <p v-if="!rows.length && !error">暂无学情记录．添加知识点和掌握程度后，记录会显示在这里．</p>
@@ -107,6 +118,7 @@ onMounted(() => {
       <strong>{{ row.topic }}</strong><span>{{ levelLabels[row.level] ?? row.level }}</span>
       <p>{{ row.evidence }}</p>
       <AppButton
+        v-if="appStore.can('learning.record.write')"
         :icon="Pencil"
         variant="secondary"
         type="button"
@@ -114,7 +126,13 @@ onMounted(() => {
         @click="edit(row)"
         >编辑学情</AppButton
       >
-      <AppButton :icon="Trash2" variant="danger" type="button" :disabled="busy" @click="remove(row)"
+      <AppButton
+        v-if="appStore.can('learning.record.delete')"
+        :icon="Trash2"
+        variant="danger"
+        type="button"
+        :disabled="busy"
+        @click="remove(row)"
         >删除</AppButton
       >
     </AppPanel>

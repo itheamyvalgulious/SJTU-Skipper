@@ -76,7 +76,7 @@ const selectedBefore = ref("");
 const selectedAfter = ref("");
 const selectedDoc = computed(() => documents.value.find((item) => item.key === selectedPath.value));
 const markdown = computed(() => content.value.markdown);
-const qaItems = computed(() => content.value.qa_items);
+const qaItems = computed(() => (appStore.can("ask.question.read") ? content.value.qa_items : []));
 
 const documentGroups = computed(() => groupDocuments(documents.value));
 const selectedGroup = computed(() => {
@@ -100,6 +100,8 @@ function syncNavigation(): void {
   page.title = documentTitle(doc);
 }
 async function loadDocuments(): Promise<void> {
+  if (!appStore.can("reader.document.read")) return;
+  if (effectiveScopeKind.value === "course" && !appStore.can("semester.review.read")) return;
   const requestedClassId = classId.value;
   const requestedScope = effectiveScopeKind.value;
   if (!requestedClassId) {
@@ -124,6 +126,8 @@ async function loadDocuments(): Promise<void> {
   }
 }
 async function loadContent(): Promise<void> {
+  if (!appStore.can("reader.document.read")) return;
+  if (effectiveScopeKind.value === "course" && !appStore.can("semester.review.read")) return;
   const doc = selectedDoc.value;
   if (!doc || !classId.value) {
     content.value = emptyContent();
@@ -185,6 +189,7 @@ function captureSelection(): void {
   selectedAfter.value = (afterText.textContent ?? "").slice(0, 120);
 }
 async function runAction(action: (typeof selectionActions)[number]): Promise<void> {
+  if (!appStore.can("ask.question.read") || !appStore.can("ask.question.create")) return;
   const doc = selectedDoc.value;
   if (!doc || !selectedText.value) return;
   try {
@@ -201,6 +206,7 @@ async function runAction(action: (typeof selectionActions)[number]): Promise<voi
   }
 }
 async function openAsk(event: Event): Promise<void> {
+  if (!appStore.can("ask.question.read") || !appStore.can("ask.question.create")) return;
   const detail = (event as CustomEvent<{ classId: string; targetPath: string; intensity: string }>)
     .detail;
   if (
@@ -220,6 +226,7 @@ async function openAsk(event: Event): Promise<void> {
   target.querySelector("textarea")?.focus({ preventScroll: true });
 }
 async function submitAsk(): Promise<void> {
+  if (!appStore.can("ask.question.read") || !appStore.can("ask.question.create")) return;
   if (!selectedDoc.value || !question.value.trim()) return;
   submitting.value = true;
   try {
@@ -334,7 +341,14 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="reader-page" :class="{ 'is-fullscreen': isFullscreen }">
+  <main
+    v-if="
+      (effectiveScopeKind !== 'course' || appStore.can('semester.review.read')) &&
+      appStore.can('reader.document.read')
+    "
+    class="reader-page"
+    :class="{ 'is-fullscreen': isFullscreen }"
+  >
     <header>
       <AppSelect
         :model-value="selectedGroup?.key ?? ''"
@@ -386,6 +400,7 @@ onUnmounted(() => {
         >
           <template #anchor="{ id }">
             <QaThread
+              v-if="appStore.can('ask.question.read')"
               :items="qaItems"
               :path="selectedDoc.path"
               :class-id="classId"
@@ -395,7 +410,14 @@ onUnmounted(() => {
           </template>
         </MarkdownView>
         <div
-          v-if="selectedText && selectionActions.length && !content.readonly && !asking"
+          v-if="
+            appStore.can('ask.question.read') &&
+            appStore.can('ask.question.create') &&
+            selectedText &&
+            selectionActions.length &&
+            !content.readonly &&
+            !asking
+          "
           class="selection-popover"
           role="toolbar"
         >
@@ -410,7 +432,15 @@ onUnmounted(() => {
           </button>
         </div>
       </section>
-      <Teleport v-if="asking && editorTarget" :to="editorTarget">
+      <Teleport
+        v-if="
+          appStore.can('ask.question.read') &&
+          appStore.can('ask.question.create') &&
+          asking &&
+          editorTarget
+        "
+        :to="editorTarget"
+      >
         <form class="ask-editor" @submit.prevent="submitAsk">
           <blockquote>{{ selectedText }}</blockquote>
           <label>问题<textarea v-model="question" required /></label>

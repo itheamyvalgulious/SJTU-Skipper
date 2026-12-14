@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from core.context import user_context
 from core.scheduler import SchedulerEngine, StepGroupSpec, StepSpec, TaskState
 
 
+@user_context("u-alice")
 def test_progress_uses_isolated_deltas_and_persists_at_completion(
     tmp_path, monkeypatch
 ):
@@ -79,7 +81,7 @@ def test_progress_uses_isolated_deltas_and_persists_at_completion(
         assert [kind for kind, _ in events[state_count:]] == ["progress"] * 3
         assert [update.progress.completed for update in updates] == [1, 2, 4]
         assert updates[0].model_dump(exclude_none=True) == {
-            "user_id": "default",
+            "user_id": "u-alice",
             "scope": {"kind": "class", "id": "class"},
             "class_id": "class",
             "phase": "prepare",
@@ -123,6 +125,7 @@ def test_progress_uses_isolated_deltas_and_persists_at_completion(
     )
 
 
+@user_context("u-alice")
 def test_initialization_progress_keeps_stage_checkpoints(tmp_path):
     entered, report, reported, change_stage, changed, release, completed = (
         threading.Event() for _ in range(7)
@@ -186,6 +189,7 @@ def test_initialization_progress_keeps_stage_checkpoints(tmp_path):
     assert [update.progress.completed for update in updates] == [1, 2]
 
 
+@user_context("u-alice")
 def test_cancellation_rejects_late_step_and_download_progress(tmp_path):
     entered = threading.Event()
     updates, contexts = [], []
@@ -218,6 +222,7 @@ def test_cancellation_rejects_late_step_and_download_progress(tmp_path):
     assert saved["groups"][0]["steps"][0]["meta"]["progress"]["completed"] == 1
 
 
+@user_context("u-alice")
 def test_cancelled_initialization_rejects_late_progress_and_stage(tmp_path):
     entered = threading.Event()
     updates = []

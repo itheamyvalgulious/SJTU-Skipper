@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import threading
 
+import pytest
+
+from core.context import get_current_user_id, require_user_id, user_context
 from core.events import CLOCK_TICK, EVENT_ERROR, Clock, EventBus
 
 
@@ -130,3 +133,20 @@ def test_flush_timeout_when_handler_slow() -> None:
     finally:
         release.set()
         bus.stop()
+
+
+def test_dispatch_restores_owner_and_clears_global_context() -> None:
+    bus = EventBus()
+    seen = []
+    bus.on("*", lambda event: seen.append(get_current_user_id()))
+    with user_context("u-alice"):
+        bus.emit("personal")
+        bus.emit(CLOCK_TICK)
+        with user_context(None):
+            with pytest.raises(PermissionError):
+                require_user_id()
+            bus.emit("global")
+    with user_context("u-bob"):
+        assert bus.flush()
+        assert require_user_id() == "u-bob"
+    assert seen == ["u-alice", None, None]

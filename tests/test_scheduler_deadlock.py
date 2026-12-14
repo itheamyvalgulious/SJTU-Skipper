@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from core.context import DEFAULT_USER_ID
+from core.context import user_context
 from core.scheduler import (
     PhaseDep,
     PhaseKey,
@@ -19,13 +19,14 @@ from core.scheduler import (
 
 def _dependency(class_id: str, phase: str) -> PhaseDep:
     return PhaseDep(
-        key=PhaseKey(user_id=DEFAULT_USER_ID, scope=Scope(id=class_id), phase=phase)
+        key=PhaseKey(user_id="u-alice", scope=Scope(id=class_id), phase=phase)
     )
 
 
 @pytest.mark.parametrize(
     "reason", ["quota", "missing_pool", "dependency", "factory", "runner"]
 )
+@user_context("u-alice")
 def test_no_progress_cancels_all_unfinished_and_reports_once(tmp_path, reason):
     errors = []
     reported = threading.Event()
@@ -83,11 +84,12 @@ def test_no_progress_cancels_all_unfinished_and_reports_once(tmp_path, reason):
         )
         assert path.read_text() == "preserved"
         engine.set_pool_limit("resource", 5)
-        assert errors == [DEFAULT_USER_ID]
+        assert errors == ["u-alice"]
     finally:
         engine.stop()
 
 
+@user_context("u-alice")
 def test_running_group_prevents_false_deadlock(tmp_path):
     errors = []
     engine = SchedulerEngine(
@@ -138,6 +140,7 @@ def test_running_group_prevents_false_deadlock(tmp_path):
         engine.stop()
 
 
+@user_context("u-alice")
 def test_empty_phase_completes_without_error(tmp_path):
     errors = []
     engine = SchedulerEngine(
@@ -153,6 +156,7 @@ def test_empty_phase_completes_without_error(tmp_path):
         engine.stop()
 
 
+@user_context("u-alice")
 def test_empty_prerequisite_completes_before_earlier_dependent(tmp_path):
     errors, ran = [], threading.Event()
     engine = SchedulerEngine(
@@ -173,6 +177,7 @@ def test_empty_prerequisite_completes_before_earlier_dependent(tmp_path):
         engine.stop()
 
 
+@user_context("u-alice")
 def test_dependent_created_after_cancel_does_not_run(tmp_path):
     errors, ran = [], threading.Event()
     engine = SchedulerEngine(

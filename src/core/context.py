@@ -8,7 +8,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-DEFAULT_USER_ID = "default"
 _USER_ID_RE = re.compile(r"^[A-Za-z0-9-]+$")
 
 _current_user_id: ContextVar[str | None] = ContextVar("skipper_user_id", default=None)
@@ -26,21 +25,14 @@ def validate_user_id(user_id: str) -> str:
     return value
 
 
-def get_current_user_id(*, default: str | None = DEFAULT_USER_ID) -> str | None:
-    """Return the active user_id from ContextVar, or *default* when unset."""
+def get_current_user_id() -> str | None:
+    return _current_user_id.get()
+
+
+def require_user_id() -> str:
     current = _current_user_id.get()
     if current is not None:
         return current
-    return default
-
-
-def require_user_id(*, allow_default: bool = True) -> str:
-    """Return the active user_id, raising PermissionError when required and absent."""
-    current = _current_user_id.get()
-    if current is not None:
-        return current
-    if allow_default:
-        return DEFAULT_USER_ID
     raise PermissionError("Authentication required: no user_id in current context")
 
 
@@ -93,7 +85,6 @@ def runtime_shared_dir(data_dir: Path) -> Path:
 
 
 __all__ = [
-    "DEFAULT_USER_ID",
     "get_current_user_id",
     "require_user_id",
     "runtime_shared_dir",

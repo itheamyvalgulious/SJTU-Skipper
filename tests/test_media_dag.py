@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from core.context import DEFAULT_USER_ID
+from core.context import user_context
 from core.scheduler import (
     FileSpec,
     GroupChannel,
@@ -55,6 +55,7 @@ def media_plugin(tmp_path, settings):
     return PrepareService(ctx)
 
 
+@user_context("u-alice")
 def test_independent_chunk_lengths_build_exact_overlap_dag(tmp_path, monkeypatch):
     plugin = media_plugin(
         tmp_path,
@@ -67,7 +68,7 @@ def test_independent_chunk_lengths_build_exact_overlap_dag(tmp_path, monkeypatch
         },
     )
     probe = PreparationContext(
-        DEFAULT_USER_ID, Scope(id="class"), "prepare", CancellationEvent()
+        "u-alice", Scope(id="class"), "prepare", CancellationEvent()
     )
     monkeypatch.setattr(
         probe,
@@ -137,6 +138,7 @@ def test_independent_chunk_lengths_build_exact_overlap_dag(tmp_path, monkeypatch
     assert order.index("vlm_0000") < order.index("download_0001")
 
 
+@user_context("u-alice")
 def test_vlm_reads_one_window_across_sources(tmp_path, monkeypatch):
     plugin = VLMPlugin()
     plugin._setting = FakeSettings(specs=_VLM_SETTINGS).get
@@ -161,6 +163,7 @@ def test_vlm_reads_one_window_across_sources(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
+@user_context("u-alice")
 def test_live_recording_persists_before_workspace_cleanup(
     tmp_path, monkeypatch, cancelled
 ):
@@ -194,6 +197,7 @@ def test_live_recording_persists_before_workspace_cleanup(
     )
 
 
+@user_context("u-alice")
 def test_live_process_is_killed_when_phase_is_cancelled(tmp_path, monkeypatch):
     import io
     import threading
@@ -207,7 +211,7 @@ def test_live_process_is_killed_when_phase_is_cancelled(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
     event = CancellationEvent()
     ctx = StepContext(
-        DEFAULT_USER_ID,
+        "u-alice",
         Scope(id="class"),
         "prepare",
         "ingest",
@@ -224,7 +228,7 @@ def test_live_process_is_killed_when_phase_is_cancelled(tmp_path, monkeypatch):
         assert killed.wait(2)
 
     monkeypatch.setattr(source, "_record", record)
-    thread = threading.Thread(target=source.run)
+    thread = threading.Thread(target=user_context("u-alice")(source.run))
     thread.start()
     try:
         assert started.wait(2)

@@ -13,9 +13,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .context import user_classes_dir, user_courses_dir, user_root_dir
+from .context import (
+    get_current_user_id,
+    user_classes_dir,
+    user_courses_dir,
+    user_root_dir,
+)
 from .events import EventBus
 from .meta import MetaRegistry
+from .permissions import PermissionService, PermissionSpec
 from .services import ServiceRegistry
 
 
@@ -37,6 +43,7 @@ class Plugin:
     requires: tuple[str, ...] = ()
     optional_requires: tuple[str, ...] = ()
     provides: tuple[str, ...] = ()
+    permissions: tuple[PermissionSpec, ...] = ()
 
     def setup(self, ctx: PluginContext) -> None:  # pragma: no cover - abstract
         raise NotImplementedError
@@ -135,6 +142,17 @@ class PluginContext:
     # None disables dependency checks for manually created contexts.
     allowed_dependencies: set[str] | None = None
     declared_provides: tuple[str, ...] = field(default_factory=tuple)
+    permissions: PermissionService | None = None
+
+    def can(self, permission: str) -> bool:
+        uid = get_current_user_id()
+        if uid is None or self.permissions is None:
+            return False
+        return self.permissions.can(uid, permission)
+
+    def require_permission(self, permission: str) -> None:
+        if not self.can(permission):
+            raise PermissionError(permission)
 
     def __post_init__(self) -> None:
         self.events = _scoped_events(self.events, self.plugin_id)
@@ -330,12 +348,16 @@ class PluginManager:
         meta: MetaRegistry,
         context_factory: ContextFactory,
         scheduler: Any = None,
+        permissions: PermissionService | None = None,
     ) -> None:
         self._bus = bus
         self._services = services
         self._meta = meta
         self._context_factory = context_factory
         self._scheduler = scheduler
+        self._permissions = (
+            permissions if permissions is not None else PermissionService()
+        )
         self._plugins: dict[str, Plugin] = {}
         self._origins: dict[str, str] = {}
         self._order: list[str] = []
@@ -367,6 +389,7 @@ class PluginManager:
 
     def _make_context(self, plugin: Plugin) -> PluginContext:
         ctx = self._context_factory(plugin.id)
+        ctx.permissions = self._permissions
         if ctx.allowed_dependencies is None:
             ctx.allowed_dependencies = {
                 plugin.id,
@@ -376,6 +399,11 @@ class PluginManager:
         if not ctx.declared_provides:
             ctx.declared_provides = tuple(plugin.provides)
         return ctx
+
+    def _setup(self, plugin: Plugin) -> None:
+        ctx = self._make_context(plugin)
+        self._permissions.register(plugin.id, plugin.permissions)
+        plugin.setup(ctx)
 
     @staticmethod
     def _predecessors(plugin: Plugin, plugins: dict[str, Plugin]) -> list[str]:
@@ -453,9 +481,8 @@ class PluginManager:
             self._loaded = []
         for pid in order:
             plugin = self._plugins[pid]
-            ctx = self._make_context(plugin)
             try:
-                plugin.setup(ctx)
+                self._setup(plugin)
             except Exception as exc:
                 try:
                     plugin.teardown()
@@ -511,9 +538,8 @@ class PluginManager:
             _rollback()
             raise
 
-        ctx = self._make_context(plugin)
         try:
-            plugin.setup(ctx)
+            self._setup(plugin)
         except Exception as exc:
             try:
                 plugin.teardown()
@@ -637,6 +663,7 @@ class PluginManager:
         return loaded
 
     def _cleanup_plugin(self, pid: str) -> None:
+        self._permissions.unregister(pid)
         if self._scheduler is not None:
             self._scheduler.unregister_pools(pid)
             self._scheduler.unregister_phase_factories(pid)

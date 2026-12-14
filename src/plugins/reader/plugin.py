@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from core.context import require_user_id, user_scope_dir
 from core.file_access import path_lock, publication_lock
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import PhaseRecord, Scope
 from plugins.prepare.streams import visual_only_state
@@ -49,6 +50,9 @@ class ReaderService:
 
 class ReaderPlugin(Plugin):
     id = "reader"
+    permissions = (
+        PermissionSpec("reader.document.read", "阅读笔记和草稿", Decision.ALLOW),
+    )
     requires: tuple[str, ...] = ()
     provides = ("reader",)
 
@@ -65,6 +69,8 @@ class ReaderPlugin(Plugin):
     def _list_documents(self, uid: str, scope: Scope) -> dict[str, Any]:
         root = user_scope_dir(self.ctx.data_dir, scope.kind, scope.id, uid) / "phases"
         visual_only, visual_reason = False, ""
+        if scope.kind == "course" and not self.ctx.can("semester.review.read"):
+            raise PermissionError("semester.review.read")
         if scope.kind == "class":
             visual_only, visual_reason = visual_only_state(root / "prepare")
 
@@ -227,7 +233,7 @@ class ReaderPlugin(Plugin):
                 graph_versions = self._graph_versions(resolved.parent / "tikz-graphs")
         qa_path = scope_root / "phases" / "ask" / "qa.json"
         qa_items = []
-        if qa_path.is_file():
+        if self.ctx.can("ask.question.read") and qa_path.is_file():
             with path_lock(qa_path):
                 stored = json.loads(qa_path.read_text("utf-8"))
             items = stored if isinstance(stored, list) else stored.get("items", [])

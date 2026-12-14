@@ -12,6 +12,8 @@ from typing import Any
 from websockets.exceptions import WebSocketException
 
 from core.class_material import read_log
+from core.context import user_context
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import EOF, PhaseWorkspace, StepContext
 from core.settings_spec import SettingsSpec, SettingType
@@ -302,6 +304,9 @@ class STTService:
 
 class STTPlugin(Plugin):
     id = "stt"
+    permissions = (
+        PermissionSpec("stt.transcript.read", "查看语音转写", Decision.ALLOW),
+    )
     requires = ("settings",)
     optional_requires = ("telemetry",)
     provides = ("stt",)
@@ -442,6 +447,7 @@ class STTPlugin(Plugin):
         stopped = threading.Event()
         last_activity = time.monotonic()
 
+        @user_context(ctx.user_id)
         def receive():
             nonlocal last_activity
             try:
@@ -613,7 +619,10 @@ class STTPlugin(Plugin):
             records.clear()
             self._ctx.logger.warning("STT step %s failed: %s", ctx.step_id, exc)
             self._ctx.events.emit(
-                "toast", level="error", message=f"{ctx.step_id}：{exc}"
+                "toast",
+                user_id=ctx.user_id,
+                level="error",
+                message=f"{ctx.step_id}：{exc}",
             )
             ctx.report_progress(duration, duration, "seconds")
 
@@ -636,7 +645,9 @@ class STTPlugin(Plugin):
             for record in records:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         if notify:
-            self._ctx.events.emit("stt.updated", class_id=ctx.class_id)
+            self._ctx.events.emit(
+                "stt.updated", user_id=ctx.user_id, class_id=ctx.class_id
+            )
 
     def run_stt_live(self, ctx: StepContext) -> None:
         ctx.workspace.path("transcript.jsonl").write_text("", encoding="utf-8")
@@ -662,7 +673,11 @@ class STTPlugin(Plugin):
             if not ctx.is_cancelled():
                 ctx.workspace.commit(("transcript.jsonl",))
                 self._ctx.events.emit(
-                    "stt.updated", class_id=ctx.class_id, end=0.0, final=True
+                    "stt.updated",
+                    user_id=ctx.user_id,
+                    class_id=ctx.class_id,
+                    end=0.0,
+                    final=True,
                 )
             return
 
@@ -700,7 +715,11 @@ class STTPlugin(Plugin):
                     billed += charged
             ctx.workspace.commit(("transcript.jsonl",))
             self._ctx.events.emit(
-                "stt.updated", class_id=ctx.class_id, end=end, final=False
+                "stt.updated",
+                user_id=ctx.user_id,
+                class_id=ctx.class_id,
+                end=end,
+                final=False,
             )
 
         def publish(records, *, end=None):
@@ -734,7 +753,10 @@ class STTPlugin(Plugin):
                     return
                 self._ctx.logger.warning("STT live stream failed: %s", exc)
                 self._ctx.events.emit(
-                    "toast", level="error", message=f"{ctx.step_id}：{exc}"
+                    "toast",
+                    user_id=ctx.user_id,
+                    level="error",
+                    message=f"{ctx.step_id}：{exc}",
                 )
                 if received == offset and next(audio, None) is None:
                     break
@@ -749,7 +771,11 @@ class STTPlugin(Plugin):
                 )
             ctx.workspace.commit(("transcript.jsonl",))
             self._ctx.events.emit(
-                "stt.updated", class_id=ctx.class_id, end=end, final=True
+                "stt.updated",
+                user_id=ctx.user_id,
+                class_id=ctx.class_id,
+                end=end,
+                final=True,
             )
 
     def get_feed(self, class_id: str) -> dict[str, Any]:

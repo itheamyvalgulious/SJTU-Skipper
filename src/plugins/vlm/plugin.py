@@ -15,6 +15,7 @@ from PIL import Image
 from core.agent_types import FinishReason, GenerationErrorCode, IPCMethod
 from core.class_material import read_log
 from core.media import FrameSampler
+from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.quota import QuotaExceededError
 from core.scheduler import EOF, PhaseWorkspace, StepContext
@@ -61,6 +62,7 @@ class VLMService:
 
 class VLMPlugin(Plugin):
     id = "vlm"
+    permissions = (PermissionSpec("vlm.board.read", "查看板书", Decision.ALLOW),)
     requires = ("settings", "llm")
     optional_requires = ("telemetry",)
     provides = ("vlm",)
@@ -161,7 +163,10 @@ class VLMPlugin(Plugin):
             if not ctx.is_cancelled():
                 self._ctx.logger.warning("VLM window %s-%s failed: %s", start, end, exc)
                 self._ctx.events.emit(
-                    "toast", level="error", message=f"{ctx.step_id}：{exc}"
+                    "toast",
+                    user_id=ctx.user_id,
+                    level="error",
+                    message=f"{ctx.step_id}：{exc}",
                 )
             return None
         finally:
@@ -178,7 +183,10 @@ class VLMPlugin(Plugin):
                 return None
             self._ctx.logger.warning("VLM window %s-%s failed: %s", start, end, error)
             self._ctx.events.emit(
-                "toast", level="error", message=f"{ctx.step_id}：{error}"
+                "toast",
+                user_id=ctx.user_id,
+                level="error",
+                message=f"{ctx.step_id}：{error}",
             )
             return None
         if response.get("finish_reason") == FinishReason.LENGTH:
@@ -323,7 +331,9 @@ class VLMPlugin(Plugin):
             for record in records:
                 handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         if notify:
-            self._ctx.events.emit("vlm.updated", class_id=ctx.class_id)
+            self._ctx.events.emit(
+                "vlm.updated", user_id=ctx.user_id, class_id=ctx.class_id
+            )
 
     def run_vlm_live(self, ctx: StepContext) -> None:
         ctx.workspace.path("visual.jsonl").write_text("", encoding="utf-8")
@@ -349,13 +359,21 @@ class VLMPlugin(Plugin):
             end = item["end"]
             ctx.report_progress(end, end, "seconds")
             self._ctx.events.emit(
-                "vlm.updated", class_id=ctx.class_id, end=end, final=False
+                "vlm.updated",
+                user_id=ctx.user_id,
+                class_id=ctx.class_id,
+                end=end,
+                final=False,
             )
             index += 1
         if not ctx.is_cancelled():
             ctx.workspace.commit(("visual.jsonl",))
             self._ctx.events.emit(
-                "vlm.updated", class_id=ctx.class_id, end=end, final=True
+                "vlm.updated",
+                user_id=ctx.user_id,
+                class_id=ctx.class_id,
+                end=end,
+                final=True,
             )
 
     def get_feed(self, class_id: str) -> dict[str, Any]:

@@ -7,6 +7,7 @@ const plugin: FrontendPlugin = {
   id: "preference",
   setup(context) {
     context.registerPage({
+      permissions: ["preference.entry.read"],
       id: "preference",
       title: "偏好",
       icon: SlidersHorizontal,
@@ -14,6 +15,7 @@ const plugin: FrontendPlugin = {
       menu: "settings",
     });
     context.registerCommand({
+      permissions: ["preference.entry.read"],
       id: "preference.open",
       title: "打开偏好",
       icon: SlidersHorizontal,

@@ -168,6 +168,7 @@ def test_byok_isolation_during_reconfiguration(tmp_path: Path) -> None:
             # 1. Verify data/agent/runtime/ permissions (0700) and merged models.yml + credentials.db
             runtime_dir = tmp_path / "runtime"
             assert runtime_dir.is_dir()
+            assert not (tmp_path / "users" / "default").exists()
             assert stat.S_IMODE(runtime_dir.stat().st_mode) == 0o700
             models_yml = (runtime_dir / "models.yml").read_text("utf-8")
             assert "uu-alice_sjtu:" in models_yml

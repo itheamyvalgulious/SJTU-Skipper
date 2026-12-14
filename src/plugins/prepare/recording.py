@@ -416,7 +416,9 @@ def _merge(context, recognition, downloads, vlm, stt_enabled):
             ),
             encoding="utf-8",
         )
-        context.events.emit("reader.updated", class_id=ctx.class_id)
+        context.events.emit(
+            "reader.updated", user_id=ctx.user_id, class_id=ctx.class_id
+        )
 
     return StepGroupSpec(
         "merge",

@@ -42,6 +42,7 @@ import AppSelect from "../../components/AppSelect.vue";
 import SchemaForm from "../../components/SchemaForm.vue";
 import { resolveSchema } from "../../components/schemaForm";
 import { viewActiveKey } from "../../core/viewUpdates";
+import { appStore } from "../../stores/app";
 
 type ProviderConnection = Omit<LlmProviderDefinition, "models" | "modelOverrides">;
 type ModelExtensions = Omit<LlmModelsDefinition, "providers">;
@@ -137,6 +138,7 @@ const priceLabels: Record<string, string> = {
   cacheRead: "缓存读取价格",
   cacheWrite: "缓存写入价格",
 };
+const canConfigure = computed(() => appStore.can("llm.configuration.write"));
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -243,14 +245,25 @@ let loginTimer: ReturnType<typeof setInterval> | undefined;
 function syncLoginTimer(): void {
   if (loginTimer) clearInterval(loginTimer);
   loginTimer = undefined;
-  if (active.value && catalog.value.login)
+  if (
+    active.value &&
+    appStore.can("admin.panel.open") &&
+    appStore.can("llm.opencode.manage") &&
+    catalog.value.login
+  )
     loginTimer = setInterval(() => {
       if (!busy.value) void run(load);
     }, 2000);
 }
 watch(active, (visible) => {
   syncLoginTimer();
-  if (visible && catalog.value.login) void run(load);
+  if (
+    visible &&
+    appStore.can("admin.panel.open") &&
+    appStore.can("llm.opencode.manage") &&
+    catalog.value.login
+  )
+    void run(load);
 });
 watch(providerIds, (ids) => {
   if (!ids.includes(modelProvider.value)) modelProvider.value = ids[0] ?? "";
@@ -281,6 +294,7 @@ function apply(value: LlmCatalogResponse): void {
   syncLoginTimer();
 }
 async function load(): Promise<void> {
+  if (!appStore.can("llm.catalog.read")) return;
   apply(await requestJson<LlmCatalogResponse>("GET", "/api/llm/catalog"));
 }
 async function run(action: () => Promise<void>): Promise<void> {
@@ -297,6 +311,7 @@ async function run(action: () => Promise<void>): Promise<void> {
   }
 }
 async function persist(): Promise<void> {
+  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
   apply(await requestJson<LlmCatalogResponse>("PUT", "/api/llm/configuration", draft.value));
   if (!rawChanged.value) syncRaw();
   message.value = "已保存配置．";
@@ -333,6 +348,7 @@ function setPreset(value: string): void {
     newProviderId.value = value === "opencode-go" ? "opencode-go" : "";
 }
 async function createProvider(): Promise<void> {
+  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
   const id = newProviderId.value.trim();
   if (id in draft.value.models.providers) throw new Error("提供方标识已存在．");
   const { models, ...connection } = newProvider.value;
@@ -352,6 +368,7 @@ async function createProvider(): Promise<void> {
   message.value = "已添加提供方．";
 }
 async function deleteProvider(id: string): Promise<void> {
+  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
   const providers = { ...draft.value.models.providers };
   delete providers[id];
   const next = { models: { ...draft.value.models, providers }, roles: draft.value.roles };
@@ -362,25 +379,30 @@ async function deleteProvider(id: string): Promise<void> {
   message.value = "已删除提供方．";
 }
 async function saveCredentials(id: string): Promise<void> {
+  if (!appStore.can("llm.credentials.write")) return;
   await requestJson("POST", "/api/llm/credentials", { provider: id, api_key: credentialKeys[id] });
   credentialKeys[id] = "";
   await load();
   message.value = "已保存凭据．";
 }
 async function deleteCredentials(id: string): Promise<void> {
+  if (!appStore.can("llm.credentials.write")) return;
   await requestJson("DELETE", `/api/llm/credentials/${encodeURIComponent(id)}`);
   await load();
   message.value = "已删除凭据．";
 }
 async function login(provider: string, force = false): Promise<void> {
+  if (!appStore.can("admin.panel.open") || !appStore.can("llm.opencode.manage")) return;
   await requestJson("POST", "/api/llm/opencode/login", { provider, force });
   await load();
 }
 async function cancelLogin(): Promise<void> {
+  if (!appStore.can("admin.panel.open") || !appStore.can("llm.opencode.manage")) return;
   await requestJson("DELETE", "/api/llm/opencode/login");
   await load();
 }
 async function discover(): Promise<void> {
+  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
   const id = modelProvider.value;
   const result = await requestJson<{ models: ModelDef[] }>("POST", "/api/llm/discover", {
     provider: id,
@@ -448,6 +470,7 @@ function parseObject(value: string): JsonObject {
   return result;
 }
 async function saveRaw(): Promise<void> {
+  if (!appStore.can("llm.catalog.read") || !appStore.can("llm.configuration.write")) return;
   const next = { models: parseObject(rawModels.value), roles: parseObject(rawRoles.value) };
   const value = await requestJson<LlmCatalogResponse>("PUT", "/api/llm/configuration", next);
   draft.value = clone(value.definitions);
@@ -489,7 +512,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="llm-settings" data-llm-settings>
+  <section v-if="appStore.can('llm.catalog.read')" class="llm-settings" data-llm-settings>
     <header class="section-heading">
       <h2>LLM</h2>
       <AppButton
@@ -576,7 +599,13 @@ onUnmounted(() => {
         aria-labelledby="llm-tab-providers"
         class="tab-content"
       >
-        <AppPanel v-if="catalog.login" title="等待 OpenCode 授权" data-llm-login>
+        <AppPanel
+          v-if="
+            appStore.can('admin.panel.open') && appStore.can('llm.opencode.manage') && catalog.login
+          "
+          title="等待 OpenCode 授权"
+          data-llm-login
+        >
           <a :href="catalog.login.uri" target="_blank" rel="noopener noreferrer">打开授权页面</a>
           <p>授权码：<strong data-llm-login-code>{{ catalog.login.code }}</strong></p>
           <p>{{ `有效期：${Math.max(1, Math.ceil(catalog.login.valid_for / 60))} 分钟` }}</p>
@@ -611,14 +640,14 @@ onUnmounted(() => {
                 :schema="connectionSchema"
                 :root-schema="catalog.definition_schema"
                 :model-value="providerConnection(id)"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 :path="`provider.${id}`"
                 @update:model-value="setConnection(id, $event)"
               /><AppButton
                 :icon="Save"
                 variant="primary"
                 type="submit"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-action="save-provider"
                 >保存提供方</AppButton
               >
@@ -626,6 +655,7 @@ onUnmounted(() => {
           </details>
           <form
             v-if="
+              appStore.can('llm.credentials.write') &&
               draft.models.providers[id]?.auth !== 'none' &&
               draft.models.providers[id]?.auth !== 'oauth'
             "
@@ -649,7 +679,11 @@ onUnmounted(() => {
           </form>
           <div class="actions">
             <AppButton
-              v-if="draft.models.providers[id]?.auth === 'oauth'"
+              v-if="
+                appStore.can('admin.panel.open') &&
+                appStore.can('llm.opencode.manage') &&
+                draft.models.providers[id]?.auth === 'oauth'
+              "
               :icon="LogIn"
               :disabled="busy"
               data-llm-action="login"
@@ -657,6 +691,7 @@ onUnmounted(() => {
               >关联套餐</AppButton
             ><AppButton
               v-if="
+                appStore.can('llm.credentials.write') &&
                 catalog.providers.find((provider) => provider.id === id)?.configured &&
                 draft.models.providers[id]?.auth !== 'none'
               "
@@ -667,6 +702,7 @@ onUnmounted(() => {
               @click="run(() => deleteCredentials(id))"
               >删除凭据</AppButton
             ><AppButton
+              v-if="appStore.can('llm.configuration.write')"
               :icon="Trash2"
               variant="danger"
               :disabled="busy"
@@ -676,7 +712,10 @@ onUnmounted(() => {
             >
           </div>
         </AppPanel>
-        <AppPanel title="添加提供方" data-llm-new-provider
+        <AppPanel
+          v-if="appStore.can('llm.configuration.write')"
+          title="添加提供方"
+          data-llm-new-provider
           ><form @submit.prevent="run(createProvider)">
             <AppFormField id="llm-preset" label="预设"
               ><AppSelect
@@ -686,7 +725,7 @@ onUnmounted(() => {
                   { value: 'custom', label: 'OpenAI 兼容端点' },
                   { value: 'opencode-go', label: 'OpenCode Go' },
                 ]"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-preset
                 @update:model-value="setPreset"
               /></AppFormField
@@ -696,7 +735,7 @@ onUnmounted(() => {
                 id="llm-provider-id"
                 v-model="newProviderId"
                 required
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-provider-id
               ></AppFormField
             >
@@ -704,7 +743,7 @@ onUnmounted(() => {
               :schema="providerSchema"
               :root-schema="catalog.definition_schema"
               :model-value="newProvider"
-              :disabled="busy"
+              :disabled="!canConfigure || busy"
               path="new-provider"
               @update:model-value="newProvider = $event"
             />
@@ -712,7 +751,7 @@ onUnmounted(() => {
               :icon="Plus"
               variant="primary"
               type="submit"
-              :disabled="busy"
+              :disabled="!canConfigure || busy"
               data-llm-action="create-provider"
               >添加提供方</AppButton
             >
@@ -724,13 +763,13 @@ onUnmounted(() => {
               :schema="extensionsSchema"
               :root-schema="catalog.definition_schema"
               :model-value="extensions()"
-              :disabled="busy"
+              :disabled="!canConfigure || busy"
               path="extensions"
               @update:model-value="setExtensions"
             /><AppButton
               :icon="Save"
               type="submit"
-              :disabled="busy"
+              :disabled="!canConfigure || busy"
               data-llm-action="save-extensions"
               >保存扩展参数</AppButton
             >
@@ -791,7 +830,7 @@ onUnmounted(() => {
                     :schema="modelSchema"
                     :root-schema="catalog.definition_schema"
                     :model-value="model"
-                    :disabled="busy"
+                    :disabled="!canConfigure || busy"
                     :path="`model.${id}.${index}`"
                     @update:model-value="setModel(id, index, $event)"
                   />
@@ -800,13 +839,14 @@ onUnmounted(() => {
                       :icon="Save"
                       variant="primary"
                       type="submit"
-                      :disabled="busy"
+                      :disabled="!canConfigure || busy"
                       data-llm-action="save-model"
                       >保存模型</AppButton
                     ><AppButton
                       :icon="Trash2"
                       variant="danger"
                       :disabled="
+                        !canConfigure ||
                         busy ||
                         !!rolesUsing(id, model.id).length ||
                         (draft.models.providers[id]?.models.length ?? 0) <= 1
@@ -825,14 +865,14 @@ onUnmounted(() => {
                   :schema="modelSchema"
                   :root-schema="catalog.definition_schema"
                   :model-value="newModels[id]"
-                  :disabled="busy"
+                  :disabled="!canConfigure || busy"
                   :path="`new-model.${id}`"
                   @update:model-value="$event && (newModels[id] = $event)"
                 /><AppButton
                   :icon="Plus"
                   variant="primary"
                   type="submit"
-                  :disabled="busy"
+                  :disabled="!canConfigure || busy"
                   data-llm-action="add-model"
                   >添加模型</AppButton
                 >
@@ -846,13 +886,13 @@ onUnmounted(() => {
                   :model-value="draft.models.providers[id]?.modelOverrides"
                   :required="false"
                   label="模型覆盖"
-                  :disabled="busy"
+                  :disabled="!canConfigure || busy"
                   :path="`overrides.${id}`"
                   @update:model-value="setOverrides(id, $event)"
                 /><AppButton
                   :icon="Save"
                   type="submit"
-                  :disabled="busy"
+                  :disabled="!canConfigure || busy"
                   data-llm-action="save-overrides"
                   >保存模型覆盖</AppButton
                 >
@@ -860,10 +900,12 @@ onUnmounted(() => {
             >
           </div>
         </template>
-        <AppPanel v-if="selectedProvider" title="发现端点模型"
+        <AppPanel
+          v-if="appStore.can('llm.configuration.write') && selectedProvider"
+          title="发现端点模型"
           ><AppButton
             :icon="RefreshCw"
-            :disabled="busy"
+            :disabled="!canConfigure || busy"
             data-llm-action="discover"
             @click="run(discover)"
             >检查端点模型</AppButton
@@ -890,7 +932,7 @@ onUnmounted(() => {
                   ></span
                 ><AppButton
                   :icon="Plus"
-                  :disabled="busy"
+                  :disabled="!canConfigure || busy"
                   data-llm-action="add-discovered"
                   @click="run(() => addDiscovered([model]))"
                   >添加模型</AppButton
@@ -901,7 +943,7 @@ onUnmounted(() => {
               v-if="missingModels.length"
               :icon="Plus"
               variant="primary"
-              :disabled="busy"
+              :disabled="!canConfigure || busy"
               data-llm-action="add-all-discovered"
               @click="run(() => addDiscovered(missingModels))"
               >添加全部（{{ missingModels.length }}）</AppButton
@@ -929,7 +971,7 @@ onUnmounted(() => {
                 :value="roleDrafts[role.id]?.target"
                 list="llm-role-candidates"
                 required
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 placeholder="provider/model,@role"
                 data-llm-role-target
                 @input="updateRole(role.id, 'target', ($event.target as HTMLInputElement).value)"
@@ -944,7 +986,7 @@ onUnmounted(() => {
                   ...modelOptions,
                   ...roleOptions.filter((option) => option.value !== `@${role.id}`),
                 ]"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-role-candidate
                 @update:model-value="appendCandidate(role.id, $event)"
               /></AppFormField
@@ -954,7 +996,7 @@ onUnmounted(() => {
                 :id="`llm-level-${role.id}`"
                 :model-value="roleDrafts[role.id]?.level ?? ''"
                 :options="levelOptions"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-role-level
                 @update:model-value="updateRole(role.id, 'level', $event)"
               /></AppFormField
@@ -974,7 +1016,7 @@ onUnmounted(() => {
               :icon="Save"
               variant="primary"
               type="submit"
-              :disabled="busy"
+              :disabled="!canConfigure || busy"
               data-llm-action="save-role"
               >保存角色</AppButton
             >
@@ -1007,7 +1049,7 @@ onUnmounted(() => {
                 v-model="rawModels"
                 rows="18"
                 spellcheck="false"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-raw-models
                 @input="rawChanged = true"
               /></AppFormField
@@ -1017,7 +1059,7 @@ onUnmounted(() => {
                 v-model="rawRoles"
                 rows="12"
                 spellcheck="false"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-raw-roles
                 @input="rawChanged = true"
               /></AppFormField
@@ -1027,12 +1069,12 @@ onUnmounted(() => {
                 :icon="Save"
                 variant="primary"
                 type="submit"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-action="save-raw"
                 >保存配置</AppButton
               ><AppButton
                 :icon="RefreshCw"
-                :disabled="busy"
+                :disabled="!canConfigure || busy"
                 data-llm-action="sync-raw"
                 @click="syncRaw"
                 >载入表单草稿</AppButton

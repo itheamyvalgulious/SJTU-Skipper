@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from core.context import user_context
 from core.scheduler import (
     EOF,
     FileSpec,
@@ -88,6 +89,7 @@ def test_group_channel_bounded_eof_and_cancel() -> None:
     assert got == [EOF]
 
 
+@user_context("u-alice")
 def test_workspace_clone_atomic_commit_draft_and_cleanup(tmp_path: Path) -> None:
     pw_prep = PhaseWorkspace(tmp_path, "cls1", "prepare")
     prep_file = pw_prep.resolve("stt/chunk_0.jsonl")
@@ -123,6 +125,7 @@ def test_workspace_clone_atomic_commit_draft_and_cleanup(tmp_path: Path) -> None
     assert not pw_note.resolve("scratch.txt").exists()
 
 
+@user_context("u-alice")
 def test_dag_atomic_group_pool_quotas_and_strict_phase_order(tmp_path: Path) -> None:
     engine = SchedulerEngine(tmp_path)
     engine.register_pool("test", "llm", "LLM", default_limit=2)
@@ -213,6 +216,7 @@ def test_dag_atomic_group_pool_quotas_and_strict_phase_order(tmp_path: Path) -> 
         engine.stop()
 
 
+@user_context("u-alice")
 def test_reorder_phases_cancel_and_recovery(tmp_path: Path) -> None:
     engine = SchedulerEngine(tmp_path)
     engine.register_pool("test", "llm", "LLM", default_limit=1)
@@ -314,6 +318,7 @@ def test_reorder_phases_cancel_and_recovery(tmp_path: Path) -> None:
         recovered.stop()
 
 
+@user_context("u-alice")
 def test_directory_inputs_and_atomic_reflink_publication(tmp_path: Path, monkeypatch):
     shared = PhaseWorkspace(tmp_path, "class", "note")
     assets = shared.resolve("assets")
@@ -358,6 +363,7 @@ def test_directory_inputs_and_atomic_reflink_publication(tmp_path: Path, monkeyp
     assert not shared.resolve("scratch.png").exists()
 
 
+@user_context("u-alice")
 def test_workspace_skips_symlinks_in_directory_inputs(tmp_path: Path) -> None:
     shared = PhaseWorkspace(tmp_path, "class", "note")
     graphs = shared.resolve("tikz-graphs")
@@ -378,6 +384,7 @@ def test_workspace_skips_symlinks_in_directory_inputs(tmp_path: Path) -> None:
         assert not ws.path("linked-root").exists()
 
 
+@user_context("u-alice")
 def test_workspace_replaces_only_direct_files_and_merges_other_writes(tmp_path: Path):
     shared = PhaseWorkspace(tmp_path, "class", "note")
     graphs = shared.resolve("tikz-graphs")
@@ -412,6 +419,7 @@ def test_workspace_replaces_only_direct_files_and_merges_other_writes(tmp_path: 
     assert (assets / "nested" / "new.png").read_bytes() == b"image"
 
 
+@user_context("u-alice")
 def test_workspace_empty_replacement_requires_declared_write(tmp_path: Path) -> None:
     shared = PhaseWorkspace(tmp_path, "class", "note")
     graphs = shared.resolve("tikz-graphs")
@@ -430,6 +438,7 @@ def test_workspace_empty_replacement_requires_declared_write(tmp_path: Path) -> 
     assert not any(graphs.iterdir())
 
 
+@user_context("u-alice")
 def test_admitted_recognition_does_not_wait_for_download_workers(tmp_path):
     entered = threading.Event()
     engine = SchedulerEngine(tmp_path)
