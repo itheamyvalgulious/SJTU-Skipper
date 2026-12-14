@@ -127,7 +127,6 @@ class SettingsSpec:
     # For ``type="action"``: action id and optional button label.
     action: str = ""
     button_label: str = ""
-    secret: bool = False
     scope: Literal["user", "server"] = "user"
 
     def __post_init__(self) -> None:
@@ -201,5 +200,3 @@ class SettingsSpec:
 
 
 __all__ = ["SettingType", "SettingsSpec"]
-
-SECRET_MASK = "********"

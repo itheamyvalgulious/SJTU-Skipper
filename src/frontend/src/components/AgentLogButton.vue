@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { Logs } from "@lucide/vue";
-import AppButton from "./AppButton.vue";
-import { appStore } from "../stores/app";
-
 import type { AgentLogSession } from "../api/schemas";
 import { agentLogPage } from "../plugins/agent/navigation";
+import { appStore } from "../stores/app";
+import AppButton from "./AppButton.vue";
 
 const props = defineProps<{ session: AgentLogSession }>();
 function open(): void {

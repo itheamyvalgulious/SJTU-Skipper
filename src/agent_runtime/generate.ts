@@ -1,15 +1,15 @@
+import type {
+  Api,
+  AssistantMessage,
+  ImageContent,
+  Message,
+  Model,
+  SimpleStreamOptions,
+  TextContent,
+} from "@oh-my-pi/pi-ai";
 import { streamSimple } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
-import type {
-  Model,
-  Api,
-  Message,
-  ImageContent,
-  TextContent,
-  SimpleStreamOptions,
-  AssistantMessage,
-} from "@oh-my-pi/pi-ai";
-import { ReasoningMode, RuntimeEvent, type Emit, type GenerateInput } from "./schemas";
+import { type Emit, type GenerateInput, ReasoningMode, RuntimeEvent } from "./schemas";
 
 enum AttemptOutcome {
   THINKING_LOOP = "thinking_loop",

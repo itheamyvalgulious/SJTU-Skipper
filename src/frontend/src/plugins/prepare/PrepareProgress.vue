@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { PhaseDetail, StepDetail, ProgressValue } from "../../api/schemas";
+import type { PhaseDetail, ProgressValue, StepDetail } from "../../api/schemas";
 import AppProgress from "../../components/AppProgress.vue";
+
 const props = defineProps<{ phase: PhaseDetail }>();
 const initialization = computed(() => props.phase.meta.initialization);
 const stages: Record<string, string> = {

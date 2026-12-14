@@ -1,14 +1,14 @@
 import {
   computed,
+  type InjectionKey,
   inject,
   onActivated,
   onBeforeUnmount,
   onDeactivated,
+  type Ref,
   readonly,
   ref,
   watch,
-  type InjectionKey,
-  type Ref,
 } from "vue";
 import type { WsEvent } from "../api/schemas";
 import { WsClient } from "../api/ws";

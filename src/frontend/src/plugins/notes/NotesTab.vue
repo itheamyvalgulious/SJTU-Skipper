@@ -1,29 +1,30 @@
 <script setup lang="ts">
-import { FilePenLine, FileText, Files, Logs, RefreshCw, Trash2 } from "@lucide/vue";
+import { FilePenLine, Files, FileText, Logs, RefreshCw, Trash2 } from "@lucide/vue";
 import { computed, ref, shallowRef, watch } from "vue";
+import { requestJson } from "../../api/client";
 import type {
   DocEntry,
-  NoteGenerateRequest,
   JsonPrimitive,
+  NoteGenerateRequest,
   SettingDefinition,
   SettingsResponse,
 } from "../../api/schemas";
-import AppPanel from "../../components/AppPanel.vue";
-import { requestJson } from "../../api/client";
-import { appStore } from "../../stores/app";
-import { useViewUpdates } from "../../core/viewUpdates";
-import AppButton from "../../components/AppButton.vue";
-import AppSelect from "../../components/AppSelect.vue";
 import AgentLogButton from "../../components/AgentLogButton.vue";
+import AppButton from "../../components/AppButton.vue";
 import AppDropdown from "../../components/AppDropdown.vue";
+import AppPanel from "../../components/AppPanel.vue";
+import AppSelect from "../../components/AppSelect.vue";
 import AppSplitButton from "../../components/AppSplitButton.vue";
+import { useViewUpdates } from "../../core/viewUpdates";
+import { appStore } from "../../stores/app";
 
 import {
   fetchDocuments,
+  groupDocuments,
   openDocument,
   preferredDocument,
-  groupDocuments,
 } from "../reader/documents";
+
 type Doc = DocEntry;
 const classId = computed(() => appStore.state.selectedClassId);
 const logSteps = computed(() =>

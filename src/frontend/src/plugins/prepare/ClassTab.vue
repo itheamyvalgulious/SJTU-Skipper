@@ -3,12 +3,13 @@ import { FolderOpen, Play, Trash2, X } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { requestJson } from "../../api/client";
 import type { SettingsResponse, StartClassRequest } from "../../api/schemas";
-import { appStore } from "../../stores/app";
 import AppButton from "../../components/AppButton.vue";
-import AppPanel from "../../components/AppPanel.vue";
 import AppFormField from "../../components/AppFormField.vue";
+import AppPanel from "../../components/AppPanel.vue";
 import { useViewUpdates } from "../../core/viewUpdates";
+import { appStore } from "../../stores/app";
 import PrepareProgress from "./PrepareProgress.vue";
+
 const selection = ref<{ title?: string } | null>(null);
 const busy = ref(false);
 const error = ref("");

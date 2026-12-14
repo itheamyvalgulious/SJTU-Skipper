@@ -1,6 +1,6 @@
 import { Play, RefreshCw } from "@lucide/vue";
-import ClassPlayerPage from "./ClassPlayerPage.vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
+import ClassPlayerPage from "./ClassPlayerPage.vue";
 import CoursesTab from "./CoursesTab.vue";
 
 const plugin: FrontendPlugin = {

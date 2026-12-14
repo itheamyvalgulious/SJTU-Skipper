@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronUp, Trash2 } from "@lucide/vue";
-import AppButton from "./AppButton.vue";
 import { computed, ref } from "vue";
-import MarkdownView from "./MarkdownView.vue";
 import { requestJson } from "../api/client";
-import AgentLog from "./AgentLog.vue";
 import { appStore } from "../stores/app";
+import AgentLog from "./AgentLog.vue";
+import AppButton from "./AppButton.vue";
+import MarkdownView from "./MarkdownView.vue";
 
 type Qa = import("../api/schemas").QaItem;
 const props = defineProps<{
@@ -24,6 +24,10 @@ const children = computed(() =>
       (!props.itemId || item.id === props.itemId),
   ),
 );
+function askSession(id: string) {
+  return appStore.logSession(props.classId, "ask", `ask_${id}`);
+}
+
 const busy = ref<string | null>(null);
 const statusLabels: Record<string, string> = {
   pending: "正在回答",
@@ -98,10 +102,7 @@ async function action(id: string, type: "collapse" | "delete", collapsed?: boole
         </template>
       </MarkdownView>
       <template v-else-if="!item.collapsed && item.status === 'pending'">
-        <template
-          v-for="session in [appStore.logSession(classId, 'ask', `ask_${item.id}`)]"
-          :key="session?.session_id"
-        >
+        <template v-for="session in [askSession(item.id)]" :key="session?.session_id">
           <AgentLog
             v-if="session"
             :key="session.session_id"

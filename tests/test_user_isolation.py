@@ -9,7 +9,7 @@ from config import AppConfig
 from core.context import user_context
 from core.runtime import build_runtime
 from core.scheduler import PhaseWorkspace
-from core.settings_spec import SECRET_MASK, SettingsSpec, SettingType
+from core.settings_spec import SettingsSpec, SettingType
 from plugins.builtin import builtin_plugins
 from tests.support import seed_authenticated_client
 
@@ -30,7 +30,6 @@ def test_user_data_isolation(tmp_path: Path) -> None:
                 type=SettingType.STRING,
                 default="",
                 group="Custom",
-                secret=True,
             )
         )
         app = create_app(rt)
@@ -53,7 +52,7 @@ def test_user_data_isolation(tmp_path: Path) -> None:
             display_name="Bob",
         )
 
-        # 1. Per-user settings isolation + secret masking
+        # 1. Per-user settings isolation
         r_a = alice.put(
             "/api/settings",
             json={
@@ -65,23 +64,13 @@ def test_user_data_isolation(tmp_path: Path) -> None:
         )
         assert r_a.status_code == 200
         assert r_a.json()["values"]["notes.chunk_seconds"] == 450
-        assert r_a.json()["values"]["custom.secret_key"] == SECRET_MASK
+        assert r_a.json()["values"]["custom.secret_key"] == "alice-top-secret"
 
         r_b = bob.get("/api/settings")
         assert r_b.status_code == 200
         assert r_b.json()["values"]["notes.chunk_seconds"] == 600
         assert r_b.json()["values"]["custom.secret_key"] == ""
 
-        # Echoing SECRET_MASK on PUT preserves Alice's real secret on disk
-        alice.put(
-            "/api/settings",
-            json={
-                "values": {
-                    "notes.chunk_seconds": 480,
-                    "custom.secret_key": SECRET_MASK,
-                }
-            },
-        )
         with user_context(uid_a):
             assert settings.get("custom.secret_key") == "alice-top-secret"
         with user_context(uid_b):

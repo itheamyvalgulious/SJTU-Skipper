@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T extends string | number | boolean | null">
-import { computed, type Component } from "vue";
 import { Check } from "@lucide/vue";
+import { type Component, computed } from "vue";
 import AppDropdown from "./AppDropdown.vue";
 
 defineOptions({ inheritAttrs: false });

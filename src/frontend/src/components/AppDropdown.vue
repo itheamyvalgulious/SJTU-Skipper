@@ -1,15 +1,15 @@
 <script setup lang="ts">
+import { ChevronDown } from "@lucide/vue";
 import {
+  type Component,
+  type CSSProperties,
   nextTick,
   onBeforeUnmount,
   onUpdated,
   ref,
   useId,
   watch,
-  type Component,
-  type CSSProperties,
 } from "vue";
-import { ChevronDown } from "@lucide/vue";
 
 defineOptions({ inheritAttrs: false });
 const props = withDefaults(

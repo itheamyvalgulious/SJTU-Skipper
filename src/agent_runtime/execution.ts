@@ -1,6 +1,6 @@
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { type ToolCallRecord, withoutToolImages } from "./extensions";
-import { RuntimeEvent, type Emit } from "./schemas";
+import { type Emit, RuntimeEvent } from "./schemas";
 
 export enum ExecutionBlockKind {
   USER = "user",

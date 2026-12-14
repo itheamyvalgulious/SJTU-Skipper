@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { BookOpenCheck, FileUp, Play, RefreshCw, Square, Trash2 } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
-import type { CourseMaterialItem, SemesterReviewStatusResponse } from "../../api/schemas";
 import { requestJson, uploadMultipart } from "../../api/client";
+import type { CourseMaterialItem, SemesterReviewStatusResponse } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import { useViewUpdates } from "../../core/viewUpdates";

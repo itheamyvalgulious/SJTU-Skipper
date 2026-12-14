@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { RefreshCw } from "@lucide/vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { requestJson } from "../../api/client";
 import AppButton from "../../components/AppButton.vue";
 import AppFormField from "../../components/AppFormField.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { requestJson } from "../../api/client";
 import VideoPlayer from "../../components/VideoPlayer.vue";
 import { classPanels } from "../../core/pluginRegistry";
+
 const loading = ref(false);
 const view = ref("main");
 let requestId = 0;

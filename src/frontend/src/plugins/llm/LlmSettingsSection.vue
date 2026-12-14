@@ -27,12 +27,12 @@ import {
 import { requestJson } from "../../api/client";
 import type {
   JsonObject,
-  JsonValue,
   JsonSchema,
+  JsonValue,
   LlmCatalogResponse,
   LlmConfigurationRequest,
-  LlmProviderDefinition,
   LlmModelsDefinition,
+  LlmProviderDefinition,
   ModelDef,
 } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";

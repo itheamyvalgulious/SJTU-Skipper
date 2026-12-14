@@ -23,12 +23,12 @@ export interface CompactionOverrides {
   "compaction.idleTimeoutSeconds"?: number;
 }
 
-import { Effort, type } from "@oh-my-pi/pi-ai";
 import type { AuthStorageData } from "@oh-my-pi/pi-ai";
+import { Effort, type } from "@oh-my-pi/pi-ai";
 import type { ModelsConfig } from "@oh-my-pi/pi-coding-agent/config/models-config-schema";
-import type { ReviewOptions } from "./review";
 import type { ExecutionBlock, ExecutionMetrics } from "./execution";
 import type { ToolCallRecord } from "./extensions";
+import type { ReviewOptions } from "./review";
 
 export enum AgentRole {
   DEFAULT = "default",

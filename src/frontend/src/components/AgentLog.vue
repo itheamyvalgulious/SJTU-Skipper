@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { Bot, Brain, ChevronRight, MessageSquare, Send, ShieldCheck, Terminal } from "@lucide/vue";
-import AppButton from "./AppButton.vue";
 import { computed, nextTick, ref, useId, watch } from "vue";
 import { ApiError, requestJson } from "../api/client";
 import type {
@@ -10,10 +9,10 @@ import type {
   ExecutionMetrics,
 } from "../api/schemas";
 import { useViewUpdates } from "../core/viewUpdates";
-import MarkdownView from "./MarkdownView.vue";
-import AppSelect from "./AppSelect.vue";
-
 import { appStore } from "../stores/app";
+import AppButton from "./AppButton.vue";
+import AppSelect from "./AppSelect.vue";
+import MarkdownView from "./MarkdownView.vue";
 
 const props = defineProps<{
   sessionId: string;

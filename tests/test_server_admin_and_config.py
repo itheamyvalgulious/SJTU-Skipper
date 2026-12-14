@@ -143,11 +143,36 @@ user_defaults:
             llm_pool = next(p for p in rt.scheduler.list_pools() if p["id"] == "llm")
             assert llm_pool["limit"] == 24
 
+            embedding_key = "learning.embedding_api_key"
+            for key in ("test-embedding-key", ""):
+                saved = admin_client.put(
+                    "/api/admin/settings", json={"values": {embedding_key: key}}
+                )
+                assert saved.status_code == 200
+                assert (
+                    admin_client.get("/api/admin/settings").json()["values"][
+                        embedding_key
+                    ]
+                    == key
+                )
+                assert (
+                    embedding_key
+                    not in stu_client.get("/api/settings").json()["values"]
+                )
+
             # Platform LLM loaded from config.yaml (models.sjtu.edu.cn)
             pllm = admin_client.get("/api/admin/platform-llm").json()
             assert pllm["provider_id"] == "platform"
             assert pllm["base_url"] == "https://models.sjtu.edu.cn/api/v1"
-            assert pllm["api_key_configured"] is True
+            assert pllm["api_key"] == "sk-sjtu-platform-test"
+            for key in ("test-replacement", ""):
+                result = admin_client.put(
+                    "/api/admin/platform-llm", json={"api_key": key}
+                )
+                assert result.status_code == 200
+                assert (
+                    admin_client.get("/api/admin/platform-llm").json()["api_key"] == key
+                )
             assert pllm["roles"]["default"] == "platform/qwen"
     finally:
         rt.stop()

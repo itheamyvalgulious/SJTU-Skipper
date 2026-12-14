@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { parseMarkdown, headings } from "./markdown";
+import { headings, parseMarkdown } from "./markdown";
 import "katex/dist/katex.min.css";
 
 const props = defineProps<{

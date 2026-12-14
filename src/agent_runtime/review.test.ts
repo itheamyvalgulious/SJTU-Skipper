@@ -1,10 +1,10 @@
-import { test, expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { parseReviewReport, ReviewGate, type ReviewOptions, type ReviewRound } from "./review";
+import { ChildKind, SubagentGroup } from "./subagents";
 import { Workspace } from "./workspace";
-import { SubagentGroup, ChildKind } from "./subagents";
-import { type ReviewOptions, type ReviewRound, ReviewGate, parseReviewReport } from "./review";
 
 function fixture(
   cwd: string,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { KeyRound, LogOut, Save, Shield, Sparkles, Users } from "@lucide/vue";
+import { KeyRound, LogOut, Save, Shield, Users } from "@lucide/vue";
 import { computed, onMounted, reactive, ref, shallowRef } from "vue";
 import { requestJson } from "../../api/client";
 import type {
@@ -29,11 +29,11 @@ interface AdminUserRow {
   status: string;
 }
 
-interface AdminPlatformLLM {
+interface AdminPlatformLlm {
   provider_id: string;
   base_url: string;
   api: string;
-  api_key_configured: boolean;
+  api_key: string;
   models: JsonObject;
   roles: Record<string, string>;
 }
@@ -47,7 +47,7 @@ const loginPassword = ref("");
 const loginBusy = ref(false);
 const loginError = ref("");
 
-const activeTab = ref<"settings" | "llm" | "users">("settings");
+const activeTab = ref<"settings" | "users">("settings");
 const error = ref("");
 const notice = ref("");
 
@@ -62,7 +62,6 @@ const llmProviderId = ref("platform");
 const llmBaseUrl = ref("");
 const llmApi = ref("openai-completions");
 const llmApiKey = ref("");
-const llmApiKeyConfigured = ref(false);
 const llmModelsJson = ref("{}");
 const llmRolesJson = ref("{}");
 const llmBusy = ref(false);
@@ -76,6 +75,20 @@ const creditMode = ref<"delta" | "balance">("delta");
 const creditAmount = ref(10000);
 const creditReason = ref("admin_adjust");
 const creditBusy = ref(false);
+const userOptions = computed(() =>
+  users.value.map((user) => ({
+    value: user.id,
+    label: `#${user.id} ${user.display_name || user.login_id}（${user.auth_mode}）`,
+  })),
+);
+const bucketOptions = [
+  { value: "llm", label: "LLM 额度" },
+  { value: "stt", label: "STT 秒数" },
+] as const;
+const modeOptions = [
+  { value: "delta", label: "增减额度" },
+  { value: "balance", label: "设置余额" },
+] as const;
 
 const visibleGroups = computed(() =>
   schema.value
@@ -83,7 +96,9 @@ const visibleGroups = computed(() =>
       name: group.name,
       items: group.items.filter((item) => !item.hidden && item.type !== "action"),
     }))
-    .filter((group) => group.items.length > 0),
+    .filter((group) => group.items.length > 0)
+    .concat({ name: "LLM", items: [] })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
 );
 
 const activeGroupName = computed(() =>
@@ -124,17 +139,11 @@ async function loadAllAdminData(): Promise<void> {
   error.value = "";
   const [settingsRes, llmRes, usersRes] = await Promise.all([
     requestJson<SettingsResponse>("GET", "/api/admin/settings"),
-    requestJson<AdminPlatformLLM>("GET", "/api/admin/platform-llm"),
+    requestJson<AdminPlatformLlm>("GET", "/api/admin/platform-llm"),
     requestJson<{ users: AdminUserRow[] }>("GET", "/api/admin/users"),
   ]);
   applyServerSettings(settingsRes);
-  llmProviderId.value = llmRes.provider_id || "platform";
-  llmBaseUrl.value = llmRes.base_url || "";
-  llmApi.value = llmRes.api || "openai-completions";
-  llmApiKey.value = "";
-  llmApiKeyConfigured.value = Boolean(llmRes.api_key_configured);
-  llmModelsJson.value = JSON.stringify(llmRes.models ?? {}, null, 2);
-  llmRolesJson.value = JSON.stringify(llmRes.roles ?? {}, null, 2);
+  applyPlatformLlm(llmRes);
   users.value = usersRes.users ?? [];
   if (!selectedUserId.value && users.value.length > 0) {
     selectedUserId.value = users.value[0]?.id ?? "";
@@ -212,7 +221,7 @@ async function saveServerSettings(): Promise<void> {
       values: payload,
     });
     applyServerSettings(res);
-    notice.value = "服务端配置已保存并即时生效。";
+    notice.value = "服务端配置已保存并即时生效．";
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -220,32 +229,33 @@ async function saveServerSettings(): Promise<void> {
   }
 }
 
-async function savePlatformLLM(): Promise<void> {
+function applyPlatformLlm(config: AdminPlatformLlm): void {
+  llmProviderId.value = config.provider_id;
+  llmBaseUrl.value = config.base_url;
+  llmApi.value = config.api;
+  llmApiKey.value = config.api_key;
+  llmModelsJson.value = JSON.stringify(config.models, null, 2);
+  llmRolesJson.value = JSON.stringify(config.roles, null, 2);
+}
+
+async function savePlatformLlm(): Promise<void> {
   llmBusy.value = true;
   error.value = "";
   notice.value = "";
   try {
     const models = JSON.parse(llmModelsJson.value) as JsonObject;
     const roles = JSON.parse(llmRolesJson.value) as Record<string, string>;
-    const body: Record<string, unknown> = {
+    const body = {
+      api_key: llmApiKey.value.trim(),
       provider_id: llmProviderId.value.trim() || "platform",
       base_url: llmBaseUrl.value.trim(),
       api: llmApi.value.trim() || "openai-completions",
       models,
       roles,
     };
-    if (llmApiKey.value.trim()) {
-      body.api_key = llmApiKey.value.trim();
-    }
-    const res = await requestJson<AdminPlatformLLM>("PUT", "/api/admin/platform-llm", body);
-    llmProviderId.value = res.provider_id;
-    llmBaseUrl.value = res.base_url;
-    llmApi.value = res.api;
-    llmApiKey.value = "";
-    llmApiKeyConfigured.value = Boolean(res.api_key_configured);
-    llmModelsJson.value = JSON.stringify(res.models ?? {}, null, 2);
-    llmRolesJson.value = JSON.stringify(res.roles ?? {}, null, 2);
-    notice.value = "平台默认模型配置已更新并同步至运行时。";
+    const res = await requestJson<AdminPlatformLlm>("PUT", "/api/admin/platform-llm", body);
+    applyPlatformLlm(res);
+    notice.value = "平台默认模型配置已更新并同步至运行时．";
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -259,12 +269,11 @@ async function adjustUserCredits(): Promise<void> {
   error.value = "";
   notice.value = "";
   try {
-    const body: Record<string, unknown> = {
+    const body = {
       bucket: creditBucket.value,
       reason: creditReason.value.trim() || "admin_adjust",
+      [creditMode.value]: Number(creditAmount.value),
     };
-    if (creditMode.value === "delta") body.delta = Number(creditAmount.value);
-    else body.balance = Number(creditAmount.value);
 
     const res = await requestJson<{
       ok: boolean;
@@ -317,7 +326,7 @@ onMounted(() => {
       <AppPanel title="独立管理员登录">
         <p class="hint">
           该面板管理任务配额并发池、平台默认模型、学情向量服务、STT 运维参数及全站用户额度，需使用
-          <code>./config.yaml</code> 中配置的独立管理员用户名与密码登录。
+          <code>./config.yaml</code> 中配置的独立管理员用户名与密码登录．
         </p>
         <p v-if="loginError" class="error" role="alert">{{ loginError }}</p>
         <form class="admin-login-form" @submit.prevent="submitAdminLogin">
@@ -359,13 +368,6 @@ onMounted(() => {
         </button>
         <button
           type="button"
-          :aria-current="activeTab === 'llm' ? 'page' : undefined"
-          @click="activeTab = 'llm'"
-        >
-          <Sparkles :size="15" aria-hidden="true" />平台默认模型
-        </button>
-        <button
-          type="button"
           :aria-current="activeTab === 'users' ? 'page' : undefined"
           @click="activeTab = 'users'"
         >
@@ -394,13 +396,35 @@ onMounted(() => {
               type="button"
               variant="primary"
               :icon="Save"
-              :busy="settingsBusy"
-              @click="saveServerSettings"
+              :busy="settingsBusy || llmBusy"
+              @click="activeGroupName === 'LLM' ? savePlatformLlm() : saveServerSettings()"
             >
-              保存服务端配置
+              保存{{ activeGroupName === "LLM" ? "LLM 配置" : "服务端配置" }}
             </AppButton>
           </div>
-          <AppPanel v-if="activeGroup" :key="activeGroup.name" :title="activeGroup.name">
+          <AppPanel v-if="activeGroupName === 'LLM'" title="LLM">
+            <div class="form-grid">
+              <AppFormField id="platform-llm-pid" label="Provider ID">
+                <input id="platform-llm-pid" v-model="llmProviderId" type="text">
+              </AppFormField>
+              <AppFormField id="platform-llm-url" label="Base URL">
+                <input id="platform-llm-url" v-model="llmBaseUrl" type="url">
+              </AppFormField>
+              <AppFormField id="platform-llm-api" label="API 协议">
+                <input id="platform-llm-api" v-model="llmApi" type="text">
+              </AppFormField>
+              <AppFormField id="platform-llm-key" label="平台 API Key">
+                <input id="platform-llm-key" v-model="llmApiKey" type="text" spellcheck="false">
+              </AppFormField>
+              <AppFormField id="platform-llm-models" label="模型定义 JSON（models）">
+                <textarea id="platform-llm-models" v-model="llmModelsJson" class="mono-area" />
+              </AppFormField>
+              <AppFormField id="platform-llm-roles" label="默认角色路由 JSON（roles）">
+                <textarea id="platform-llm-roles" v-model="llmRolesJson" class="mono-area" />
+              </AppFormField>
+            </div>
+          </AppPanel>
+          <AppPanel v-else-if="activeGroup" :key="activeGroup.name" :title="activeGroup.name">
             <section v-for="section in activeSections" :key="section.name" class="settings-section">
               <h3 v-if="section.name">{{ section.name }}</h3>
               <AppFormField
@@ -437,13 +461,7 @@ onMounted(() => {
                   v-else
                   :id="`admin-setting-${item.key}`"
                   v-model="values[item.key]"
-                  :type="
-                    item.secret
-                      ? 'password'
-                      : item.type === 'int' || item.type === 'float'
-                        ? 'number'
-                        : 'text'
-                  "
+                  :type="item.type === 'int' || item.type === 'float' ? 'number' : 'text'"
                   :step="item.type === 'float' ? 'any' : undefined"
                   :placeholder="item.placeholder"
                 >
@@ -453,74 +471,17 @@ onMounted(() => {
         </div>
       </div>
 
-      <section v-else-if="activeTab === 'llm'" class="llm-admin">
-        <AppPanel title="平台默认模型与 API Key">
-          <div class="form-grid">
-            <AppFormField id="platform-llm-pid" label="Provider ID">
-              <input id="platform-llm-pid" v-model="llmProviderId" type="text">
-            </AppFormField>
-            <AppFormField id="platform-llm-url" label="Base URL">
-              <input id="platform-llm-url" v-model="llmBaseUrl" type="url">
-            </AppFormField>
-            <AppFormField id="platform-llm-api" label="API 协议">
-              <input id="platform-llm-api" v-model="llmApi" type="text">
-            </AppFormField>
-            <AppFormField
-              id="platform-llm-key"
-              label="平台 API Key"
-              :description="
-                llmApiKeyConfigured ? '已配置平台密钥；留空表示保持不变。' : '尚未配置平台密钥。'
-              "
-            >
-              <input
-                id="platform-llm-key"
-                v-model="llmApiKey"
-                type="password"
-                placeholder="输入新 Key 以覆盖，留空保留原值"
-              >
-            </AppFormField>
-            <AppFormField id="platform-llm-models" label="模型定义 JSON（models）">
-              <textarea id="platform-llm-models" v-model="llmModelsJson" class="mono-area" />
-            </AppFormField>
-            <AppFormField id="platform-llm-roles" label="默认角色路由 JSON（roles）">
-              <textarea id="platform-llm-roles" v-model="llmRolesJson" class="mono-area" />
-            </AppFormField>
-            <div>
-              <AppButton
-                type="button"
-                variant="primary"
-                :icon="Save"
-                :busy="llmBusy"
-                @click="savePlatformLLM"
-              >
-                保存平台模型配置
-              </AppButton>
-            </div>
-          </div>
-        </AppPanel>
-      </section>
-
       <section v-else class="users-admin">
         <AppPanel title="用户额度调整">
           <div class="credit-form">
             <AppFormField id="admin-credit-user" label="目标用户">
-              <select id="admin-credit-user" v-model="selectedUserId">
-                <option v-for="u in users" :key="u.id" :value="u.id">
-                  #{{ u.id }} · {{ u.display_name || u.login_id }} ({{ u.auth_mode }})
-                </option>
-              </select>
+              <AppSelect id="admin-credit-user" v-model="selectedUserId" :options="userOptions" />
             </AppFormField>
             <AppFormField id="admin-credit-bucket" label="额度类型">
-              <select id="admin-credit-bucket" v-model="creditBucket">
-                <option value="llm">LLM Credits</option>
-                <option value="stt">STT 秒数</option>
-              </select>
+              <AppSelect id="admin-credit-bucket" v-model="creditBucket" :options="bucketOptions" />
             </AppFormField>
             <AppFormField id="admin-credit-mode" label="操作方式">
-              <select id="admin-credit-mode" v-model="creditMode">
-                <option value="delta">增减差值 (delta)</option>
-                <option value="balance">直接设为余额 (balance)</option>
-              </select>
+              <AppSelect id="admin-credit-mode" v-model="creditMode" :options="modeOptions" />
             </AppFormField>
             <AppFormField id="admin-credit-amount" label="数值">
               <input id="admin-credit-amount" v-model.number="creditAmount" type="number">
@@ -533,6 +494,7 @@ onMounted(() => {
                 type="button"
                 variant="primary"
                 :busy="creditBusy"
+                :disabled="!selectedUserId"
                 @click="adjustUserCredits"
               >
                 应用额度变更
@@ -619,6 +581,7 @@ onMounted(() => {
 }
 .admin-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 16px 0;
   border-bottom: 1px solid var(--border);
@@ -687,7 +650,6 @@ onMounted(() => {
   font-weight: 600;
 }
 input:not([type="checkbox"]),
-select,
 textarea {
   width: 100%;
   padding: 0.5rem;
@@ -704,15 +666,25 @@ textarea {
   align-items: end;
 }
 .credit-actions {
+  grid-column: 1 / -1;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
+}
+.credit-actions > * {
+  flex: none;
+  white-space: nowrap;
 }
 .users-admin {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 .users-table {
   width: 100%;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
   border-collapse: collapse;
   font-size: 0.88rem;
 }
@@ -731,5 +703,15 @@ textarea {
   background: var(--accent-soft);
   color: var(--selected-text);
   font-size: 0.88rem;
+}
+@media (max-width: 640px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-categories {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
 }
 </style>

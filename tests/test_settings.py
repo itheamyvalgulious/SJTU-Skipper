@@ -387,7 +387,7 @@ def test_unregister_by_plugin_id(tmp_path):
 def test_string_credentials_are_visible_and_can_be_cleared(tmp_path):
     service = make_service(tmp_path, [SettingsSpec(key="api.key", label="API key")])
     service.update_values({"api.key": "token"})
-    assert service.all(public=True)["api.key"] == "token"
+    assert service.all()["api.key"] == "token"
     assert (
         next(item for item in service.describe() if item["key"] == "api.key")["value"]
         == "token"

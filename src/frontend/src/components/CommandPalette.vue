@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { commands } from "../core/pluginRegistry";
 import { appStore } from "../stores/app";
+
 const query = ref("");
 const selected = ref(0);
 const searchInput = ref<HTMLInputElement | null>(null);

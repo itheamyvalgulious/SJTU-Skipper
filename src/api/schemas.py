@@ -281,7 +281,6 @@ class SettingItem(APIModel):
     placeholder: str = ""
     hidden: bool = False
     readonly: bool = False
-    secret: bool = False
     visible_when: SettingVisibility | None = None
 
 

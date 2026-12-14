@@ -337,7 +337,6 @@ export interface SettingDefinition {
   placeholder: string;
   hidden: boolean;
   readonly: boolean;
-  secret?: boolean;
   visible_when?: { key: string; values: JsonValue[] } | null;
 }
 

@@ -4,13 +4,12 @@
 ``os.replace``), corrupt-file recovery.  ``UserSettingsStoreRegistry`` routes
 operations to ``users/<user_id>/settings.json`` via ``ContextVar`` with a
 thread-safe LRU cache.  ``SettingsService`` layers specs, validation, defaults,
-secret masking and change notification on top.
+and change notification on top.
 """
 
 from __future__ import annotations
 
 import collections
-from dataclasses import replace
 import json
 import logging
 import os
@@ -19,11 +18,12 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
 from core.context import require_user_id, validate_user_id
-from core.settings_spec import SECRET_MASK, SettingsSpec
+from core.settings_spec import SettingsSpec
 
 logger = logging.getLogger("lecture_agent.plugins.settings")
 
@@ -319,7 +319,6 @@ class SettingsService:
                 "placeholder": spec.placeholder,
                 "hidden": spec.hidden,
                 "readonly": spec.readonly,
-                "secret": spec.secret,
                 "visible_when": (
                     {"key": spec.visible_when[0], "values": list(spec.visible_when[1])}
                     if spec.visible_when is not None
@@ -355,27 +354,17 @@ class SettingsService:
             if scope is None or spec.scope == scope
         ]
         if scope == "server":
-            extra = (
-                [
-                    key
-                    for key in self._server_store.keys()
-                    if key not in all_specs or all_specs[key].scope == "server"
-                ]
-                if self._server_store is not self._store
-                else []
-            )
-            return list(dict.fromkeys([*declared, *extra]))
+            if self._server_store is not self._store:
+                keys = self._server_store.keys()
+                declared.extend(key for key in keys if key not in all_specs)
+            return declared
+        keys = self._store.keys()
         if scope == "user":
-            extra = [
-                key
-                for key in self._store.keys()
-                if key not in all_specs or all_specs[key].scope == "user"
-            ]
-            return list(dict.fromkeys([*declared, *extra]))
-        extra_server = (
-            self._server_store.keys() if self._server_store is not self._store else []
-        )
-        return list(dict.fromkeys([*declared, *self._store.keys(), *extra_server]))
+            declared.extend(key for key in keys if key not in all_specs)
+            return declared
+        if self._server_store is not self._store:
+            keys.extend(self._server_store.keys())
+        return list(dict.fromkeys([*declared, *keys]))
 
     def register_section(
         self, section_id: str, title: str, render: Callable[[], list[dict[str, Any]]]
@@ -504,13 +493,6 @@ class SettingsService:
             return store.get(key)
         return spec.default if spec is not None else None
 
-    def _public_value(self, key: str) -> Any:
-        val = self.get(key)
-        spec = self.get_spec(key)
-        if spec is not None and spec.secret:
-            return SECRET_MASK if val not in (None, "") else ""
-        return val
-
     def set(self, key: str, value: Any) -> Any:
         return self.set_many({key: value}).get(key, value)
 
@@ -532,25 +514,16 @@ class SettingsService:
             target_scope = spec.scope if spec is not None else "user"
             if scope == "user" and (
                 target_scope == "server"
-                or key.startswith("pool.")
-                or key.startswith("learning.embedding_")
+                or key.startswith(("pool.", "learning.embedding_"))
                 or key == "stt.google.credentials_file"
             ):
                 raise PermissionError(f"设置项 {key!r} 仅管理员可在服务端面板修改。")
             if scope == "server" and (spec is None or spec.scope != "server"):
                 raise ValueError(f"设置项 {key!r} 不是服务端设置项。")
-            current_val = self.get(key)
-            if (
-                spec is not None
-                and spec.secret
-                and value == SECRET_MASK
-                and current_val not in (None, "")
-            ):
-                continue
             coerced = (
                 spec.coerce(value) if spec is not None else _ensure_jsonable(key, value)
             )
-            old_values[key] = current_val
+            old_values[key] = self.get(key)
             if target_scope == "server":
                 pending_server[key] = coerced
             else:
@@ -614,13 +587,9 @@ class SettingsService:
     def all(
         self,
         *,
-        public: bool = False,
         scope: Literal["user", "server"] | None = None,
     ) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for key in self._all_keys(scope=scope):
-            out[key] = self._public_value(key) if public else self.get(key)
-        return out
+        return {key: self.get(key) for key in self._all_keys(scope=scope)}
 
     def describe(self) -> list[dict[str, Any]]:
         return [
@@ -633,7 +602,7 @@ class SettingsService:
                 "options": list(spec.options),
                 "order": spec.order,
                 "placeholder": spec.placeholder,
-                "value": (value := self._public_value(spec.key)),
+                "value": (value := self.get(spec.key)),
                 "is_set": value not in (None, ""),
             }
             for spec in self.specs()
@@ -662,7 +631,6 @@ def _ensure_jsonable(key: str, value: Any) -> Any:
 
 
 __all__ = [
-    "SECRET_MASK",
     "SettingsService",
     "SettingsStore",
     "UserSettingsStoreRegistry",

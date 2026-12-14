@@ -7,11 +7,11 @@ import AppFormField from "./AppFormField.vue";
 import AppSelect from "./AppSelect.vue";
 import {
   resolveSchema,
+  type SchemaObject,
+  type SchemaValue,
   schemaDefault,
   schemaMatches,
   schemaType,
-  type SchemaObject,
-  type SchemaValue,
 } from "./schemaForm";
 
 defineOptions({ name: "SchemaForm" });

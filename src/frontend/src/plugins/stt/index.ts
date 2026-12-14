@@ -1,7 +1,7 @@
 import { AudioLines } from "@lucide/vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
-import SttDebugPage from "./SttDebugPage.vue";
 import { appStore } from "../../stores/app";
+import SttDebugPage from "./SttDebugPage.vue";
 
 const plugin: FrontendPlugin = {
   id: "stt",

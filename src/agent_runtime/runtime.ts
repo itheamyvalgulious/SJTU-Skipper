@@ -1,67 +1,67 @@
-import { mkdir, writeFile, rename } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { AuthStorage, completeSimple, type AssistantMessage } from "@oh-my-pi/pi-ai";
-import { createAgentSession, Settings, SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { compact as compactContext } from "@oh-my-pi/pi-agent-core/compaction";
+import type { Api, Model } from "@oh-my-pi/pi-ai";
+import { type AssistantMessage, AuthStorage, completeSimple } from "@oh-my-pi/pi-ai";
+import { createAgentSession, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import {
+  type ResolvedModelRoleValue,
   resolveExplicitModelRole,
   resolveModelRoleValue,
-  type ResolvedModelRoleValue,
 } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { getModelsConfigSchema } from "@oh-my-pi/pi-coding-agent/config/models-config-schema-bundle";
+import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
-import type { Model, Api } from "@oh-my-pi/pi-ai";
-import { Workspace } from "./workspace";
 import { resolveEditMode } from "@oh-my-pi/pi-coding-agent/utils/edit-mode";
-import { registerOpenCode } from "./opencode";
-import { generate } from "./generate";
-import { compact as compactContext } from "@oh-my-pi/pi-agent-core/compaction";
-import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
-import { ReviewGate } from "./review";
-import { SubagentGroup, ChildKind, type ChildRun } from "./subagents";
+import { type DiscoveredModel, normalizeModels } from "./discovery";
+import { observeExecution } from "./execution";
 import {
-  extensionTools,
+  type CompletionHookResult,
   completionHooks,
   diagramStatus,
-  withoutToolImages,
+  type ExtensionToolResult,
+  extensionTools,
   type RuntimeCallback,
   type ToolCallRecord,
-  type ExtensionToolResult,
-  type CompletionHookResult,
+  withoutToolImages,
 } from "./extensions";
-import { observeExecution } from "./execution";
+import { generate } from "./generate";
+import { registerOpenCode } from "./opencode";
 import { providerView } from "./provider-view";
+import { ReviewGate } from "./review";
 import {
-  createSessionTelemetry,
+  AgentRole,
+  agentRoleSchema,
+  type CreateSessionInput,
+  type Emit,
+  IpcMethod,
+  type IpcOperation,
+  type IpcParams,
+  type ModelsConfiguration,
+  modelsConfigurationSchema,
+  type ProviderDefinition,
+  ProviderSource,
+  ReasoningMode,
+  type RoleDefinition,
+  RuntimeEvent,
+  type RuntimeEventData,
+  type RuntimePersistence,
+  rolesConfigurationSchema,
+  type SessionExtensions,
+  validate,
+  WorkspaceTool,
+} from "./schemas";
+import { ChildKind, type ChildRun, SubagentGroup } from "./subagents";
+import {
   configureTelemetry,
+  createSessionTelemetry,
   flushTelemetry,
   hasModelPricing,
   recordModelCall,
 } from "./telemetry";
-import {
-  validate,
-  AgentRole,
-  IpcMethod,
-  RuntimeEvent,
-  ProviderSource,
-  ReasoningMode,
-  WorkspaceTool,
-  agentRoleSchema,
-  type Emit,
-  type ModelsConfiguration,
-  type RuntimePersistence,
-  modelsConfigurationSchema,
-  rolesConfigurationSchema,
-  type RoleDefinition,
-  type SessionExtensions,
-  type CreateSessionInput,
-  type IpcParams,
-  type IpcOperation,
-  type RuntimeEventData,
-  type ProviderDefinition,
-} from "./schemas";
-import { normalizeModels, type DiscoveredModel } from "./discovery";
+import { Workspace } from "./workspace";
 
 enum MessageRejectionReason {
   EMPTY = "Message is empty",

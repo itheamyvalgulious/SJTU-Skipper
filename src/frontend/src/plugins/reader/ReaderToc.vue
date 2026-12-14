@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from "vue";
+import type { DocEntry } from "../../api/schemas";
 import AppPanel from "../../components/AppPanel.vue";
 import { headings, parseMarkdown } from "../../components/markdown";
-import { appStore } from "../../stores/app";
 import { useViewUpdates } from "../../core/viewUpdates";
-import { activeToc, headingPrefix, type TocEntry } from "./navigation";
+import { appStore } from "../../stores/app";
 import {
+  documentGroupKey,
   fetchContent,
   fetchDocuments,
   groupDocuments,
-  preferredDocument,
-  documentGroupKey,
   openDocument,
+  preferredDocument,
 } from "./documents";
-import type { DocEntry } from "../../api/schemas";
+import { activeToc, headingPrefix, type TocEntry } from "./navigation";
+
 const reader = computed(() => appStore.activePage.value?.kind === "reader");
 const source = computed(() => (reader.value ? "" : appStore.state.selectedClassId));
 const fallback = shallowRef<{ doc: DocEntry; items: TocEntry[] }>();

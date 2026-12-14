@@ -441,28 +441,17 @@ class RuntimeClient:
         api_key: str | None = None,
     ) -> None:
         pfile = self._platform_llm_path()
-        prev_key = ""
-        prev_pid = ""
-        if pfile.is_file():
-            try:
-                old = json.loads(pfile.read_text("utf-8"))
-                prev_key = str(old.get("api_key") or "").strip()
-                prev_pid = str(old.get("provider_id") or "").strip()
-            except (OSError, ValueError):
-                pass
-        elif self._platform_llm_config:
-            prev_key = str(self._platform_llm_config.get("api_key") or "").strip()
-            prev_pid = str(self._platform_llm_config.get("provider_id") or "").strip()
-        providers = dict(models.get("providers") or {})
-        resolved_pid = (
-            (provider_id or "").strip() or prev_pid or next(iter(providers), "platform")
-        )
-        resolved_key = prev_key if api_key is None else str(api_key).strip()
+        if api_key is None or provider_id is None:
+            previous = self._load_platform_llm_record()
+            if api_key is None:
+                api_key = previous["api_key"]
+            if provider_id is None:
+                provider_id = previous["provider_id"]
         pfile.write_text(
             json.dumps(
                 {
-                    "provider_id": resolved_pid,
-                    "api_key": resolved_key,
+                    "provider_id": provider_id,
+                    "api_key": api_key,
                     "models": dict(models),
                     "roles": dict(roles),
                 },
@@ -478,16 +467,11 @@ class RuntimeClient:
         providers = dict((rec["models"] or {}).get("providers") or {})
         pid = rec.get("provider_id") or next(iter(providers), "platform")
         pdef = dict(providers.get(pid) or {})
-        creds = self._load_saved_credentials()
-        has_cred = bool(rec.get("api_key")) or bool(
-            isinstance(creds.get(pid), Mapping)
-            and str(creds[pid].get("key") or "").strip()
-        )
         return {
             "provider_id": pid,
             "base_url": str(pdef.get("baseUrl") or ""),
             "api": str(pdef.get("api") or "openai-completions"),
-            "api_key_configured": has_cred,
+            "api_key": rec["api_key"],
             "models": deepcopy(rec["models"]),
             "roles": dict(rec["roles"]),
         }
@@ -543,12 +527,7 @@ class RuntimeClient:
             if isinstance(raw_roles, Mapping)
             else dict(rec["roles"])
         )
-        raw_key = payload.get("api_key")
-        next_key: str | None = (
-            str(raw_key).strip()
-            if isinstance(raw_key, str) and raw_key.strip()
-            else None
-        )
+        next_key = payload.get("api_key", rec["api_key"]).strip()
         self._save_platform_llm(
             next_models,
             next_roles,
@@ -560,8 +539,13 @@ class RuntimeClient:
             prev_suppress = self._suppress_settings_persist
             self._suppress_settings_persist = True
             try:
-                if next_key is not None:
-                    self._raw_call(IPCMethod.CREDENTIALS, provider=pid, key=next_key)
+                if next_key != rec["api_key"] or pid != rec["provider_id"]:
+                    if next_key:
+                        self._raw_call(
+                            IPCMethod.CREDENTIALS, provider=pid, key=next_key
+                        )
+                    elif pid == rec["provider_id"]:
+                        self._raw_call(IPCMethod.LOGOUT, provider=pid)
                 self._raw_call(IPCMethod.CONFIGURE, models=merged, roles=next_roles)
             finally:
                 self._suppress_settings_persist = prev_suppress

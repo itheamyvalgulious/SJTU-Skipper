@@ -525,14 +525,8 @@ class InputPlugin(Plugin):
             for item in self.get_classes()
             if item.get("course_id") == cid_str
         ]
-        try:
-            snap = self._ctx.scheduler.user_snapshot(uid)
-            phases = list(getattr(snap, "phases", []))
-        except Exception:
-            phases = []
-
         target_set = set(target_classes)
-        for phase in phases:
+        for phase in self._ctx.scheduler.user_snapshot(uid).phases:
             p_class = getattr(phase, "class_id", None)
             p_course = getattr(phase, "course_id", None)
             p_scope = getattr(phase, "scope", None)

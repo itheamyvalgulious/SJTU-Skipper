@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { tabs, type SidebarSide } from "../core/pluginRegistry";
+import { type SidebarSide, tabs } from "../core/pluginRegistry";
 
 const props = defineProps<{ side: SidebarSide; activeId: string }>();
 const emit = defineEmits<{ select: [id: string] }>();

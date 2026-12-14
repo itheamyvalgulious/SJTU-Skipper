@@ -1,6 +1,6 @@
 import { ListTodo } from "@lucide/vue";
-import { appStore } from "../../stores/app";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
+import { appStore } from "../../stores/app";
 import QueuePage from "./QueuePage.vue";
 
 const plugin: FrontendPlugin = {

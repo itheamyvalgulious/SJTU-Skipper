@@ -1,6 +1,6 @@
-import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import katex from "katex";
+import { Marked } from "marked";
 
 export function parseMarkdown(source: string, headingPrefix?: string) {
   let headingIndex = 0;

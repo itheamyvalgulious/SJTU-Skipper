@@ -1,13 +1,14 @@
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { mkdir, realpath, copyFile, readdir, lstat, unlink } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, realpath, unlink } from "node:fs/promises";
 import path from "node:path";
-import { editInspect } from "@oh-my-pi/pi-natives";
 import {
   expandPath,
-  splitPathAndSelPreferringLiteralSync,
   splitDelimitedPathEntry,
+  splitPathAndSelPreferringLiteralSync,
 } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
+import { editInspect } from "@oh-my-pi/pi-natives";
 import { WorkspaceTool } from "./schemas";
+
 type EditMode = Parameters<typeof editInspect>[0];
 
 type Mapping = { path: string; readonly: boolean; mutableName: boolean };

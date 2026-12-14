@@ -10,13 +10,14 @@ import type {
   SettingsGroup,
   SettingsResponse,
 } from "../../api/schemas";
-import { settingsSections } from "../../core/pluginRegistry";
 import AppButton from "../../components/AppButton.vue";
+import AppFormField from "../../components/AppFormField.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
-import AppFormField from "../../components/AppFormField.vue";
+import { settingsSections } from "../../core/pluginRegistry";
 
 import { useViewUpdates } from "../../core/viewUpdates";
+
 const schema = shallowRef<SettingsGroup[]>([]);
 const values = reactive<JsonObject>({});
 const busy = ref(false);

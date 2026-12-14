@@ -1,6 +1,6 @@
-import { test, expect } from "bun:test";
-import { ExecutionBlockKind, ExecutionBlockStatus, observeExecution } from "./execution";
+import { expect, test } from "bun:test";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { ExecutionBlockKind, ExecutionBlockStatus, observeExecution } from "./execution";
 
 test("streams reasoning and write arguments before execution", () => {
   let receive: (event: object) => void = () => {};

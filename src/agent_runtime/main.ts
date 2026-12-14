@@ -1,15 +1,15 @@
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import type { CallbackRequest, CallbackResult } from "./extensions";
+import type { IpcResults } from "./runtime";
 import type {
   IpcRequest,
-  RuntimeBootstrap,
-  RuntimeEventData,
-  RuntimeEvent,
   PersistenceSnapshot,
+  RuntimeBootstrap,
+  RuntimeEvent,
+  RuntimeEventData,
 } from "./schemas";
-import type { IpcResults } from "./runtime";
-import type { CallbackRequest, CallbackResult } from "./extensions";
 
 const dataDirectory = process.argv[2];
 if (!dataDirectory) throw new Error("The runtime data directory is required");

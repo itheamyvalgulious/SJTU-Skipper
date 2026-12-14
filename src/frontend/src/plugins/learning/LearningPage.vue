@@ -5,6 +5,7 @@ import { requestJson } from "../../api/client";
 import AppButton from "../../components/AppButton.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
+
 interface Assessment {
   id?: number;
   topic: string;

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { INLINE_OUTPUT_CHARS } from "@oh-my-pi/pi-coding-agent/task/result-summary";
-import { formatDelivery, readResult, type Member, type Published } from "./results";
+import { formatDelivery, type Member, type Published, readResult } from "./results";
 import { ChildKind } from "./subagents";
 
 const assistant: Published = {

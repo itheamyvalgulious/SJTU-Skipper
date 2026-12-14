@@ -1,28 +1,29 @@
-import { test, expect, spyOn } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { hashlineFileHash } from "@oh-my-pi/pi-natives";
+import { type AuthStorageData, Effort } from "@oh-my-pi/pi-ai";
+import { registerOAuthProvider, unregisterOAuthProvider } from "@oh-my-pi/pi-ai/oauth";
 import { wrapSteeringForModel } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { INLINE_OUTPUT_CHARS } from "@oh-my-pi/pi-coding-agent/task/result-summary";
-import { Effort, type AuthStorageData } from "@oh-my-pi/pi-ai";
-import { registerOAuthProvider, unregisterOAuthProvider } from "@oh-my-pi/pi-ai/oauth";
+import { hashlineFileHash } from "@oh-my-pi/pi-natives";
+import type { RuntimeCallback } from "./extensions";
 import { Runtime } from "./runtime";
 import {
   AgentRole,
-  IpcMethod,
-  RuntimeEvent,
-  WorkspaceTool,
-  validate,
-  runtimeBootstrapSchema,
-  type PersistenceSnapshot,
-  type RoleDefinition,
-  type RuntimeEventData,
-  type RuntimeBootstrap,
   type CreateSessionInput,
   type GenerateInput,
+  IpcMethod,
+  type PersistenceSnapshot,
+  type RoleDefinition,
+  type RuntimeBootstrap,
+  RuntimeEvent,
+  type RuntimeEventData,
+  runtimeBootstrapSchema,
+  validate,
+  WorkspaceTool,
 } from "./schemas";
-import type { RuntimeCallback } from "./extensions";
+
 type CompletionCallbackRequest = Extract<
   Parameters<RuntimeCallback>[0],
   { kind: "completion_hook" }

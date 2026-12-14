@@ -1,6 +1,6 @@
-import { test, expect } from "bun:test";
-import { type ChildRun, SubagentGroup } from "./subagents";
+import { expect, test } from "bun:test";
 import { WorkspaceTool } from "./schemas";
+import { type ChildRun, SubagentGroup } from "./subagents";
 
 function fixture(limit = 2) {
   const requests: ChildRun[] = [];

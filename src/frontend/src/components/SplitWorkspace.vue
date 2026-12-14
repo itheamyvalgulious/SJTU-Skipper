@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { logViewKey } from "../plugins/agent/navigation";
 import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { pages, tabs, type SidebarSide } from "../core/pluginRegistry";
+import { pages, type SidebarSide, tabs } from "../core/pluginRegistry";
+import { logViewKey } from "../plugins/agent/navigation";
+import { appStore } from "../stores/app";
 import AppNavbar from "./AppNavbar.vue";
 import PageTabs from "./PageTabs.vue";
 import TabSidebar from "./TabSidebar.vue";
-import { appStore } from "../stores/app";
 import ViewContainer from "./ViewContainer.vue";
 
 const workspace = ref<HTMLElement | null>(null);

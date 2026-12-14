@@ -1,26 +1,27 @@
 <script setup lang="ts">
 import { Maximize2, Minimize2 } from "@lucide/vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import type { DocEntry, DocumentContentResponse } from "../../api/schemas";
 import { requestJson } from "../../api/client";
-import { selectionActions } from "../../core/pluginRegistry";
+import type { DocEntry, DocumentContentResponse } from "../../api/schemas";
+import AppButton from "../../components/AppButton.vue";
+import AppSelect from "../../components/AppSelect.vue";
 import MarkdownView from "../../components/MarkdownView.vue";
 import QaThread from "../../components/QaThread.vue";
-import { appStore } from "../../stores/app";
+import { selectionActions } from "../../core/pluginRegistry";
 import { useViewUpdates } from "../../core/viewUpdates";
-import { activeToc, headingPrefix as prefix, type TocEntry } from "./navigation";
-import AppSelect from "../../components/AppSelect.vue";
-import AppButton from "../../components/AppButton.vue";
+import { appStore } from "../../stores/app";
 import {
   categoryTitle,
   documentCategory,
   documentGroupKey,
   documentTitle,
-  groupDocuments,
-  fetchDocuments,
   fetchContent,
+  fetchDocuments,
+  groupDocuments,
   preferredDocument,
 } from "./documents";
+import { activeToc, headingPrefix as prefix, type TocEntry } from "./navigation";
+
 const props = defineProps<{
   pageId: string;
   classId?: string;

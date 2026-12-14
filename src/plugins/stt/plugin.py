@@ -81,7 +81,6 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="STT",
         section="STT 提供方",
         order=25,
-        secret=True,
         visible_when=("stt.provider", ("compatible",)),
     ),
     SettingsSpec(
@@ -92,7 +91,6 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="STT",
         section="STT 提供方",
         order=30,
-        secret=True,
         visible_when=("stt.provider", ("google",)),
     ),
     SettingsSpec(
@@ -134,7 +132,6 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="STT",
         section="STT 提供方",
         order=70,
-        secret=True,
         visible_when=("stt.provider", ("aliyun_paraformer",)),
     ),
     SettingsSpec(
@@ -165,7 +162,6 @@ _SETTING_SPECS: list[SettingsSpec] = [
         group="STT",
         section="STT 提供方",
         order=85,
-        secret=True,
         visible_when=("stt.provider", ("tencent_asr",)),
     ),
     SettingsSpec(

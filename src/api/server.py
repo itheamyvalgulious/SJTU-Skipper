@@ -15,7 +15,6 @@ from uuid import uuid4
 import httpx2
 from fastapi import (
     FastAPI,
-    File,
     Form,
     HTTPException,
     Request,
@@ -451,7 +450,7 @@ def create_app(runtime: Runtime) -> FastAPI:
             "groups": [
                 {"name": name, "items": items} for name, items in groups.items()
             ],
-            "values": _call(settings, "all", public=True, scope="server"),
+            "values": _call(settings, "all", scope="server"),
         }
 
     @app.put("/api/admin/settings", response_model=SettingsResponse)
@@ -676,7 +675,7 @@ def create_app(runtime: Runtime) -> FastAPI:
 
     @app.post("/api/input/upload")
     async def input_upload(
-        file: UploadFile = File(...),
+        file: UploadFile,
         title: str = Form(""),
         auto_note: bool = Form(True),
         course_id: str = Form(""),
@@ -890,7 +889,7 @@ def create_app(runtime: Runtime) -> FastAPI:
             "groups": [
                 {"name": name, "items": items} for name, items in groups.items()
             ],
-            "values": _call(settings, "all", public=True, scope="user"),
+            "values": _call(settings, "all", scope="user"),
         }
 
     @app.put("/api/settings", response_model=SettingsResponse)

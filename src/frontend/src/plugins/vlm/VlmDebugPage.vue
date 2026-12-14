@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { RefreshCw } from "@lucide/vue";
-import AppButton from "../../components/AppButton.vue";
 import { computed, ref, watch } from "vue";
 import { requestJson } from "../../api/client";
 import type { BoardEntry, VlmFeedResponse } from "../../api/schemas";
-import { appStore } from "../../stores/app";
+import AppButton from "../../components/AppButton.vue";
 import { useViewUpdates } from "../../core/viewUpdates";
+import { appStore } from "../../stores/app";
+
 const classId = computed(() => appStore.state.selectedClassId);
 const feed = ref<VlmFeedResponse>({ class_id: "", entries: [], items: [] });
 const error = ref("");
