@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppButton from "./AppButton.vue";
 import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { commands, pages, type SidebarSide, tabs } from "../core/pluginRegistry";
@@ -141,14 +142,15 @@ onUnmounted(() => {
           <h2>课程</h2>
           <div class="panel-actions">
             <div id="left-panel-actions" />
-            <button
+            <AppButton
+              variant="text"
+              icon-only
+              :icon="X"
               type="button"
               aria-label="收起课程面板"
               title="收起课程面板"
               @click="togglePanel('left')"
-            >
-              <X :size="16" :stroke-width="1.75" aria-hidden="true" />
-            </button>
+            />
           </div>
         </header>
         <TabSidebar
@@ -222,14 +224,15 @@ onUnmounted(() => {
       >
         <header class="panel-header">
           <h2>生成</h2>
-          <button
+          <AppButton
+            variant="text"
+            icon-only
+            :icon="X"
             type="button"
             aria-label="收起生成面板"
             title="收起生成面板"
             @click="togglePanel('right')"
-          >
-            <X :size="16" :stroke-width="1.75" aria-hidden="true" />
-          </button>
+          />
         </header>
         <TabSidebar
           side="right"
@@ -321,23 +324,7 @@ onUnmounted(() => {
   font-weight: 600;
   color: var(--muted);
 }
-.panel-header button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  width: 28px;
-  height: 28px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 20px;
-}
-.panel-header button:hover {
-  background: var(--hover);
-}
+
 .panel-content {
   flex: 1;
   min-height: 0;

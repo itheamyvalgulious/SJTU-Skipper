@@ -796,7 +796,7 @@ def test_assistant_role(reader_page, tmp_path, monkeypatch):
         assert resolved.inner_text() == "lecture/example:medium"
         target.fill("opencode/flash")
         with page.expect_response("**/api/llm/configuration") as saved:
-            role.locator('[data-llm-action="save-role"]').click()
+            page.locator("[data-settings-save]").click()
         assert saved.value.ok
         selectors = saved.value.json()["selectors"]
         assert selectors["note_assistant"] == "opencode/flash"
@@ -837,7 +837,7 @@ def test_admin_permissions(reader_page, tmp_path):
         with page.expect_response(
             lambda r: r.url.endswith("/api/admin/roles") and r.request.method == "PUT"
         ) as saved:
-            page.locator("#admin-role-save").click()
+            page.locator("[data-settings-save]").click()
         assert saved.value.ok
         page.reload()
         page.locator("[data-category=roles]").click()
@@ -849,7 +849,7 @@ def test_admin_permissions(reader_page, tmp_path):
         page.locator("[data-user-id=member] button").click()
         page.locator("input[name=role][value=Auditor-A]").check()
         with page.expect_response("**/users/member/roles") as assigned:
-            page.locator("#admin-member-save").click()
+            page.locator("[data-settings-save]").click()
         assert assigned.value.ok
         page.locator("#admin-permissions-toggle").click()
         row = page.locator(

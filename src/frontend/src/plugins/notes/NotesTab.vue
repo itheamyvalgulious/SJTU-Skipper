@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppFormField from "../../components/AppFormField.vue";
 import { FilePenLine, Files, FileText, Logs, RefreshCw, Trash2 } from "@lucide/vue";
 import { computed, ref, shallowRef, watch } from "vue";
 import { requestJson } from "../../api/client";
@@ -221,8 +222,12 @@ watch(
         "
         class="scope-settings"
       >
-        <label v-for="item in scopeSettings" :key="item.key" :for="`notes-scope-${item.key}`">
-          {{ item.label }}
+        <AppFormField
+          v-for="item in scopeSettings"
+          :key="item.key"
+          :id="`notes-scope-${item.key}`"
+          :label="item.label"
+        >
           <AppSelect
             :id="`notes-scope-${item.key}`"
             :model-value="scopes[item.key] ?? null"
@@ -231,7 +236,7 @@ watch(
             :options="item.options"
             :aria-label="item.label"
           />
-        </label>
+        </AppFormField>
       </div>
       <div class="actions">
         <AppButton
@@ -256,8 +261,13 @@ watch(
           删除笔记输出
         </AppButton>
       </div>
-      <label v-if="appStore.can('notes.generate')" class="instruction"
-        >生成说明<textarea v-model="instruction" rows="3" placeholder="可选的生成要求" /></label
+      <AppFormField id="notes-instruction" label="生成说明" v-if="appStore.can('notes.generate')"
+        ><textarea
+          id="notes-instruction"
+          v-model="instruction"
+          rows="3"
+          placeholder="可选的生成要求"
+        /></AppFormField
       >
       <AppDropdown
         v-if="appStore.can('agent.log.read')"
@@ -303,24 +313,12 @@ watch(
 </template>
 
 <style scoped>
-.scope-settings,
-.scope-settings label {
-  display: grid;
-  gap: 0.4rem;
-}
-.scope-settings {
-  margin-block: 0.6rem;
-}
 .actions {
   display: grid;
   gap: 0.4rem;
   margin: 0.5rem 0;
 }
-.instruction {
-  display: grid;
-  gap: 0.35rem;
-  margin: 0.6rem 0;
-}
+
 textarea {
   width: 100%;
   resize: vertical;

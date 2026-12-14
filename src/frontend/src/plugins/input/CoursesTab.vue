@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RemoteVideoFields from "../../components/RemoteVideoFields.vue";
 import { ChevronDown, Link, LoaderCircle, RefreshCw, Trash2, Upload } from "@lucide/vue";
 import {
   computed,
@@ -12,7 +13,7 @@ import {
 import { requestJson, uploadMultipart } from "../../api/client";
 import type { CourseClassNode, CourseNode, CourseTreeResponse, TaskState } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
-import AppSelect from "../../components/AppSelect.vue";
+
 import { appStore, phaseId, phaseKind } from "../../stores/app";
 
 const nodes = ref<CourseNode[]>([]);
@@ -434,36 +435,13 @@ onUnmounted(() => {
         data-testid="remote-url-form"
         @submit.prevent="submitRemoteUrl"
       >
-        <input
-          v-model="remoteUrl"
-          type="url"
-          required
-          placeholder="https://example.com/lecture.mp4"
-          :disabled="submittingUrl"
-          aria-label="远程视频 URL"
-        >
-        <input
-          v-model="remoteTitle"
-          type="text"
-          placeholder="课程名称（可选）"
-          :disabled="submittingUrl"
-          aria-label="课程名称"
-        >
-        <div class="remote-form-row">
-          <AppSelect
-            v-model="remoteKind"
-            compact
-            :options="[
-              { value: 'recording', label: '录播' },
-              { value: 'live', label: '直播' },
-            ]"
-            aria-label="来源类型"
-          />
-          <label v-if="appStore.can('notes.generate')" class="inline-check">
-            <input v-model="remoteAutoNote" type="checkbox" :disabled="submittingUrl">
-            <span>自动笔记</span>
-          </label>
-        </div>
+        <RemoteVideoFields
+          v-model:source="remoteUrl"
+          v-model:title="remoteTitle"
+          v-model:kind="remoteKind"
+          v-model:auto-note="remoteAutoNote"
+          :busy="submittingUrl"
+        />
         <div class="remote-form-actions">
           <AppButton
             type="submit"
@@ -623,29 +601,7 @@ onUnmounted(() => {
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
-.remote-url-form input[type="url"],
-.remote-url-form input[type="text"] {
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--layer, var(--surface));
-  color: var(--fg);
-  font-size: 12px;
-}
-.remote-form-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.inline-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 12px;
-}
+
 .remote-form-actions {
   display: flex;
   align-items: center;

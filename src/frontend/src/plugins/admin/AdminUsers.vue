@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppFormField from "../../components/AppFormField.vue";
 import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { requestJson } from "../../api/client";
 import type { UserInfo } from "../../api/schemas";
@@ -83,6 +84,11 @@ async function run(action: "load" | "roles" | "credits") {
   }
 }
 onMounted(() => run("load"));
+defineExpose({
+  busy,
+  saveable: computed(() => canAssign.value && !!user.value),
+  save: () => run("roles"),
+});
 </script>
 
 <template>
@@ -103,11 +109,21 @@ onMounted(() => run("load"));
       <AppPanel :title="`#${id} ${user.display_name || user.login_id}`">
         <p id="admin-current-roles">当前角色：{{ user.roles.join("、") || "无" }}</p>
         <form v-if="canAssign" @submit.prevent="run('roles')">
-          <label v-for="role in roles" :key="role">
-            <input v-model="draft" type="checkbox" name="role" :value="role" :disabled="busy">
-            {{ role }}
-          </label>
-          <AppButton id="admin-member-save" type="submit" :busy="busy">保存用户角色</AppButton>
+          <AppFormField
+            v-for="role in roles"
+            :key="role"
+            :id="'member-role-' + role"
+            :label="role"
+            checkbox
+            ><input
+              :id="'member-role-' + role"
+              v-model="draft"
+              type="checkbox"
+              name="role"
+              :value="role"
+              :disabled="busy"
+            ></AppFormField
+          >
         </form>
         <AppButton
           v-if="canRead"
@@ -126,35 +142,39 @@ onMounted(() => run("load"));
       </AppPanel>
       <AppPanel v-if="appStore.can('admin.credits.adjust')" title="调整额度">
         <form @submit.prevent="run('credits')">
-          <AppSelect
-            id="admin-credit-bucket"
-            v-model="bucket"
-            aria-label="额度类型"
-            :options="[
-              { value: 'llm', label: 'LLM 额度' },
-              { value: 'stt', label: 'STT 秒数' },
-            ]"
-          />
-          <AppSelect
-            id="admin-credit-mode"
-            v-model="mode"
-            aria-label="操作方式"
-            :options="[
-              { value: 'delta', label: '增减额度' },
-              { value: 'balance', label: '设置余额' },
-            ]"
-          />
-          <label
-            >数值
+          <AppFormField id="admin-credit-bucket" label="额度类型"
+            ><AppSelect
+              id="admin-credit-bucket"
+              v-model="bucket"
+              aria-label="额度类型"
+              :options="[
+                { value: 'llm', label: 'LLM 额度' },
+                { value: 'stt', label: 'STT 秒数' },
+              ]"
+            /></AppFormField
+          >
+          <AppFormField id="admin-credit-mode" label="操作方式"
+            ><AppSelect
+              id="admin-credit-mode"
+              v-model="mode"
+              aria-label="操作方式"
+              :options="[
+                { value: 'delta', label: '增减额度' },
+                { value: 'balance', label: '设置余额' },
+              ]"
+            /></AppFormField
+          >
+          <AppFormField id="admin-credit-amount" label="数值" compact>
             <input
               id="admin-credit-amount"
               v-model.number="amount"
               type="number"
               required
               :min="mode === 'balance' ? 0 : undefined"
-            ></label
+            ></AppFormField
+          ><AppFormField id="admin-credit-reason" label="原因"
+            ><input id="admin-credit-reason" v-model="reason" required></AppFormField
           >
-          <label>原因 <input id="admin-credit-reason" v-model="reason" required></label>
           <AppButton type="submit" :busy="busy">应用额度变更</AppButton>
         </form>
       </AppPanel>
@@ -209,8 +229,10 @@ section {
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
-.actions,
 form {
+  margin-bottom: 10px;
+}
+.actions {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppButton from "./components/AppButton.vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import CommandPalette from "./components/CommandPalette.vue";
 import LoginPage from "./components/LoginPage.vue";
@@ -93,7 +94,7 @@ onMounted(() => {
   <SplitWorkspace v-else-if="ready" />
   <div v-else-if="startupError" class="loading" role="alert">
     <p>启动失败：{{ startupError }}</p>
-    <button type="button" @click="initialize()">重新加载</button>
+    <AppButton variant="primary" @click="initialize()">重新加载</AppButton>
   </div>
   <div v-else class="loading">正在加载…</div>
   <CommandPalette v-if="ready && !authRequired" />

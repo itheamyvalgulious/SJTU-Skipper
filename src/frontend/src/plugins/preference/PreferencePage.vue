@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppFormField from "../../components/AppFormField.vue";
 import { Check, RefreshCw, Save, Trash2, X } from "@lucide/vue";
 import { onMounted, ref } from "vue";
 import { requestJson } from "../../api/client";
@@ -81,9 +82,9 @@ onMounted(() => void run(load));
       />
     </template>
     <form v-if="appStore.can('preference.entry.write')" @submit.prevent="add">
-      <label>偏好正文<textarea v-model="text" required /></label>
-      <label for="preference-scope"
-        >适用范围
+      <AppFormField id="preference-text" label="偏好正文"
+        ><textarea id="preference-text" v-model="text" required /></AppFormField
+      ><AppFormField id="preference-scope" label="适用范围">
         <AppSelect
           id="preference-scope"
           v-model="scope"
@@ -93,7 +94,7 @@ onMounted(() => void run(load));
           ]"
           aria-label="适用范围"
         />
-      </label>
+      </AppFormField>
       <AppButton :icon="Save" variant="primary" type="submit" :disabled="busy || !text.trim()"
         >保存偏好</AppButton
       >
@@ -181,17 +182,13 @@ h5 {
   color: var(--muted);
 }
 form {
-  display: grid;
-  gap: 0.75rem;
+  display: block;
 }
 textarea {
   min-height: 5rem;
   padding: 0.5rem;
 }
-label {
-  display: grid;
-  gap: 0.35rem;
-}
+
 .preference-record p {
   white-space: pre-wrap;
 }

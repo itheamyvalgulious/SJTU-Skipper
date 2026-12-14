@@ -58,12 +58,14 @@ def test_personal_llm_access(reader_page, tmp_path, monkeypatch):
         checkbox = page.locator("#llm-use-personal")
         page.locator("#llm-use-personal:enabled").wait_for()
         assert not checkbox.is_checked()
+        checkbox.click()
+        assert checkbox.is_checked()
         with page.expect_response(
             lambda res: (
                 res.url.endswith("/api/settings") and res.request.method == "PUT"
             )
         ) as saved:
-            checkbox.click()
+            page.locator("[data-settings-save]").click()
         assert saved.value.ok
         assert saved.value.request.post_data_json == {
             "values": {"llm.use_personal": True}

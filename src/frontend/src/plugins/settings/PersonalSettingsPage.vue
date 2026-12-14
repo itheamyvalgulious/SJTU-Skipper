@@ -1,19 +1,15 @@
 <script setup lang="ts">
-import { Save } from "@lucide/vue";
+import SettingsGroupPanel from "../../components/SettingsGroupPanel.vue";
 import { computed, reactive, ref, shallowRef } from "vue";
 import { requestJson } from "../../api/client";
 import type {
   JsonObject,
-  JsonPrimitive,
   JsonValue,
   SettingDefinition,
   SettingsGroup,
   SettingsResponse,
 } from "../../api/schemas";
-import AppButton from "../../components/AppButton.vue";
-import AppFormField from "../../components/AppFormField.vue";
-import AppPanel from "../../components/AppPanel.vue";
-import AppSelect from "../../components/AppSelect.vue";
+
 import SettingsLayout from "../../components/SettingsLayout.vue";
 import { settingsSections } from "../../core/pluginRegistry";
 import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
@@ -62,15 +58,7 @@ const activeGroup = computed(() =>
 const activeSection = computed(() =>
   settingsSections.find((section) => `section:${section.id}` === activeCategory.value),
 );
-const activeGroupSections = computed(() => {
-  const sections = new Map<string, SettingDefinition[]>();
-  for (const item of activeGroup.value?.items ?? []) {
-    const items = sections.get(item.section);
-    if (items) items.push(item);
-    else sections.set(item.section, [item]);
-  }
-  return Array.from(sections, ([name, items]) => ({ name, items }));
-});
+
 function canEdit(key: string): boolean {
   return (
     appStore.can("settings.personal.write") &&
@@ -83,9 +71,7 @@ function isVisible(item: SettingDefinition): boolean {
   if (!condition) return true;
   return condition.values.includes(values[condition.key] ?? null);
 }
-function hasValue(value: JsonValue | undefined): boolean {
-  return value !== null && value !== undefined;
-}
+
 function applySettings(response: SettingsResponse): void {
   schema.value = response.groups;
   for (const key of Object.keys(values)) delete values[key];
@@ -115,29 +101,7 @@ async function load(): Promise<void> {
     if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
-async function setPersonal(enabled: boolean): Promise<void> {
-  if (
-    !loaded.value ||
-    busy.value ||
-    personal.value?.readonly ||
-    !canEdit(personalKey) ||
-    !appStore.can("settings.personal.read") ||
-    !appStore.can("llm.catalog.read")
-  )
-    return;
-  busy.value = true;
-  error.value = "";
-  try {
-    const response = await requestJson<SettingsResponse>("PUT", "/api/settings", {
-      values: { [personalKey]: enabled },
-    });
-    values[personalKey] = response.values[personalKey] === true;
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    busy.value = false;
-  }
-}
+const section = ref<{ save: () => void; busy: boolean; saveable: boolean }>();
 async function save(): Promise<void> {
   if (!loaded.value || busy.value) return;
   if (!appStore.can("settings.personal.read") || !appStore.can("settings.personal.write")) return;
@@ -171,144 +135,47 @@ useViewUpdates(load, (event) => event.type === "settings.updated");
 </script>
 
 <template>
-  <main v-if="appStore.can('settings.personal.read')" class="personal-settings-page">
-    <header>
-      <h1>个人设置</h1>
-      <AppButton
-        v-if="appStore.can('settings.personal.write')"
-        :icon="Save"
-        variant="primary"
-        type="button"
-        :disabled="busy || !loaded"
-        @click="save"
-        >保存设置</AppButton
-      >
-    </header>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <SettingsLayout v-model="selectedCategory" :categories="categories">
-      <AppPanel v-if="activeGroup" :key="activeGroup.name" class="group" :title="activeGroup.name">
-        <section
-          v-for="section in activeGroupSections"
-          :key="section.name"
-          class="settings-section"
-          :data-settings-section="section.name"
-        >
-          <h3 v-if="section.name">{{ section.name }}</h3>
-          <AppFormField
-            v-for="item in section.items"
-            :key="item.key"
-            :id="`setting-${item.key}`"
-            :label="item.label"
-            :description="item.description"
-            :checkbox="item.type === 'bool'"
-            :compact="item.type === 'int' || item.type === 'float'"
-          >
-            <input
-              v-if="item.type === 'bool'"
-              v-model="values[item.key]"
-              :id="`setting-${item.key}`"
-              type="checkbox"
-              :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-              :disabled="busy || item.readonly || !canEdit(item.key)"
-            >
-            <AppSelect
-              v-else-if="item.type === 'select'"
-              :id="`setting-${item.key}`"
-              :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-              :model-value="values[item.key] as JsonPrimitive"
-              @update:model-value="values[item.key] = $event"
-              :options="item.options"
-              :disabled="busy || item.readonly || !canEdit(item.key)"
-              :aria-label="item.label"
-            />
-            <textarea
-              v-else-if="item.type === 'text' || item.type === 'json'"
-              :id="`setting-${item.key}`"
-              :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-              :value="String(values[item.key] ?? '')"
-              @input="values[item.key] = ($event.target as HTMLTextAreaElement).value"
-              :placeholder="item.placeholder"
-              :readonly="busy || item.readonly || !canEdit(item.key)"
-            />
-            <input
-              v-else
-              v-model="values[item.key]"
-              :id="`setting-${item.key}`"
-              :aria-describedby="item.description ? `setting-${item.key}-hint` : undefined"
-              :type="item.type === 'int' || item.type === 'float' ? 'number' : 'text'"
-              :step="item.type === 'float' ? 'any' : undefined"
-              :placeholder="item.placeholder"
-              :readonly="busy || item.readonly || !canEdit(item.key)"
-            >
-            <template #status>
-              <small v-if="item.nullable && !hasValue(values[item.key])" class="nullable"
-                >未设置</small
-              >
-            </template>
-          </AppFormField>
-        </section>
-      </AppPanel>
-      <KeepAlive>
-        <component
-          v-if="activeSection"
-          :is="activeSection.component"
-          :key="activeSection.id"
-          v-bind="
-            activeSection.id === 'llm'
-              ? {
-                  usePersonal: values[personalKey] === true,
-                  personalDisabled:
-                    !loaded || busy || !!personal?.readonly || !canEdit(personalKey),
-                  onSetPersonal: setPersonal,
-                }
-              : {}
-          "
-        />
-      </KeepAlive>
-    </SettingsLayout>
-  </main>
+  <SettingsLayout
+    v-if="appStore.can('settings.personal.read')"
+    title="个人设置"
+    v-model="selectedCategory"
+    :categories="categories"
+    :saveable="section?.saveable ?? (!!activeGroup && appStore.can('settings.personal.write'))"
+    :busy="busy || !loaded || !!section?.busy"
+    @save="section ? section.save() : save()"
+    ><template #status><p v-if="error" class="error" role="alert">{{ error }}</p></template>
+    <SettingsGroupPanel
+      v-if="activeGroup"
+      :key="activeGroup.name"
+      :group="activeGroup"
+      :values="values"
+      prefix="setting"
+      :busy="busy"
+      :can-edit="canEdit"
+    />
+    <KeepAlive>
+      <component
+        ref="section"
+        v-if="activeSection"
+        :is="activeSection.component"
+        :key="activeSection.id"
+        v-bind="
+          activeSection.id === 'llm'
+            ? {
+                usePersonal: values[personalKey] === true,
+                personalDisabled: !loaded || busy || !!personal?.readonly || !canEdit(personalKey),
+                onSetPersonal: (enabled: boolean) => {
+                  values[personalKey] = enabled;
+                },
+              }
+            : {}
+        "
+      />
+    </KeepAlive>
+  </SettingsLayout>
 </template>
-
 <style scoped>
-.settings-page {
-  padding: 1.25rem;
-  color: var(--fg);
-  min-width: 0;
-}
-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-h1 {
-  margin: 0;
-  font-size: 1.35rem;
-}
-.settings-section + .settings-section {
-  margin-top: 24px;
-  padding-top: 20px;
-  border-top: 1px solid var(--border-subtle);
-}
-.settings-section h3 {
-  margin: 0 0 16px;
-  font-size: 14px;
-  font-weight: 600;
-}
-input:not([type="checkbox"]),
-textarea {
-  width: 100%;
-  padding: 0.5rem;
-}
-textarea {
-  min-height: 5rem;
-  resize: vertical;
-}
 .error {
   color: var(--error);
-}
-@media (max-width: 640px) {
-  .personal-settings-page {
-    padding: 12px;
-  }
 }
 </style>

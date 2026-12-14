@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppFormField from "../../components/AppFormField.vue";
 import { Maximize2, Minimize2 } from "@lucide/vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { requestJson } from "../../api/client";
@@ -448,7 +449,7 @@ onUnmounted(() => {
           class="selection-popover"
           role="toolbar"
         >
-          <button
+          <AppButton
             v-for="action in selectionActions"
             :key="action.id"
             type="button"
@@ -456,7 +457,7 @@ onUnmounted(() => {
             @mousedown.prevent
           >
             {{ action.title }}
-          </button>
+          </AppButton>
         </div>
       </section>
       <Teleport
@@ -471,7 +472,9 @@ onUnmounted(() => {
       >
         <form class="ask-editor" @submit.prevent="submitAsk">
           <blockquote>{{ selectedText }}</blockquote>
-          <label>问题<textarea v-model="question" required /></label>
+          <AppFormField id="reader-question" label="问题"
+            ><textarea id="reader-question" v-model="question" required /></AppFormField
+          >
           <div class="ask-actions">
             <AppButton
               variant="primary"
@@ -504,9 +507,7 @@ header {
 .document-select {
   max-width: 60%;
 }
-button {
-  cursor: pointer;
-}
+
 .document {
   position: relative;
 }
@@ -562,9 +563,9 @@ button {
   border-radius: 0.5rem;
   background: var(--surface);
 }
-.ask-editor label {
-  display: grid;
-  gap: 0.4rem;
+.ask-editor .app-form-field {
+  margin: 0;
+  max-width: none;
 }
 .ask-actions {
   display: flex;

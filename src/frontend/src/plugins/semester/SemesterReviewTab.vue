@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppFormField from "../../components/AppFormField.vue";
 import { BookOpenCheck, FileUp, Play, RefreshCw, Square, Trash2 } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { requestJson, uploadMultipart } from "../../api/client";
@@ -234,14 +235,17 @@ watch(
         </p>
       </section>
 
-      <label v-if="appStore.can('semester.review.generate')" class="instruction">
-        复习重点说明
-        <textarea
+      <AppFormField
+        v-if="appStore.can('semester.review.generate')"
+        id="review-focus"
+        label="复习重点说明"
+        ><textarea
+          id="review-focus"
           v-model="instruction"
           rows="2"
           placeholder="可选：例如突出期中后定理体系与典型反例"
         />
-      </label>
+      </AppFormField>
 
       <p v-if="autoPreparedInfo" class="info-note">{{ autoPreparedInfo }}</p>
       <p v-if="semesterPhase" class="phase-state" data-testid="semester-phase-status">
@@ -341,12 +345,7 @@ watch(
   font-size: 0.8rem;
   margin: 0;
 }
-.instruction {
-  display: grid;
-  gap: 0.3rem;
-  margin: 0.5rem 0;
-  font-size: 0.84rem;
-}
+
 textarea {
   width: 100%;
   resize: vertical;

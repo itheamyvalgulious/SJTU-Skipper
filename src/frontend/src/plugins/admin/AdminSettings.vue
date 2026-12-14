@@ -1,19 +1,8 @@
 <script setup lang="ts">
-import { Save } from "@lucide/vue";
+import SettingsGroupPanel from "../../components/SettingsGroupPanel.vue";
 import { computed, onMounted, reactive, ref, shallowRef } from "vue";
 import { requestJson } from "../../api/client";
-import type {
-  JsonObject,
-  JsonPrimitive,
-  JsonValue,
-  SettingDefinition,
-  SettingsGroup,
-  SettingsResponse,
-} from "../../api/schemas";
-import AppButton from "../../components/AppButton.vue";
-import AppFormField from "../../components/AppFormField.vue";
-import AppPanel from "../../components/AppPanel.vue";
-import AppSelect from "../../components/AppSelect.vue";
+import type { JsonObject, JsonValue, SettingsGroup, SettingsResponse } from "../../api/schemas";
 
 import { appStore } from "../../stores/app";
 import LlmSettingsSection from "../llm/LlmSettingsSection.vue";
@@ -50,16 +39,6 @@ const activeGroupName = computed(() =>
 const activeGroup = computed(() =>
   visibleGroups.value.find((group) => group.name === activeGroupName.value),
 );
-
-const activeSections = computed(() => {
-  const sections = new Map<string, SettingDefinition[]>();
-  for (const item of activeGroup.value?.items ?? []) {
-    const bucket = sections.get(item.section);
-    if (bucket) bucket.push(item);
-    else sections.set(item.section, [item]);
-  }
-  return Array.from(sections, ([name, items]) => ({ name, items }));
-});
 
 function applyServerSettings(response: SettingsResponse): void {
   schema.value = response.groups;
@@ -120,107 +99,36 @@ async function saveServerSettings(): Promise<void> {
     settingsBusy.value = false;
   }
 }
+const section = ref<InstanceType<typeof LlmSettingsSection>>();
+defineExpose({
+  save: () => (section.value ? section.value.save() : saveServerSettings()),
+  busy: computed(() => section.value?.busy ?? settingsBusy.value),
+  saveable: computed(
+    () =>
+      section.value?.saveable ??
+      (writable.value && !!activeGroup.value && activeGroupName.value !== "LLM"),
+  ),
+});
 </script>
 <template>
   <section>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
 
-    <LlmSettingsSection v-if="llm && activeGroupName === 'LLM'" system />
+    <LlmSettingsSection ref="section" v-if="llm && activeGroupName === 'LLM'" system />
     <div v-else-if="loaded && activeGroup">
-      <div v-if="writable && activeGroup" class="panel-actions">
-        <AppButton
-          type="button"
-          variant="primary"
-          :icon="Save"
-          :busy="settingsBusy"
-          @click="saveServerSettings"
-        >
-          保存系统设置
-        </AppButton>
-      </div>
-      <fieldset :disabled="!writable || settingsBusy">
-        <AppPanel :key="activeGroup.name" :title="activeGroup.name">
-          <section v-for="section in activeSections" :key="section.name" class="settings-section">
-            <h3 v-if="section.name">{{ section.name }}</h3>
-            <AppFormField
-              v-for="item in section.items"
-              :key="item.key"
-              :id="`admin-setting-${item.key}`"
-              :label="item.label"
-              :description="item.description"
-              :checkbox="item.type === 'bool'"
-              :compact="item.type === 'int' || item.type === 'float'"
-            >
-              <input
-                v-if="item.type === 'bool'"
-                :id="`admin-setting-${item.key}`"
-                :disabled="!!item.readonly"
-                v-model="values[item.key]"
-                type="checkbox"
-              >
-              <AppSelect
-                v-else-if="item.type === 'select'"
-                :id="`admin-setting-${item.key}`"
-                :model-value="values[item.key] as JsonPrimitive"
-                :disabled="!writable || !!item.readonly"
-                :options="item.options"
-                :aria-label="item.label"
-                @update:model-value="values[item.key] = $event"
-              />
-              <textarea
-                v-else-if="item.type === 'text' || item.type === 'json'"
-                :id="`admin-setting-${item.key}`"
-                :readonly="!!item.readonly"
-                :value="String(values[item.key] ?? '')"
-                :placeholder="item.placeholder"
-                @input="values[item.key] = ($event.target as HTMLTextAreaElement).value"
-              />
-              <input
-                v-else
-                :id="`admin-setting-${item.key}`"
-                :disabled="!!item.readonly"
-                v-model="values[item.key]"
-                :type="item.type === 'int' || item.type === 'float' ? 'number' : 'text'"
-                :step="item.type === 'float' ? 'any' : undefined"
-                :placeholder="item.placeholder"
-              >
-            </AppFormField>
-          </section>
-        </AppPanel>
-      </fieldset>
+      <SettingsGroupPanel
+        :key="activeGroup.name"
+        :group="activeGroup"
+        :values="values"
+        prefix="admin-setting"
+        :busy="settingsBusy"
+        :can-edit="() => writable"
+      />
     </div>
   </section>
 </template>
 <style scoped>
-fieldset {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  min-width: 0;
-}
-
-.panel-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 12px;
-}
-.settings-section + .settings-section {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
-}
-.settings-section h3 {
-  margin: 0 0 12px;
-  font-size: 14px;
-  font-weight: 600;
-}
-input:not([type="checkbox"]),
-textarea {
-  width: 100%;
-  padding: 0.5rem;
-}
-
 .error {
   color: var(--error);
 }

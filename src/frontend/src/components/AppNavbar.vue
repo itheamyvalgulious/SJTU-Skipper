@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppButton from "./AppButton.vue";
 import {
   BookOpen,
   Coins,
@@ -257,14 +258,14 @@ async function handleLogout(): Promise<void> {
       compact
       @update:model-value="appStore.setTheme($event)"
     />
-    <button
+    <AppButton
+      variant="text"
+      :icon="SquareTerminal"
       v-if="commands.length"
-      type="button"
       aria-label="打开命令面板"
       @click="appStore.state.paletteOpen = true"
+      >命令</AppButton
     >
-      <SquareTerminal :size="16" aria-hidden="true" />命令
-    </button>
   </header>
 </template>
 

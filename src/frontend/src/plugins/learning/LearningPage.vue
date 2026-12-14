@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppFormField from "../../components/AppFormField.vue";
 import { Pencil, RefreshCw, Save, Search, Trash2 } from "@lucide/vue";
 import { onMounted, ref } from "vue";
 import { requestJson } from "../../api/client";
@@ -97,12 +98,18 @@ onMounted(() => {
 <template>
   <AppPanel v-if="appStore.can('learning.record.read')" class="learning-page" title="学情">
     <form v-if="appStore.can('learning.record.write')" @submit.prevent="save">
-      <input v-model="topic" aria-label="知识点" placeholder="知识点" required>
-      <AppSelect
-        v-model="level"
-        :options="Object.entries(levelLabels).map(([value, label]) => ({ value, label }))"
-        aria-label="掌握程度"
-      /><textarea v-model="evidence" aria-label="判断依据" placeholder="判断依据" required />
+      <AppFormField id="learning-topic" label="知识点"
+        ><input id="learning-topic" v-model="topic" required></AppFormField
+      ><AppFormField id="learning-level" label="掌握程度"
+        ><AppSelect
+          id="learning-level"
+          v-model="level"
+          :options="Object.entries(levelLabels).map(([value, label]) => ({ value, label }))"
+          aria-label="掌握程度"
+        /></AppFormField
+      ><AppFormField id="learning-evidence" label="判断依据"
+        ><textarea id="learning-evidence" v-model="evidence" required /></AppFormField
+      >
       <AppButton :icon="Save" variant="primary" type="submit" :disabled="busy">记录学情</AppButton>
     </form>
     <form class="search" @submit.prevent="search">
@@ -150,7 +157,7 @@ onMounted(() => {
   margin-inline: auto;
   padding: 1rem;
 }
-form {
+form.search {
   display: grid;
   gap: 0.5rem;
   margin-bottom: 1rem;

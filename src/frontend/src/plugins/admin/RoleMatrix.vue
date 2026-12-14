@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppFormField from "../../components/AppFormField.vue";
 import { computed, onMounted, ref, shallowRef } from "vue";
 import { requestJson } from "../../api/client";
 import AppButton from "../../components/AppButton.vue";
@@ -72,19 +73,20 @@ async function sync(save: boolean) {
   }
 }
 onMounted(() => sync(false));
+defineExpose({
+  busy,
+  saveable: computed(() => writable.value && !!current.value),
+  save: () => sync(true),
+});
 </script>
 
 <template>
   <section>
     <form v-if="writable && current" @submit.prevent="add">
-      <label
-        >角色名
-        <input id="admin-role-name" v-model.trim="name" required :disabled="busy"></label
+      <AppFormField id="admin-role-name" label="角色名"
+        ><input id="admin-role-name" v-model.trim="name" required :disabled="busy"></AppFormField
       >
       <AppButton id="admin-role-add" type="submit" :disabled="busy">新增角色</AppButton>
-      <AppButton id="admin-role-save" type="button" :busy="busy" @click="sync(true)"
-        >保存角色权限</AppButton
-      >
     </form>
     <AppButton type="button" :disabled="busy" @click="sync(false)">重新加载并放弃草稿</AppButton>
     <p v-if="error" role="alert">{{ error }}</p>
@@ -132,6 +134,13 @@ form {
   gap: 8px;
   align-items: center;
   margin-bottom: 8px;
+}
+form .app-form-field {
+  flex: 1 1 12rem;
+  margin: 0;
+}
+form {
+  align-items: end;
 }
 .matrix {
   overflow: auto;

@@ -45,11 +45,23 @@ async function sync(save: boolean) {
   }
 }
 onMounted(() => sync(false));
+const form = ref<HTMLFormElement>();
+defineExpose({
+  busy,
+  saveable: computed(() => writable.value && !!config.value),
+  save: () => form.value?.requestSubmit(),
+});
 </script>
 
 <template>
   <AppPanel title="遥测">
-    <form v-if="config" id="admin-telemetry" @submit.prevent="sync(true)" @input="saved = false">
+    <form
+      v-if="config"
+      ref="form"
+      id="admin-telemetry"
+      @submit.prevent="sync(true)"
+      @input="saved = false"
+    >
       <fieldset :disabled="busy || !writable">
         <AppFormField id="telemetry-enabled" label="启用遥测" checkbox>
           <input id="telemetry-enabled" v-model="config.enabled" name="enabled" type="checkbox">
@@ -79,14 +91,19 @@ onMounted(() => sync(false));
         <AppFormField id="telemetry-logs" label="日志" checkbox>
           <input id="telemetry-logs" v-model="config.logs" name="logs" type="checkbox">
         </AppFormField>
-        <div v-for="(pair, index) in pairs" :key="index">
-          <input
-            v-model="pair[0]"
-            required
-            :aria-label="`请求头名称 ${index + 1}`"
-            name="header-name"
+        <div class="header-row" v-for="(pair, index) in pairs" :key="index">
+          <AppFormField
+            v-for="(name, i) in ['名称', '值']"
+            :key="name"
+            :id="'header-' + index + '-' + i"
+            :label="'请求头' + name + ' ' + (index + 1)"
+            ><input
+              :id="'header-' + index + '-' + i"
+              v-model="pair[i]"
+              :required="i === 0"
+              :name="i === 0 ? 'header-name' : 'header-value'"
+            ></AppFormField
           >
-          <input v-model="pair[1]" :aria-label="`请求头值 ${index + 1}`" name="header-value">
           <AppButton
             v-if="writable"
             type="button"
@@ -97,7 +114,7 @@ onMounted(() => sync(false));
             >移除</AppButton
           >
         </div>
-        <div v-if="writable">
+        <div class="actions" v-if="writable">
           <AppButton
             id="admin-header-add"
             type="button"
@@ -107,7 +124,6 @@ onMounted(() => sync(false));
             "
             >新增请求头</AppButton
           >
-          <AppButton type="submit" :busy="busy">保存遥测配置</AppButton>
         </div>
       </fieldset>
     </form>
@@ -123,7 +139,13 @@ fieldset {
   border: 0;
   min-width: 0;
 }
-fieldset > div:not(.app-form-field) {
+.header-row .app-form-field {
+  flex: 1 1 9rem;
+  margin: 0;
+}
+.header-row,
+.actions {
+  align-items: end;
   margin-top: 14px;
   display: flex;
   flex-wrap: wrap;

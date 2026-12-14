@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import RemoteVideoFields from "../../components/RemoteVideoFields.vue";
 import { Play } from "@lucide/vue";
 import { computed, ref } from "vue";
 import { requestJson } from "../../api/client";
 import type { ManualSourceRequest } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
-import AppSelect from "../../components/AppSelect.vue";
+
 import VideoPlayer from "../../components/VideoPlayer.vue";
 import { useLatestRequest } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
@@ -57,30 +58,14 @@ async function submit(): Promise<void> {
   >
     <h1>远程 URL 视频</h1>
     <form @submit.prevent="submit">
-      <label>标题<input v-model="title" :disabled="busy" required></label>
-      <label
-        >远程视频 URL<input
-          v-model="source"
-          type="url"
-          :disabled="busy"
-          required
-          placeholder="https://…"
-        ></label
-      >
-      <label for="manual-source-kind"
-        >来源类型<AppSelect
-          id="manual-source-kind"
-          v-model="kind"
-          :options="[
-            { value: 'recording', label: '录播' },
-            { value: 'live', label: '直播' },
-          ]"
-          aria-label="来源类型"
-        /></label
-      >
-      <label v-if="appStore.can('notes.generate')" class="check"
-        ><input v-model="autoNote" type="checkbox">自动生成笔记</label
-      >
+      <RemoteVideoFields
+        v-model:source="source"
+        v-model:title="title"
+        v-model:kind="kind"
+        v-model:auto-note="autoNote"
+        :busy="busy"
+        required-title
+      />
       <AppButton
         v-if="appStore.can('input.media.read')"
         :icon="Play"
@@ -115,18 +100,7 @@ form {
   max-width: 42rem;
   margin-bottom: 1rem;
 }
-label {
-  display: grid;
-  gap: 0.3rem;
-}
-input:not([type="checkbox"]) {
-  width: 100%;
-  padding: 0.5rem;
-}
-.check {
-  display: flex;
-  align-items: center;
-}
+
 .error {
   color: var(--error);
 }

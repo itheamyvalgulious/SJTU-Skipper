@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppFormField from "./AppFormField.vue";
 import { Bot, Brain, ChevronRight, MessageSquare, Send, ShieldCheck, Terminal } from "@lucide/vue";
 import { computed, nextTick, ref, useId, watch } from "vue";
 import { ApiError, requestJson } from "../api/client";
@@ -354,14 +355,15 @@ watch(
       class="execution-composer"
       @submit.prevent="sendMessage"
     >
-      <label :for="messageId">发送给 {{ selectedAgent.name }}</label>
-      <textarea
-        :id="messageId"
-        v-model="message"
-        required
-        placeholder="输入消息给 Agent"
-        @keydown.shift.enter="onMessageKeydown"
-      />
+      <AppFormField :id="messageId" :label="`发送给 ${selectedAgent.name}`">
+        <textarea
+          :id="messageId"
+          v-model="message"
+          required
+          placeholder="输入消息给 Agent"
+          @keydown.shift.enter="onMessageKeydown"
+        /></AppFormField
+      >
       <AppButton variant="secondary" :icon="Send" type="submit" :disabled="busy || !message.trim()"
         >发送</AppButton
       >
@@ -548,10 +550,9 @@ pre {
   border-radius: 20px;
   background: var(--layer);
 }
-.execution-composer label {
-  grid-column: 1 / -1;
-  font-size: 0.8rem;
-  color: var(--muted);
+.execution-composer .app-form-field {
+  margin: 0;
+  max-width: none;
 }
 textarea {
   min-height: 4rem;
