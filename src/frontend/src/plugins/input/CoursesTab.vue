@@ -11,8 +11,9 @@ import {
   ref,
 } from "vue";
 import { requestJson, uploadMultipart } from "../../api/client";
-import type { CourseClassNode, CourseNode, CourseTreeResponse, TaskState } from "../../api/schemas";
+import type { CourseClassNode, CourseNode, CourseTreeResponse } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
+import { formatMediaError } from "../../core/mediaErrors";
 
 import { appStore, phaseId, phaseKind } from "../../stores/app";
 
@@ -185,21 +186,30 @@ function select(node: CourseClassNode, course?: CourseNode): void {
     props: { classId: value.id, courseId },
   });
 }
-const processingLabels: Record<TaskState, string> = {
+type ClassProcessingState = "running" | "pending" | "prepared" | "completed";
+
+const processingLabels: Record<ClassProcessingState, string> = {
   running: "进行中",
   pending: "未开始",
+  prepared: "预处理完成",
   completed: "已完成",
 };
 const processingStates = computed(() => {
-  const states = new Map<string, TaskState>();
+  const states = new Map<string, ClassProcessingState>();
   if (!appStore.can("scheduler.state.read")) return states;
   for (const phase of appStore.state.schedulerState.phases) {
     if (phaseKind(phase) !== "class") continue;
     const classId = phaseId(phase);
     const previous = states.get(classId);
     if (previous === "running") continue;
-    if (phase.state === "running" || phase.state === "pending") states.set(classId, phase.state);
-    else if (!previous) states.set(classId, "completed");
+    if (phase.state === "running" || phase.state === "pending") {
+      states.set(classId, phase.state);
+    } else if (phase.state === "completed") {
+      const candidate: ClassProcessingState = phase.phase === "prepare" ? "prepared" : "completed";
+      if (!previous || (previous === "prepared" && candidate === "completed")) {
+        states.set(classId, candidate);
+      }
+    }
   }
   return states;
 });
@@ -267,7 +277,9 @@ async function onFileSelected(event: Event): Promise<void> {
     openAddedClass(result.class_id, title);
     appStore.toast(`已上传并加入默认课程：${title}`);
   } catch (cause) {
-    report([cause instanceof Error ? cause.message : String(cause)]);
+    report([
+      formatMediaError(cause instanceof Error ? cause.message : String(cause), remoteUrl.value.trim()),
+    ]);
   } finally {
     uploading.value = false;
   }
@@ -298,7 +310,9 @@ async function submitRemoteUrl(): Promise<void> {
     openAddedClass(result.class_id, title);
     appStore.toast(`已添加远程视频到默认课程：${title}`);
   } catch (cause) {
-    report([cause instanceof Error ? cause.message : String(cause)]);
+    report([
+      formatMediaError(cause instanceof Error ? cause.message : String(cause), remoteUrl.value.trim()),
+    ]);
   } finally {
     submittingUrl.value = false;
   }
@@ -353,7 +367,9 @@ async function deleteContextCourse(): Promise<void> {
     await refresh(false);
     if (!disposed) appStore.toast(`已删除课程「${target.label}」`);
   } catch (cause) {
-    report([cause instanceof Error ? cause.message : String(cause)]);
+    report([
+      formatMediaError(cause instanceof Error ? cause.message : String(cause), remoteUrl.value.trim()),
+    ]);
   } finally {
     deletingCourse.value = false;
   }
@@ -524,9 +540,12 @@ onUnmounted(() => {
             ><small v-if="item.subtitle">{{ item.subtitle }}</small></span
           >
           <span v-if="item.live" class="live">直播</span
-          ><span v-else-if="processingStates.has(item.id)" class="processing">{{
-            processingLabel(item.id)
-          }}</span>
+          ><span
+            v-else-if="processingStates.has(item.id)"
+            class="processing"
+            :data-processing-state="processingStates.get(item.id)"
+            >{{ processingLabel(item.id) }}</span
+          >
         </button>
         <p v-if="course.loaded && !course.children.length" class="course-empty">
           {{ course.deletable ? "暂无视频课次，请点击上方按钮添加．" : "暂无课次．" }}
@@ -689,6 +708,9 @@ onUnmounted(() => {
   flex-shrink: 0;
   font-size: 11px;
   color: var(--accent);
+}
+.processing[data-processing-state="prepared"] {
+  color: var(--muted);
 }
 .live {
   color: var(--error);

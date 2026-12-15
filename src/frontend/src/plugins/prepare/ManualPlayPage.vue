@@ -7,6 +7,7 @@ import type { ManualSourceRequest } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
 
 import VideoPlayer from "../../components/VideoPlayer.vue";
+import { formatMediaError } from "../../core/mediaErrors";
 import { useLatestRequest } from "../../core/viewUpdates";
 import { appStore } from "../../stores/app";
 
@@ -44,7 +45,10 @@ async function submit(): Promise<void> {
       props: { classId: result.class_id },
     });
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = formatMediaError(
+      cause instanceof Error ? cause.message : String(cause),
+      source.value.trim(),
+    );
   } finally {
     busy.value = false;
   }

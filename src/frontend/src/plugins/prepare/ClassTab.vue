@@ -165,7 +165,11 @@ useViewUpdates(loadChunkSetting, (event) => event.type === "settings.updated");
       <p v-if="prepare" class="status">
         {{
           prepare.state === "completed"
-            ? "已完成"
+            ? prepare.meta.initialization?.error
+              ? "预处理失败"
+              : prepare.meta.cancelled
+                ? "已取消"
+                : "预处理完成"
             : prepare.state === "running"
               ? "进行中"
               : "未开始"

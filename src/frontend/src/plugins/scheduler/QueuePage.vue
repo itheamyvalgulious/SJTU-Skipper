@@ -16,6 +16,7 @@ import type {
 import AgentLogButton from "../../components/AgentLogButton.vue";
 import AppButton from "../../components/AppButton.vue";
 import AppProgress from "../../components/AppProgress.vue";
+import { formatMediaError } from "../../core/mediaErrors";
 import { useViewUpdates } from "../../core/viewUpdates";
 import { appStore, matchesPhase, phaseId, phaseKind, scopeDisplayName } from "../../stores/app";
 
@@ -32,6 +33,13 @@ const stateLabels: Record<string, string> = {
   running: "进行中",
   completed: "已完成",
 };
+function phaseStateLabel(phase: PhaseDetail): string {
+  if (phase.meta.cancelled) return "已取消";
+  if (phase.state === "completed" && phase.phase === "prepare") {
+    return phase.meta.initialization?.error ? "预处理失败" : "预处理完成";
+  }
+  return stateLabels[phase.state] || phase.state;
+}
 
 function phaseScopeLabel(phase: PhaseDetail): string {
   const kind = phaseKind(phase);
@@ -334,7 +342,7 @@ useViewUpdates(
             <strong>{{ phase.meta.title || phase.phase }}</strong
             ><small
               >{{ phaseKind(phase) === "course" ? "课程" : "课次" }}：{{ phaseScopeLabel(phase) }}，状态：{{
-                phase.meta.cancelled ? "已取消" : stateLabels[phase.state] || phase.state
+                phaseStateLabel(phase)
               }}</small
             >
           </div>
@@ -373,6 +381,10 @@ useViewUpdates(
             </AppButton>
           </div>
         </header>
+
+        <p v-if="phase.meta.initialization?.error" class="error">
+          {{ formatMediaError(phase.meta.initialization.error) }}
+        </p>
 
         <div v-if="buildPhaseLayout(phase).buckets.length" class="bucket-list">
           <section
@@ -438,7 +450,7 @@ useViewUpdates(
                     {{ step.meta.skipped ? "已跳过" : stateLabels[step.state] || step.state }}
                   </span>
                 </div>
-                <p v-if="step.error" class="error">{{ step.error }}</p>
+                <p v-if="step.error" class="error">{{ formatMediaError(step.error) }}</p>
                 <div
                   v-if="
                     (bucket.id === 'stt' || bucket.id === 'vlm') &&
@@ -496,7 +508,7 @@ useViewUpdates(
                   </AgentLogButton>
                   <span v-else>{{ stepLabel(step) }}</span>
                 </template>
-                <span v-if="step.error" class="error">{{ step.error }}</span>
+                <span v-if="step.error" class="error">{{ formatMediaError(step.error) }}</span>
               </li>
             </ul>
           </li>

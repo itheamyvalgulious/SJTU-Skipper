@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import type { PhaseDetail, ProgressValue, StepDetail } from "../../api/schemas";
 import AppProgress from "../../components/AppProgress.vue";
+import { formatMediaError } from "../../core/mediaErrors";
 
 const props = defineProps<{ phase: PhaseDetail }>();
 const initialization = computed(() => props.phase.meta.initialization);
@@ -112,7 +113,7 @@ function amount(value: number, unit?: string): string {
         ></small
       >
     </div>
-    <p v-if="initialization?.error" role="alert">{{ initialization.error }}</p>
+    <p v-if="initialization?.error" role="alert">{{ formatMediaError(initialization.error) }}</p>
     <article v-for="row in rows" :key="row.id" :data-progress-kind="row.id">
       <div>
         <span>{{ row.label }}</span

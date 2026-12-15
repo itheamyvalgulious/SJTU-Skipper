@@ -9,6 +9,10 @@ import tempfile
 import threading
 from pathlib import Path
 
+import httpx2
+
+from .remote_url import friendly_remote_media_error
+
 BLOCK_SIZE = 8 * 1024 * 1024
 IO_SIZE = 64 * 1024
 
@@ -55,37 +59,85 @@ class MediaCache:
     def start(self):
         try:
             self.check()
-            with (
-                self.downloader._make_client() as client,
-                client.stream(
-                    "GET", self.url, headers={"Range": "bytes=0-0"}
-                ) as response,
-            ):
-                response.raise_for_status()
-                self.validator = response.headers.get("etag") or response.headers.get(
-                    "last-modified"
-                )
-                if response.status_code == 206:
-                    match = re.fullmatch(
-                        r"bytes 0-0/(\d+)",
-                        response.headers.get("content-range", ""),
+            try:
+                with (
+                    self.downloader._make_client() as client,
+                    client.stream(
+                        "GET", self.url, headers={"Range": "bytes=0-0"}
+                    ) as response,
+                ):
+                    response.raise_for_status()
+                    content_type = (
+                        (response.headers.get("content-type") or "")
+                        .split(";", 1)[0]
+                        .strip()
+                        .lower()
                     )
-                    if (
-                        not match
-                        or not int(match[1])
-                        or sum(map(len, response.iter_bytes())) != 1
-                    ):
-                        raise OSError("Invalid range probe")
-                    self.total = int(match[1])
-                    self.ranged = True
-                elif response.status_code == 200:
-                    length = response.headers.get("content-length")
-                    if length is not None:
-                        if not length.isdecimal() or not int(length):
-                            raise OSError("Invalid media length")
-                        self.total = int(length)
-                else:
-                    raise OSError("Invalid media response")
+                    if content_type in {"text/html", "application/xhtml+xml"}:
+                        raise OSError(
+                            friendly_remote_media_error(
+                                "该远程 URL 返回的是网页内容而非视频文件",
+                                content_type,
+                                self.url,
+                            )
+                        )
+                    self.validator = response.headers.get(
+                        "etag"
+                    ) or response.headers.get("last-modified")
+                    if response.status_code == 206:
+                        match = re.fullmatch(
+                            r"bytes 0-0/(\d+)",
+                            response.headers.get("content-range", ""),
+                        )
+                        if (
+                            not match
+                            or not int(match[1])
+                            or sum(map(len, response.iter_bytes())) != 1
+                        ):
+                            raise OSError(
+                                friendly_remote_media_error(
+                                    "远程视频不支持有效的分段读取",
+                                    "Invalid range probe",
+                                    self.url,
+                                )
+                            )
+                        self.total = int(match[1])
+                        self.ranged = True
+                    elif response.status_code == 200:
+                        length = response.headers.get("content-length")
+                        if length is not None:
+                            if not length.isdecimal() or not int(length):
+                                raise OSError(
+                                    friendly_remote_media_error(
+                                        "远程视频文件大小无效",
+                                        "Invalid media length",
+                                        self.url,
+                                    )
+                                )
+                            self.total = int(length)
+                    else:
+                        raise OSError(
+                            friendly_remote_media_error(
+                                "远程视频返回异常响应",
+                                f"HTTP {response.status_code}",
+                                self.url,
+                            )
+                        )
+            except httpx2.HTTPStatusError as exc:
+                raise OSError(
+                    friendly_remote_media_error(
+                        f"远程视频请求失败（HTTP {exc.response.status_code}）",
+                        url=self.url,
+                    )
+                ) from exc
+            except httpx2.HTTPError as exc:
+                raise OSError(
+                    friendly_remote_media_error(
+                        "无法连接远程视频地址",
+                        str(exc),
+                        self.url,
+                    )
+                ) from exc
             self.check()
             self.progress.total = self.total
             if self.ranged:

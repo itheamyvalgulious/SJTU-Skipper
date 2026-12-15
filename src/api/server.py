@@ -55,6 +55,7 @@ from core.scheduler import PhaseKey, Scope
 from core.services import ServiceNotFound
 from core.workspace import checked_path
 from plugins.input.plugin import owned_upload
+from plugins.input.remote_url import validate_remote_media_url
 from plugins.telemetry.config import TelemetryConfig
 
 from .schemas import (
@@ -1023,6 +1024,10 @@ def create_app(runtime: Runtime) -> FastAPI:
         if not req.source.startswith(("http://", "https://")):
             raise HTTPException(400, detail="Expected a remote recording URL")
         _http_url(req.source)
+        try:
+            validate_remote_media_url(req.source)
+        except ValueError as exc:
+            raise HTTPException(400, detail=str(exc)) from exc
         return _prepare_result(
             _call(_service(runtime, "prepare"), "create_manual", **req.model_dump()),
             request,

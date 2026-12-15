@@ -24,10 +24,12 @@ from core.media import SourceKind
 from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
 from core.scheduler import Scope
+from core.scheduler.models import ProcessError
 from core.settings_spec import SettingsSpec, SettingType
 from integrations.sjtu_canvas import InputError
 
 from .catalog import Catalog
+from .remote_url import friendly_remote_media_error
 from .tree import build_tree
 
 
@@ -806,28 +808,48 @@ class InputPlugin(Plugin):
             if ctx.is_cancelled():
                 return
             ctx.report_progress(index, len(meta["sources"]), "sources")
+            is_remote = url.startswith(("http://", "https://"))
             probe_url = url
-            if url.startswith(("http://", "https://")):
+            if is_remote:
                 cached = self._recording_path(meta, index, url, user_id=ctx.user_id)
                 if cached.is_file() and cached.stat().st_size:
                     probe_url = str(cached)
-            result = ctx.run_process(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration,bit_rate",
-                    "-of",
-                    "json",
-                    probe_url,
-                ]
-            )
+            try:
+                result = ctx.run_process(
+                    [
+                        "ffprobe",
+                        "-v",
+                        "error",
+                        "-show_entries",
+                        "format=duration,bit_rate",
+                        "-of",
+                        "json",
+                        probe_url,
+                    ]
+                )
+            except ProcessError as exc:
+                if is_remote:
+                    detail = (exc.stderr or "").strip() or str(exc)
+                    raise RuntimeError(
+                        friendly_remote_media_error("无法从该远程 URL 解析视频信息", detail, url)
+                    ) from exc
+                raise
             if ctx.is_cancelled():
                 return
-            info = json.loads(result.stdout)["format"]
-            duration = float(info["duration"])
+            try:
+                info = json.loads(result.stdout)["format"]
+                duration = float(info["duration"])
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                if is_remote:
+                    raise RuntimeError(
+                        friendly_remote_media_error("无法从该远程 URL 解析视频时长", str(exc), url)
+                    ) from exc
+                raise
             if not math.isfinite(duration) or duration <= 0:
+                if is_remote:
+                    raise ValueError(
+                        friendly_remote_media_error("远程视频时长无效", "duration <= 0", url)
+                    )
                 raise ValueError("The recording duration must be positive")
             try:
                 bit_rate = float(info.get("bit_rate") or 0)

@@ -7,7 +7,9 @@ from contextlib import closing, contextmanager
 
 from core.class_material import read_log
 from core.scheduler import FileSpec, StepGroupSpec, StepSpec
+from core.scheduler.models import ProcessError
 from plugins.input.download import MediaDownloader
+from plugins.input.remote_url import friendly_remote_media_error
 
 from .streams import has_material
 
@@ -155,31 +157,44 @@ def _downloads(context, media, meta, download_lanes, groups):
                 part, a, b, name = job
                 target = ctx.workspace.path(name)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                ctx.run_process(
-                    [
-                        "ffmpeg",
-                        "-v",
-                        "error",
-                        "-y",
-                        "-copyts",
-                        "-start_at_zero",
-                        "-ss",
-                        str(a - part["start"]),
-                        "-i",
-                        cached_source(ctx, part),
-                        "-to",
-                        str(b - part["start"]),
-                        "-map",
-                        "0:v:0?",
-                        "-map",
-                        "0:a:0?",
-                        "-c",
-                        "copy",
-                        "-avoid_negative_ts",
-                        "disabled",
-                        str(target),
-                    ]
-                )
+                try:
+                    ctx.run_process(
+                        [
+                            "ffmpeg",
+                            "-v",
+                            "error",
+                            "-y",
+                            "-copyts",
+                            "-start_at_zero",
+                            "-ss",
+                            str(a - part["start"]),
+                            "-i",
+                            cached_source(ctx, part),
+                            "-to",
+                            str(b - part["start"]),
+                            "-map",
+                            "0:v:0?",
+                            "-map",
+                            "0:a:0?",
+                            "-c",
+                            "copy",
+                            "-avoid_negative_ts",
+                            "disabled",
+                            str(target),
+                        ]
+                    )
+                except ProcessError as exc:
+                    part_url = part.get("url", "")
+                    if isinstance(part_url, str) and part_url.startswith(
+                        ("http://", "https://")
+                    ):
+                        detail = (exc.stderr or "").strip() or str(exc)
+                        raise RuntimeError(
+                            friendly_remote_media_error(
+                                "远程视频读取或下载失败", detail, part_url
+                            )
+                        ) from exc
+                    raise
                 return {
                     "path": name,
                     "start": a,

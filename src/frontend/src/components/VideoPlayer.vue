@@ -2,6 +2,7 @@
 import Hls from "hls.js";
 import mpegts from "mpegts.js";
 import { inject, onBeforeUnmount, onMounted, readonly, ref, watch } from "vue";
+import { formatMediaError } from "../core/mediaErrors";
 import { viewActiveKey } from "../core/viewUpdates";
 import { appStore } from "../stores/app";
 
@@ -38,14 +39,14 @@ function attach(): void {
   if (kind === "hls" && Hls.isSupported()) {
     hls = new Hls({ workerPath: "/static/hls.worker.js" });
     hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (data.fatal) error.value = `视频加载失败：${data.details}．`;
+      if (data.fatal) error.value = formatMediaError(`视频加载失败：${data.details}`, props.src);
     });
     hls.loadSource(url);
     hls.attachMedia(video.value);
   } else if (kind === "mpegts" && mpegts.isSupported()) {
     player = mpegts.createPlayer({ type: "flv", url, isLive: props.live ?? false });
     player.on(mpegts.Events.ERROR, () => {
-      error.value = "视频加载失败．";
+      error.value = formatMediaError("视频加载失败", props.src);
     });
     player.attachMediaElement(video.value);
     player.load();
@@ -64,7 +65,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="video-player">
-    <video ref="video" controls playsinline preload="metadata" @error="error = '视频加载失败．'" />
+    <video
+      ref="video"
+      controls
+      playsinline
+      preload="metadata"
+      @error="error = formatMediaError('视频加载失败', props.src)"
+    />
     <p v-if="error" role="alert">{{ error }}</p>
   </div>
 </template>
