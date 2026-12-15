@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { KeyRound, Mail, Send } from "@lucide/vue";
+import { FileDown, KeyRound, Mail, Send } from "@lucide/vue";
 import { computed, onUnmounted, ref } from "vue";
 import { appStore } from "../stores/app";
 import AppButton from "./AppButton.vue";
@@ -267,6 +267,18 @@ onUnmounted(() => {
           {{ busy ? "正在验证登录…" : "验证并登录" }}
         </AppButton>
       </form>
+
+      <a
+        class="tutorial-link"
+        href="/static/canvas_token_tutorial.pdf"
+        target="_blank"
+        rel="noopener"
+        download
+        data-testid="canvas-token-tutorial"
+      >
+        <FileDown :size="16" aria-hidden="true" />
+        <span>不知道如何获取 Canvas Token？下载图文教程（PDF）</span>
+      </a>
     </section>
   </main>
 </template>
@@ -419,5 +431,18 @@ onUnmounted(() => {
 .submit-btn {
   width: 100%;
   justify-content: center;
+}
+.tutorial-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 18px;
+  color: var(--accent);
+  font-size: 0.82rem;
+  line-height: 1.4;
+  text-decoration: none;
+}
+.tutorial-link:hover {
+  text-decoration: underline;
 }
 </style>
