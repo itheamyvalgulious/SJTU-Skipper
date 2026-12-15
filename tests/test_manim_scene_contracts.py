@@ -6,7 +6,6 @@ from core.scheduler import StepOutcome
 from plugins.manim.lecture_video import contracts
 from plugins.manim.lecture_video.context import scene_context
 from plugins.manim.lecture_video.pipeline import plan, scene_inputs
-from plugins.manim.lecture_video.quality import verdict
 from plugins.manim.log import GenerationLog, capture
 
 SOURCE = "# Lecture\nA\nB\nC"
@@ -45,8 +44,8 @@ Duration: 40
 未验证．
 ### Visual
 未生成教学设计．
-### Beats
-#### B01
+### Sections
+#### S01
 Seconds: 40
 Screen: MOCK 不可作为教学成果
 Narration: 离线测试数据．
@@ -65,7 +64,7 @@ K01
 ## Notes
 MOCK
 """
-REVISE = PASS.replace("PASS", "REVISE").replace("无", "[P1] C01/B01")
+REVISE = PASS.replace("PASS", "REVISE").replace("无", "[P1] C01/S01")
 
 
 def model(*responses):
@@ -114,7 +113,7 @@ def test_scene_inputs_keep_original_line_numbers_and_only_declared_evidence(tmp_
         ("Knowledge: K01", "Knowledge: K02"),
         ("Evidence: L1-L1", "Evidence: L1-L5"),
         ("Seconds: 40", "Seconds: 39"),
-        ("#### B01", "#### B02"),
+        ("#### S01", "#### S02"),
         ("### Preconditions and caveats", "### Other"),
     ],
 )
@@ -169,6 +168,47 @@ def test_plan_repair_and_reuse(tmp_path):
     assert ctx.report_outcome.call_count == 2
 
 
+def test_timing_workspace(tmp_path):
+    from plugins.manim.lecture_video.scene import scene_workspace
+
+    outline, board = plan(SOURCE, model(OUTLINE, BOARD, PASS), tmp_path)
+    timings = []
+    for item in board["scenes"]:
+        context = scene_inputs(SOURCE, outline, item)
+        workspace = scene_workspace(
+            tmp_path / item["id"],
+            item,
+            dict(context, neighbors=[], layout="layout", environment_info={}),
+        )
+        assert set(workspace.readonly) == {"brief.md", "outline.md", "source.md"}
+        with pytest.raises(PermissionError):
+            workspace.write("source.md", "x")
+        timings.append(workspace.text("timing.md"))
+        assert contracts.parse_timing(timings[-1])["sections"] == item["sections"]
+    original = timings[0]
+    split = original.replace("Seconds: 40", "Seconds: 20").replace(
+        "Screen: ", "Screen: x\n"
+    )
+    timings[0] = split + split[split.index("#### S01") :].replace("S01", "S02")
+    changed = contracts.storyboard(contracts.merge_timings(board, timings), 4, outline)
+    assert [s["id"] for s in changed["scenes"][0]["sections"]] == ["S01", "S02"]
+    assert changed["scenes"][1:] == board["scenes"][1:]
+    timings[0] = original
+    assert contracts.merge_timings(changed, timings) == BOARD
+    for invalid in [
+        original + original,
+        original + "## C02\n",
+        original + "### Other\n",
+        original + "~~~",
+        original.replace("S01", "S02"),
+        original.replace("40", "0"),
+        original.replace("40", "30", 1),
+        original.replace("Action: ", "Action:\n"),
+    ]:
+        with pytest.raises(contracts.ContractError):
+            contracts.parse_timing(invalid)
+
+
 def test_review_rejects_contradictory_pass():
     with pytest.raises(contracts.ContractError):
         contracts.review(REVISE.replace("REVISE", "PASS"))
@@ -179,12 +219,12 @@ def test_interrupted_revision_resumes_once_with_or_without_replayed_feedback(tmp
     revised = BOARD.replace("MOCK 1", "updated")
     plan(SOURCE, model(OUTLINE, BOARD, PASS), tmp_path)
     with pytest.raises(InterruptedError):
-        plan(SOURCE, model(updated, InterruptedError), tmp_path, feedback="C01/B01")
+        plan(SOURCE, model(updated, InterruptedError), tmp_path, feedback="C01/S01")
     client = model(revised, PASS)
     result = plan(SOURCE, client, tmp_path)
     assert result[0]["markdown"] == updated
     assert "updated" in result[1]["scenes"][0]["markdown"]
-    assert plan(SOURCE, model(), tmp_path, feedback="C01/B01") == result
+    assert plan(SOURCE, model(), tmp_path, feedback="C01/S01") == result
     assert plan(SOURCE, model(), tmp_path) == result
 
 
@@ -196,6 +236,23 @@ def test_review_and_scene_feedback_share_three_revisions_across_resume(tmp_path)
         plan(SOURCE, model(), tmp_path, feedback="C03")
     with pytest.raises(RuntimeError):
         plan(SOURCE, model(), tmp_path, feedback="C03")
+
+
+@pytest.mark.parametrize("director", [None, "old"])
+def test_changed_director(tmp_path, director):
+    import json
+
+    from plugins.manim.lecture_video.storage import digest
+
+    folder = tmp_path / "plan"
+    folder.mkdir()
+    state = {"source_id": digest(SOURCE.encode()), "reviews": ["x"] * 3}
+    if director:
+        state["director"] = director
+    path = folder / "revisions.json"
+    path.write_text(json.dumps(state))
+    plan(SOURCE, model(OUTLINE, BOARD, REVISE, OUTLINE, BOARD, PASS), tmp_path)
+    assert len(json.loads(path.read_text())["reviews"]) == 1
 
 
 def test_failed_content_review_never_publishes_a_rejected_plan(tmp_path):
@@ -224,19 +281,3 @@ def test_changed_model_or_source_invalidates_review(tmp_path):
         plan(SOURCE, changed, tmp_path)
     with pytest.raises(InterruptedError):
         plan(SOURCE + "\nD", model(InterruptedError), tmp_path)
-
-
-@pytest.mark.parametrize("field", ["", "Overlap: YES", "VisualIssue: LOCALIZED"])
-def test_findings_alone_cannot_authorize_a_visual_repair(field):
-    review = """# Visual Review
-Verdict: REVISE
-Repair: VISUAL
-{}
-## Findings
-- [P1] C01/B01 1.5s | x | y | z
-## Limits
-1/4
-"""
-    with pytest.raises(contracts.ContractError):
-        verdict(review.format(field))
-    assert verdict(review.format("VisualIssue: OVERLAP")) == ("REVISE", "VISUAL")

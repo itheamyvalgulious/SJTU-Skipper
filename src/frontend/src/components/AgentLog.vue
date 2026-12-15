@@ -12,11 +12,12 @@ import ExecutionLog from "./ExecutionLog.vue";
 
 const props = defineProps<{
   sessionId: string;
+  archiveUrl?: string | undefined;
   agentId?: string;
   allowSessionSwitch?: boolean;
   inline?: boolean;
 }>();
-const emit = defineEmits<{ select: [sessionId: string, agentId: string] }>();
+const emit = defineEmits<{ unavailable: []; select: [sessionId: string, agentId: string] }>();
 const messageId = useId();
 const log = ref<AgentLogResponse>();
 const message = ref("");
@@ -110,19 +111,22 @@ async function refresh() {
   try {
     const result = await requestJson<AgentLogResponse>(
       "GET",
-      `/api/agent/logs/${encodeURIComponent(id)}`,
+      props.archiveUrl ?? `/api/agent/logs/${encodeURIComponent(id)}`,
     );
     if (sequence !== request || id !== props.sessionId) return;
     log.value = result;
     error.value = "";
   } catch (cause) {
     if (sequence !== request || id !== props.sessionId) return;
-    if (cause instanceof ApiError && cause.status === 404) clearSession();
-    else error.value = cause instanceof Error ? cause.message : String(cause);
+    if (cause instanceof ApiError && [403, 404].includes(cause.status)) {
+      clearSession();
+      if (!props.archiveUrl && cause.status === 404) emit("unavailable");
+    } else error.value = cause instanceof Error ? cause.message : String(cause);
   }
 }
 async function sendMessage() {
-  if (!appStore.can("agent.log.read") || !appStore.can("agent.message.send")) return;
+  if (props.archiveUrl || !appStore.can("agent.log.read") || !appStore.can("agent.message.send"))
+    return;
   const recipient = selectedAgent.value;
   if (!recipient?.can_message || !message.value.trim() || busy.value) return;
   const id = props.sessionId;
@@ -142,21 +146,26 @@ async function sendMessage() {
     schedule();
   } catch (cause) {
     if (sequence !== submission || id !== props.sessionId) return;
-    if (cause instanceof ApiError && cause.status === 404) clearSession();
-    else sendError.value = cause instanceof Error ? cause.message : String(cause);
+    if (cause instanceof ApiError && [403, 404].includes(cause.status)) {
+      clearSession();
+      if (!props.archiveUrl && cause.status === 404) emit("unavailable");
+    } else sendError.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     if (sequence === submission && id === props.sessionId) busy.value = false;
   }
 }
 const { schedule, active } = useViewUpdates(
   refresh,
-  (event) => event.type === "agent.log.updated" && event.payload.session_id === props.sessionId,
+  (event) =>
+    !props.archiveUrl &&
+    event.type === "agent.log.updated" &&
+    event.payload.session_id === props.sessionId,
 );
 watch(
-  () => props.sessionId,
-  () => {
+  [() => props.sessionId, () => props.archiveUrl],
+  ([id], [oldId]) => {
     clearSession();
-    selectedAgentId.value = props.agentId ?? props.sessionId;
+    if (id !== oldId) selectedAgentId.value = props.agentId ?? id;
     if (active.value) void refresh();
   },
   { immediate: true },
@@ -170,7 +179,7 @@ watch(
 watch(
   () => appStore.state.agentLogSessions.some((item) => item.session_id === props.sessionId),
   (present) => {
-    if (!present) clearSession();
+    if (!present && !props.archiveUrl) clearSession();
   },
 );
 </script>
@@ -223,7 +232,7 @@ watch(
     />
     <p v-else class="empty-state">暂无所选 Agent 的日志．</p>
     <form
-      v-if="appStore.can('agent.message.send') && selectedAgent?.can_message"
+      v-if="!archiveUrl && appStore.can('agent.message.send') && selectedAgent?.can_message"
       class="execution-composer"
       @submit.prevent="sendMessage"
     >

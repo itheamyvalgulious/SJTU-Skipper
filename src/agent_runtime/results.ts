@@ -6,7 +6,7 @@ import {
   type TranscriptViewOptions,
 } from "@oh-my-pi/pi-coding-agent/session/transcript-view";
 import { INLINE_OUTPUT_CHARS } from "@oh-my-pi/pi-coding-agent/task/result-summary";
-import type { ReviewDelivery, ReviewReport } from "./review";
+import type { AnyReviewReport, ReviewDelivery, SceneReviewReport } from "./review";
 import type { ChildKind } from "./subagents";
 
 export interface Published {
@@ -14,7 +14,7 @@ export interface Published {
   run: number;
   kind: ChildKind;
   status: "completed" | "failed";
-  output?: string | ReviewReport;
+  output?: string | AnyReviewReport;
   error?: string;
 }
 
@@ -32,6 +32,8 @@ export interface Delivery extends Published, Partial<ReviewDelivery> {
   preview?: string;
   correct?: boolean;
   findings?: number;
+  route?: SceneReviewReport["route"];
+  scene_id?: string;
 }
 
 export function formatDelivery(result: Published, flags?: ReviewDelivery): Delivery {
@@ -43,6 +45,10 @@ export function formatDelivery(result: Published, flags?: ReviewDelivery): Deliv
   if (typeof result.output === "object") {
     delivery.correct = result.output.correct;
     delivery.findings = result.output.findings.length;
+    if ("route" in result.output) {
+      delivery.route = result.output.route;
+      delivery.scene_id = result.output.scene_id;
+    }
   } else {
     // Measure escaped text, not only the number of source characters.
     const text = result.error ?? result.output ?? "";

@@ -12,8 +12,11 @@ from core.scheduler import (
     StepContext,
     StepWorkspace,
 )
-from plugins.manim.lecture_video import service
+from plugins.manim.lecture_video import contracts, service
 from plugins.manim.log import GenerationLog, activity, capture
+from plugins.manim.model import EDITOR_ROLE, MANIM_ROLE, REVIEW_ROLE
+from tests.test_manim_scene_contracts import BOARD, OUTLINE
+from tests.test_manim_web import catalog
 
 
 @pytest.fixture
@@ -51,11 +54,14 @@ def generation(tmp_path, monkeypatch):
             quota={"manim": 2},
         )
 
-    monkeypatch.setattr(service, "configured_model", Mock())
     monkeypatch.setattr(service, "check_runtime", Mock(return_value={}))
-    scenes = [{"id": "C01"}, {"id": "C02"}]
-    monkeypatch.setattr(service, "plan", Mock(return_value=({}, {"scenes": scenes})))
-    monkeypatch.setattr(service, "scene_inputs", lambda *_: {})
+    board = BOARD.split("## C03")[0].replace(": 40", ": 120")
+    course = contracts.outline(OUTLINE, 1)
+    monkeypatch.setattr(
+        service,
+        "plan",
+        Mock(return_value=(course, contracts.storyboard(board, 1, course))),
+    )
     monkeypatch.setattr(service, "check_video", Mock(return_value=[]))
 
     def compose(cues, directory, *, ctx):
@@ -64,6 +70,46 @@ def generation(tmp_path, monkeypatch):
 
     monkeypatch.setattr(service, "compose", compose)
     return context, run, note, output
+
+
+def execute(ctx, run, render, rounds=3):
+    data = catalog()
+    for role in (EDITOR_ROLE, REVIEW_ROLE):
+        data["roles"][role] = data["roles"][MANIM_ROLE]
+    agents = Mock()
+    agents.settings.get.return_value = rounds
+
+    def produce(scene, inputs, work, ctx, *, roles, max_rounds):
+        assert len(inputs["neighbors"]) == 1
+        timing = (
+            "Duration: 120\n### Sections\n"
+            + dict(contracts.blocks(scene["markdown"], 3))["Sections"]
+        )
+        return timing, render(scene, inputs, work, ctx)
+
+    agents.generate_scene = produce
+    llm = Mock()
+    llm.call.return_value = data
+    service.generate(ctx, llm, run, agents)
+
+
+def test_single_slot(generation):
+    factory, run, _, output = generation
+    ctx = factory()
+    ctx.quota["manim"] = 1
+    with pytest.raises(ValueError):
+        execute(ctx, run, None, -1)
+    order = []
+
+    def render(scene, *args):
+        order.append(scene["id"])
+        return [{"index": len(order)}]
+
+    execute(ctx, run, render, 0)
+    ctx.workspace.commit(service.MEDIA)
+    ctx.resources.finish(success=True)
+    assert order == ["C01", "C02"]
+    assert (output / "video.mp4").read_bytes() == bytes([1, 2])
 
 
 @pytest.mark.parametrize("failure", ["source", "cancel", "commit", "first_publish"])
@@ -83,7 +129,6 @@ def test_publication(generation, monkeypatch, failure):
                 ctx.cancel_event.set()
         return [{"index": index}]
 
-    monkeypatch.setattr(service, "generate_scene", render)
     publish = ctx.workspace._publish_file
 
     def fail(source, target):
@@ -95,7 +140,7 @@ def test_publication(generation, monkeypatch, failure):
     with pytest.raises(
         {"cancel": CancelledError, "source": RuntimeError}.get(failure, OSError)
     ):
-        service.generate(ctx, None, run)
+        execute(ctx, run, render)
         ctx.workspace.commit(service.MEDIA)
     ctx.resources.finish(success=False)
     assert run.exists()
@@ -113,7 +158,7 @@ def test_resume(generation, monkeypatch):
     finished = Event()
     calls = []
 
-    def render(scene, inputs, model, work, ctx):
+    def render(scene, inputs, work, ctx):
         index = int(scene["id"][1:])
         cache = work / str(index)
         if not cache.exists():
@@ -126,13 +171,12 @@ def test_resume(generation, monkeypatch):
             finished.set()
         return [{"index": cache.read_bytes()[0]}]
 
-    monkeypatch.setattr(service, "generate_scene", render)
     ctx = factory()
     with pytest.raises(InterruptedError):
-        service.generate(ctx, None, run)
+        execute(ctx, run, render)
     ctx.resources.finish(success=False)
     ctx = factory()
-    service.generate(ctx, None, run)
+    execute(ctx, run, render)
     ctx.workspace.commit(service.MEDIA)
     ctx.resources.finish(success=True)
     assert calls == [2, 1, 1]
@@ -152,7 +196,7 @@ def test_parallel_timeline(generation, monkeypatch):
         index = int(scene["id"][1:])
         if index == 2:
             assert first.wait(5)
-        with activity("manim-generation", model=True) as block:
+        with activity("scene-edit", model=True) as block:
             block.append(f"A{index}")
             if index == 1:
                 first.set()
@@ -167,9 +211,8 @@ def test_parallel_timeline(generation, monkeypatch):
 
     def generate():
         with capture(log):
-            service.generate(ctx, None, run)
+            execute(ctx, run, render)
 
-    monkeypatch.setattr(service, "generate_scene", render)
     with ThreadPoolExecutor(max_workers=1) as pool:
         task = pool.submit(generate)
         try:
@@ -193,8 +236,8 @@ def test_parallel_timeline(generation, monkeypatch):
         task.result(timeout=5)
     changes = log.snapshot(live["cursor"])
     assert [(b["name"], b["scene_id"], b["text"]) for b in changes["blocks"]] == [
-        ("manim-generation", "C01", "A1B"),
-        ("manim-generation", "C02", "A2B"),
+        ("scene-edit", "C01", "A1B"),
+        ("scene-edit", "C02", "A2B"),
         ("compose", None, ""),
         ("acceptance", None, ""),
     ]

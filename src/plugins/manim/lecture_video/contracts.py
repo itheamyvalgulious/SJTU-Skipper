@@ -144,6 +144,64 @@ def positive(value):
     return int(value)
 
 
+def parse_sections(text: str, duration: int) -> list[dict]:
+    sections = blocks(text, 4)
+    sequential([key for key, _ in sections], "S")
+    require(text.lstrip().startswith("#### S01\n"), "Expected S01 first")
+    result = []
+    for key, body in sections:
+        result.append(
+            {
+                "id": key,
+                "seconds": positive(field(body, "Seconds")),
+                "screen": field(body, "Screen"),
+                "narration": field(body, "Narration"),
+                "action": field(body, "Action"),
+            }
+        )
+    require(sum(item["seconds"] for item in result) == duration, "Section sum mismatch")
+    return result
+
+
+def parse_timing(text: str) -> dict:
+    header, sep, body = text.partition("\n")
+    require(sep and header.startswith("Duration:"), "Expected Duration first")
+    duration = positive(field(text, "Duration"))
+    require(body.lstrip().startswith("### Sections\n"), "Expected Sections")
+    content = body.lstrip().split("\n", 1)[1]
+    require(
+        not re.search(r"^#{1,3} |^#{5,} ", content, re.MULTILINE),
+        "Unexpected timing heading",
+    )
+    require(
+        not re.search(r"^\s*(?:~{3,}|\x60{3,})", text, re.MULTILINE), "Unexpected fence"
+    )
+    sections = parse_sections(content, duration)
+    return {"duration": duration, "sections": sections}
+
+
+def merge_timings(board: dict, timings: list[str]) -> str:
+    replacements = {}
+    for scene, timing in zip(board["scenes"], timings, strict=True):
+        duration, sections = timing.split("\n", 1)
+        markdown = re.sub(
+            r"^Duration:.*$", duration, scene["markdown"], count=1, flags=re.MULTILINE
+        )
+        replacements[scene["id"]] = re.sub(
+            r"^### Sections[ \t]*\n.*?(?=^### |\Z)",
+            lambda _, sections=sections: sections.strip() + "\n",
+            markdown,
+            count=1,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+    return re.sub(
+        r"^## (C\d+)[ \t]*\n.*?(?=^## |\Z)",
+        lambda m: replacements[m[1]],
+        board["markdown"],
+        flags=re.MULTILINE | re.DOTALL,
+    )
+
+
 def storyboard(text, lines, course):
     header(text, "Storyboard")
     intro = text.split("\n## ", 1)[0]
@@ -171,29 +229,17 @@ def storyboard(text, lines, course):
             "Objective",
             "Math",
             "Visual",
-            "Beats",
+            "Sections",
             "Preconditions and caveats",
         ):
             section(body, name)
-        beat_body = dict(blocks(body, 3))["Beats"]
-        beats = blocks(beat_body, 4)
-        sequential([k for k, _ in beats], "B")
-        cues = [
-            {
-                "id": k,
-                "seconds": positive(field(b, "Seconds")),
-                "screen": field(b, "Screen"),
-                "narration": field(b, "Narration"),
-                "action": field(b, "Action"),
-            }
-            for k, b in beats
-        ]
-        require(sum(b["seconds"] for b in cues) == duration, f"Beat sum mismatch {key}")
+        section_body = dict(blocks(body, 3))["Sections"]
+        cues = parse_sections(section_body, duration)
         result.append(
             {
                 "id": key,
                 "duration": duration,
-                "beats": cues,
+                "sections": cues,
                 "markdown": f"## {key}\n{body}",
             }
         )
@@ -208,6 +254,7 @@ def storyboard(text, lines, course):
         "Timing outside tolerance; add Timing rationale",
     )
     return {
+        "markdown": text,
         "scenes": result,
         "estimated_seconds": total,
         "missing_core": missing,

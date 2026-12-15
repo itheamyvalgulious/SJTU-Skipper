@@ -88,6 +88,7 @@ export async function completionHooks(
   hooks: NonNullable<SessionExtensions["completion_hooks"]>,
   invoke: (name: string) => Promise<CompletionHookResult | null>,
   diagramReview?: DiagramReview,
+  sceneId?: string,
 ): Promise<string[]> {
   const pipeline: CompletionHook[] = [];
   if (targets !== undefined)
@@ -95,8 +96,8 @@ export async function completionHooks(
       name: "review/report",
       run: async () => {
         try {
-          const report = parseReviewReport(text, targets);
-          if (diagramReview) {
+          const report = parseReviewReport(text, targets, sceneId);
+          if (sceneId === undefined && diagramReview) {
             const { attempted, failed } = diagramStatus(targets, diagramReview);
             const missing = diagramReview.changedTargets.filter((file) => !attempted.has(file));
             if (missing.length)

@@ -20,4 +20,4 @@ description: Audit mathematical correctness, coverage and visual pedagogy
 - P1：遗漏核心知识、严重逻辑跳跃、错误视觉关系、重大时长或契约问题．
 - P2：局部呈现问题．
 
-每条问题必须注明场景和节拍、知识节点、实际行号、问题及修改要求．全局问题用 GLOBAL．原文不足以支持可靠讲解时，选择 BLOCKED．否则，有 P0 或 P1 时选择 REVISE，无 P0 和 P1 时选择 PASS．
+每条问题必须注明场景和分节、知识节点、实际行号、问题及修改要求．全局问题用 GLOBAL．原文不足以支持可靠讲解时，选择 BLOCKED．否则，有 P0 或 P1 时选择 REVISE，无 P0 和 P1 时选择 PASS．

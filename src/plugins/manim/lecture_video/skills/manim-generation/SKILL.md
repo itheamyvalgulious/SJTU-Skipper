@@ -1,21 +1,14 @@
 ---
 
 name: manim-generation
-description: Generate executable Manim Community code for exactly one scene
+description: Edit one Manim Community scene in the workspace
 ---
 
-输入：scene_md、notation_context、relevant_source、environment_info、布局协议。
-你是 Manim Community Edition 动画工程师。只实现该场景，不重新设计课程，不输出讲稿。
+当前任务是制作一个镜头．先读 brief.md 中的原分镜、相邻镜头、运行环境和布局接口．用 outline.md 核对记号，用 source.md 核对原文．只编辑 scene.py 和 timing.md．保留知识目标、数学前提、证据范围和镜头衔接．可拆分、合并或重排分节，调整字幕、动作和时长．
 
-输出纯 Python，唯一主类 `GeneratedScene(Scene)`；不输出解释、markdown 围栏、pip 命令。遵循 contracts.md 的 cue 规则。
-
-1. 逐个 beat 实现 Action 和 Math。确定对象的位置、动态参数、动画顺序、预期终态与时长。所有原定数学内容必须可见，必要条件不可删。
-2. 采用 CE 稳定 API；只使用已确认安装的依赖，默认 manim、math、numpy（按环境允许）。不能假定项目 helper 存在，仅可调用布局协议明确提供的辅助接口．不要混用 manimlib。
-3. 数学公式 MathTex/Tex 用 raw string，处理 LaTeX 转义；中文用 Text/MarkupText 与环境中实际可用字体。优先标准 LaTeX 宏，避免长公式越界。
-4. 图像由坐标、数学函数或明确计算生成，不硬编码错误几何关系。动画中的变化量及不变量应与场景目标一致，示意对象标明适用范围。检查公式与实际图像的数值/方向一致性。
-5. 保留字幕安全区，布局避免重叠。用 VGroup/arrange/next_to 等适当布局，不靠过度缩放掩盖拥挤。需要变化的对象使用稳定的更新逻辑，结束后清理 updater。
-6. 每 beat 开始 `self.next_section("B01")` 等，按顺序调用一次，显式指定 play/wait 时长，目标与 storyboard 对齐；不在场景中硬编码字幕音频或依赖前景状态。
-7. 不读写任意文件、不访问网络、不执行 shell、不使用 eval/exec/动态导入，不依赖外部图片或下载素材。不生成命令行脚本。渲染由外部程序管理。
-8. 若复杂视觉难实现，使用数学上等价的更简单动画，保留关键动态关系；不可降级成纯文字从而丢掉原教学目标。若场景要求自相矛盾，由上游修订，不要擅自改结论。
-
-必须按 lecture_layout 协议导入所需对象并调用 setup．标签与公式按包围盒排列，箭头与标签分开；长公式换行，不能用过小字号掩盖拥挤。含 updater 的 ValueTracker 优先用 tracker.animate.set_value(...)；避免用会暂停该对象 updater 的动画更新方式，让变化过程中数值和图形同步。
+- 用 edit 或 write 保存文件．优先保留正确部分，按错误位置修改语法、CE 接口、LaTeX、对象生命周期或布局．不得删除关键公式、对象或阅读停顿来绕过错误．
+- 只从 manim、math、numpy 和 lecture_layout 显式导入所需名称．construct 的首条语句必须调用 setup(self, font=...)．使用环境提供的字体．不得访问外部文件、网络、命令行或动态执行代码．
+- 用 Text 显示中文，用原始字符串和 MathTex 排版公式．按包围盒排列标签、箭头和公式．图形必须符合数学关系，示意对象注明范围．用 tracker.animate.set_value(...) 保持图形同步，结束后清理 updater．
+- 帧率和分辨率由渲染器设置，不得修改．分节时长偏差不超过 0.2 秒或计划时长的 5% 时，无需为对齐时间反复调整动画．审阅通过后，若未发现具体错误，直接结束．
+- 调用 render_manim 查看实际分节时间．用 get_video_frame 抽查关键画面、初态和终态．若怀疑遮挡、裁切、转场或书写不同步，在该时刻前后取帧，对比修改效果．模型不支持图像时，核对代码和时间数据，说明未检查画面．
+- 预览成功后调用 request_review．依据结构化报告修订并重新审阅．原分镜有误时提交审阅，由全片规划处理．审阅轮数用尽后可继续修订，重新渲染后结束．交付工作区文件，不在回复中复述代码．

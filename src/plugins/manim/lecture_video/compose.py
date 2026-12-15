@@ -28,7 +28,7 @@ def _run(command, ctx, timeout):
         raise ValueError(f"{command[0]} could not process the video") from exc
 
 
-def probe(path: Path, *, ctx: StepContext | None) -> tuple[float, int, int]:
+def probe(path: Path, *, ctx: StepContext | None) -> tuple[float, int, int, str, str]:
     result = _run(
         [
             "ffprobe",
@@ -39,7 +39,7 @@ def probe(path: Path, *, ctx: StepContext | None) -> tuple[float, int, int]:
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=duration,width,height",
+            "stream=duration,width,height,avg_frame_rate,time_base",
             "-of",
             "json",
             str(path),
@@ -55,14 +55,10 @@ def probe(path: Path, *, ctx: StepContext | None) -> tuple[float, int, int]:
         raise ValueError("Missing or invalid video stream") from exc
     if not math.isfinite(seconds) or seconds <= 0 or width <= 0 or height <= 0:
         raise ValueError("Invalid video duration or dimensions")
-    return seconds, width, height
+    return seconds, width, height, stream["avg_frame_rate"], stream["time_base"]
 
 
-def duration(path, *, ctx=None):
-    return probe(path, ctx=ctx)[0]
-
-
-def section_cues(metadata, beats, *, ctx=None):
+def section_cues(metadata, sections, *, ctx=None):
     """Measure one scene. Its first section starts at zero."""
     metadata = Path(metadata).resolve()
     rows = json.loads(read(metadata))
@@ -70,19 +66,26 @@ def section_cues(metadata, beats, *, ctx=None):
         raise ValueError("Invalid Manim section list")
     # Manim can insert empty sections without a video.
     rows = [row for row in rows if row.get("video") is not None]
-    if not rows or [row.get("name") for row in rows] != [b["id"] for b in beats]:
+    if not rows or [row.get("name") for row in rows] != [b["id"] for b in sections]:
         raise ValueError("Missing, reordered or unexpected actual cue sections")
     cues, offset = [], 0.0
-    for row, beat in zip(rows, beats):
+    for row, section in zip(rows, sections):
         name = row["video"]
         if not isinstance(name, str) or Path(name).name != name:
             raise ValueError("Invalid section video name")
         path = metadata.parent / name
         if path.is_symlink() or not path.is_file():
             raise ValueError("Missing or invalid section video")
-        end = offset + duration(path, ctx=ctx)
+        seconds, _, _, rate, time_base = probe(path, ctx=ctx)
+        end = offset + seconds
         cues.append(
-            {"path": path, "start": offset, "end": end, "screen": beat["screen"]}
+            {
+                "path": path,
+                "start": offset,
+                "end": end,
+                "screen": section["screen"],
+                "clock": (rate, time_base),
+            }
         )
         offset = end
     return cues
@@ -142,6 +145,9 @@ def compose(cues, out, *, ctx: StepContext) -> None:
         staging = Path(temp)
         lines, subtitles = [], ["WEBVTT"]
         offset = 0.0
+        # The concat demuxer uses the time base of the first stream for all packets.
+        rate, time_base = cues[0]["clock"]
+        timescale = time_base.split("/")[1]
         for i, cue in enumerate(cues):
             if ctx.is_cancelled():
                 raise CancelledError
@@ -150,12 +156,34 @@ def compose(cues, out, *, ctx: StepContext) -> None:
                 raise ValueError("Invalid section duration")
             # Never interpolate a source filename into the concat script.
             part = staging / f"part-{i}.mp4"
-            try:
-                os.link(cue["path"], part)
-            except OSError as exc:
-                if exc.errno != errno.EXDEV:
-                    raise
-                shutil.copyfile(cue["path"], part)
+            if cue["clock"] != (rate, time_base):
+                command = [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-xerror",
+                    "-i",
+                    str(cue["path"]),
+                    "-map",
+                    "0:v:0",
+                ]
+                if cue["clock"][0] == rate:
+                    command.extend(["-c:v", "copy"])
+                else:
+                    command.extend(
+                        ["-vf", f"fps={rate}", "-c:v", "libx264", "-preset", "veryfast"]
+                    )
+                _run(
+                    [*command, "-video_track_timescale", timescale, str(part)], ctx, 300
+                )
+            else:
+                try:
+                    os.link(cue["path"], part)
+                except OSError as exc:
+                    if exc.errno != errno.EXDEV:
+                        raise
+                    shutil.copyfile(cue["path"], part)
             lines.extend((f"file {part.name}", f"duration {seconds:.9f}"))
             end = offset + seconds
             text = subtitle_text(cue["screen"]).strip()

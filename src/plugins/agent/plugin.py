@@ -78,6 +78,11 @@ class AgentService:
             raise KeyError("Agent log not found")
         return log
 
+    def log_phase(self, session_id: str) -> str:
+        with self._lock:
+            self._require_log(session_id)
+            return self._sessions[session_id].meta["phase"]
+
     def get_log(self, session_id: str) -> dict[str, Any]:
         with self._lock:
             return copy.deepcopy(self._require_log(session_id))
@@ -570,6 +575,7 @@ class AgentService:
                                 values.get("finish_reason") or FinishReason.STOP
                             ),
                             review_passed=values.get("review_passed") is True,
+                            scene_review=values.get("scene_review"),
                         )
                         session.step = result.steps
                         completed = True

@@ -7,6 +7,7 @@ from collections import Counter
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from contextvars import ContextVar
+from enum import StrEnum
 from time import monotonic
 
 from opentelemetry import trace
@@ -67,6 +68,15 @@ class LogBlock:
         }
 
 
+class SceneState(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    CACHED = "cached"
+
+
 class GenerationLog:
     def __init__(self, ctx: StepContext, run_id: str, events):
         self.ctx = ctx
@@ -79,6 +89,41 @@ class GenerationLog:
         self.timer = None
         self.last = 0.0
         self.closed = False
+        self.scenes: dict[str, dict] = {}
+        self._archives: dict[str, dict] = {}
+
+    def reset_scenes(self, scenes):
+        with self.lock:
+            self.scenes = {
+                s["id"]: {"state": SceneState.PENDING, "session_id": None}
+                for s in scenes
+            }
+            self._archives.clear()
+            self.cursor += 1
+        self.notify()
+
+    def set_scene(
+        self,
+        scene_id: str,
+        state: SceneState,
+        session_id: str | None = None,
+        *,
+        archive: dict | None = None,
+    ) -> None:
+        with self.lock:
+            self.scenes[scene_id] = {"state": state, "session_id": session_id}
+            if archive is None:
+                self._archives.pop(scene_id, None)
+            else:
+                self._archives[scene_id] = archive
+            self.cursor += 1
+        self.notify()
+
+    def archive(self, scene_id, session_id):
+        with self.lock:
+            if self.scenes[scene_id]["session_id"] != session_id:
+                raise KeyError(session_id)
+            return self._archives[scene_id]
 
     def changed(self, block: LogBlock):
         self.cursor += 1
@@ -100,6 +145,7 @@ class GenerationLog:
             return {
                 "run_id": self.run_id,
                 "cursor": self.cursor,
+                "scenes": self.scenes.copy(),
                 "blocks": [b.snapshot() for b in self.blocks if b.version > after],
             }
 
@@ -129,6 +175,10 @@ class GenerationLog:
 
 _log: ContextVar[GenerationLog | None] = ContextVar("manim_log", default=None)
 _scene: ContextVar[str | None] = ContextVar("manim_scene", default=None)
+
+
+def current_log() -> GenerationLog | None:
+    return _log.get()
 
 
 @contextmanager

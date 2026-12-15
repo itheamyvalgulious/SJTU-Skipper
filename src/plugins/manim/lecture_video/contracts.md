@@ -52,13 +52,13 @@ Duration: 30
 ...
 ### Visual
 ...
-### Beats
-#### B01
+### Sections
+#### S01
 Seconds: 12
 Screen: ...
 Narration: ...
 Action: ...
-#### B02
+#### S02
 Seconds: 18
 Screen: ...
 Narration: ...
@@ -67,9 +67,9 @@ Action: ...
 ...
 ```
 
-- 场景从 `C01` 连续编号．每个场景的节拍从 `B01` 重新连续编号．
+- 场景从 `C01` 连续编号．每个场景的分节从 `S01` 重新连续编号．
 - `Knowledge` 用英文逗号列出大纲中已有的知识节点编号．分镜必须覆盖所有 `core` 节点．确需省略时，必须在文末的 `## Coverage exceptions` 列出节点和理由，交内容审核判断．
-- `Duration` 和 `Seconds` 必须为正整数．每个场景的 `Duration` 必须等于该场景各节拍的 `Seconds` 之和．
+- `Duration` 和 `Seconds` 必须为正整数．每个场景的 `Duration` 必须等于该场景各分节的 `Seconds` 之和．
 - `TargetSeconds` 范围为 180–300 秒，目标为 240 秒．总时长偏离目标超过 20% 时，必须在文末的 `## Timing rationale` 说明原因．不得为控制时长删除必要条件．
 - `Screen` 写简短中文字幕．用 MathTex 在画面中展示长公式．`Narration` 写口语讲解．`Action` 写动画动作，可分多行．字段名从行首开始，首行必须有内容．
 
@@ -81,7 +81,7 @@ Action: ...
 # Review
 Verdict: REVISE
 ## Findings
-- [P1] C03/B02 | K04 | L21-L25 | 问题 | 修订要求
+- [P1] C03/S02 | K04 | L21-L25 | 问题 | 修订要求
 ## Coverage
 ...
 ## Notes
@@ -92,8 +92,6 @@ Verdict: REVISE
 
 ## Manim scene
 
-根据 `scene_md` 独立实现一个场景．`notation_context` 提供共用记号和依赖节点．`relevant_source` 提供场景引用的原文．按 `environment_info` 和布局协议生成代码．
+编辑和审阅共用镜头工作区．scene.py 只定义一个 GeneratedScene(Scene) 主类．每个分节开始时按顺序调用一次 self.next_section("S01")，使用实际编号字面量．每次 self.play 指定 run_time，每次 self.wait 指定时长．不得依赖上一镜头的对象．
 
-只输出 Python 代码．定义一个 `GeneratedScene(Scene)` 类．不得依赖上一场景的对象．按分镜顺序，在每个节拍开始时调用一次 `self.next_section("B01")`，使用该节拍的实际编号字面量．每次 `self.play` 必须指定 `run_time`．每次 `self.wait` 必须指定时长．程序按实际渲染的分节视频时长同步 WebVTT 字幕．不得把字幕写入画面．
-
-修复时输出完整的替换代码．保留数学目标、关键对象和节拍编号．
+timing.md 第一行写 Duration: 30（用实际计划秒数），随后只写分镜中的 ### Sections 和各个 #### S01 等分节．每节必须包含 Seconds、Screen、Narration 和 Action．时长为正整数，合计等于 Duration．程序按实际分节视频时长用 Screen 生成 WebVTT 字幕，不得把字幕写入画面．

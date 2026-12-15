@@ -21,10 +21,13 @@ from core.scheduler import (
     StepSpec,
     TaskState,
 )
+from core.settings_spec import SettingsSpec, SettingType
 
+from .agents import SceneAgents
 from .lecture_video.service import MEDIA, generate
+from .lecture_video.tools import finish_extension, scene_extension
 from .log import GenerationLog, capture
-from .model import MANIM_ROLE
+from .model import EDITOR_ROLE, MANIM_ROLE, REVIEW_ROLE
 
 
 @dataclass(frozen=True)
@@ -74,7 +77,15 @@ def _state(record: PhaseRecord | None) -> dict:
 
 
 class ManimVideoService:
-    def __init__(self, data_dir: Path, llm, scheduler: SchedulerEngine, events):
+    def __init__(
+        self,
+        data_dir: Path,
+        llm,
+        scheduler: SchedulerEngine,
+        events,
+        agents: SceneAgents,
+    ):
+        self.agents = agents
         self.data_dir = data_dir.resolve()
         self.llm = llm
         self.scheduler = scheduler
@@ -214,15 +225,25 @@ class ManimVideoService:
         self.logs[ctx.user_id, ctx.scope.id] = log
         with capture(log):
             lecture = self.lecture(f"class:{ctx.scope.id}", ctx.user_id)
-            generate(ctx, self.llm, lecture.run_dir)
+            generate(ctx, self.llm, lecture.run_dir, self.agents)
 
     def get_log(self, lecture_id: str, run_id: str, after: int = 0) -> dict:
         uid = require_user_id()
         lecture = self.lecture(lecture_id, uid)
         log = self.logs.get((uid, lecture.id.removeprefix("class:")))
         if log is None or log.run_id != run_id:
-            return {"run_id": run_id, "cursor": 0, "blocks": []}
+            return {"run_id": run_id, "cursor": 0, "blocks": [], "scenes": {}}
         return log.snapshot(after)
+
+    def get_scene_log(
+        self, lecture_id: str, scene_id: str, run_id: str, session_id: str
+    ) -> dict:
+        uid = require_user_id()
+        lecture = self.lecture(lecture_id, uid)
+        log = self.logs[uid, lecture.id.removeprefix("class:")]
+        if log.run_id != run_id:
+            raise KeyError(run_id)
+        return log.archive(scene_id, session_id)
 
 
 class ManimVideoPlugin(Plugin):
@@ -231,13 +252,42 @@ class ManimVideoPlugin(Plugin):
         PermissionSpec("manim_video.lecture.read", "查看讲解视频", Decision.ALLOW),
         PermissionSpec("manim_video.lecture.generate", "生成讲解视频", Decision.ALLOW),
     )
-    requires = ("llm",)
+    requires = ("llm", "agent", "settings")
     provides = ("manim-video",)
 
     def setup(self, ctx: PluginContext) -> None:
         llm = ctx.require("llm")
         llm.register_role(self.id, MANIM_ROLE, "Manim 视频")
+        for role, title in (
+            (EDITOR_ROLE, "Manim 镜头编辑"),
+            (REVIEW_ROLE, "Manim 镜头审阅"),
+        ):
+            llm.register_role(
+                self.id, role, title, input=("text",), default_selector="@manim_video"
+            )
+        settings = ctx.require("settings")
+        settings.register(
+            SettingsSpec(
+                key="manim.review_max_rounds",
+                type=SettingType.INT,
+                default=3,
+                scope="server",
+                group="Manim 视频",
+                section="镜头审阅",
+                label="审阅轮数上限（轮）",
+            )
+        )
+        agent = ctx.require("agent")
+        self.agents = SceneAgents(agent, settings)
+        agent.register_extension(self.id, scene_extension(self.agents.lookup))
+        agent.register_extension(self.id, finish_extension(self.agents.lookup))
         ctx.scheduler.register_pool(self.id, "manim", "动画渲染", default_limit=2)
-        self.service = ManimVideoService(ctx.data_dir, llm, ctx.scheduler, ctx.events)
+        self.service = ManimVideoService(
+            ctx.data_dir, llm, ctx.scheduler, ctx.events, self.agents
+        )
         ctx.scheduler.register_phase_factory("manim", self.service.build_groups)
         ctx.register_service(self.id, self.service)
+
+    def teardown(self):
+        self.agents.close()
+        self.agents.agent.unregister_extensions(self.id)

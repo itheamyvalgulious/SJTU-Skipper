@@ -75,7 +75,7 @@ def title(text):
 
 
 def clear_body(scene, *keep):
-    """Explicit beat boundary cleanup, preserving only named top-level objects."""
+    """Explicit section boundary cleanup, preserving only named top-level objects."""
     for mob in list(scene.mobjects):
         if not any(mob is retained for retained in keep):
             mob.clear_updaters()

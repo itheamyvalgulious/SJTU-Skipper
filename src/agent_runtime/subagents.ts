@@ -137,7 +137,11 @@ export class SubagentGroup {
       const { final_message } = await this.options.runChild(request, signal);
       const output =
         request.kind === ChildKind.REVIEW
-          ? parseReviewReport(final_message, request.operation.targets)
+          ? parseReviewReport(
+              final_message,
+              request.operation.targets,
+              this.review?.options.sceneId,
+            )
           : final_message;
       result = { id, run, kind, status: "completed", output };
       deliver =
@@ -206,8 +210,10 @@ export class SubagentGroup {
     if (!gate) throw new Rejection("inactive");
     if (this.receipt) return this.receipt;
     if (gate.exhausted()) {
-      gate.satisfied();
-      return { passed: true as const, ...finalReviewNotice };
+      const satisfied = gate.satisfied();
+      const scene = gate.sceneResult();
+      const passed = scene ? !scene.stale && scene.report.route === "pass" : satisfied;
+      return { passed, ...finalReviewNotice };
     }
     const id = "review";
     const member = this.members.get(id) ?? this.register(id, gate.options.role);
@@ -239,6 +245,20 @@ export class SubagentGroup {
       accepted.reject(error);
     });
     return accepted.promise;
+  }
+  async waitForReview(): Promise<void> {
+    if (this.review?.options.sceneId !== undefined && this.running.size)
+      await Promise.all(this.running);
+  }
+  private async requestSceneReview(message?: string, signal?: AbortSignal) {
+    const duplicate = this.receipt !== undefined;
+    const generation = this.waitGeneration;
+    const receipt = await this.requestReview(message);
+    if (duplicate || !("round" in receipt)) return receipt;
+    await this.waitForReview();
+    // The main loop delivers the report if steering interrupted this tool.
+    if (signal?.aborted || this.closed || generation !== this.waitGeneration) return receipt;
+    return this.take();
   }
   hasMail(id: string) {
     return !!this.inbox.get(id)?.length;
@@ -348,18 +368,24 @@ export class SubagentGroup {
         ),
       );
     }
+    const scene = this.review?.options.sceneId !== undefined;
     if (this.review) {
       tools.push(
         tool(
           WorkspaceTool.REQUEST_REVIEW,
           "Review saved files",
-          "Freeze the saved files for independent review. Describe fixes or dispute findings with evidence. The receipt is not a report.",
+          scene
+            ? "Freeze the saved scene and wait for independent review. Read output or use the result URL. A duplicate request returns only a receipt. A receipt is not a report."
+            : "Freeze the saved files for independent review. Describe fixes or dispute findings with evidence. The receipt is not a report.",
           REVIEW,
-          (params) => this.requestReview(REVIEW.assert(params).message),
+          (params, signal) => {
+            const { message } = REVIEW.assert(params);
+            return scene ? this.requestSceneReview(message, signal) : this.requestReview(message);
+          },
         ),
       );
     }
-    if (canSpawn || this.review) {
+    if (canSpawn || (this.review && !scene)) {
       tools.push(
         tool(
           WorkspaceTool.WAIT_SUBAGENT,

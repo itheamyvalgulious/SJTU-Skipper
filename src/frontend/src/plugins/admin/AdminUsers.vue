@@ -112,11 +112,11 @@ defineExpose({
           <AppFormField
             v-for="role in roles"
             :key="role"
-            :id="'member-role-' + role"
+            :id="`member-role-${role}`"
             :label="role"
             checkbox
             ><input
-              :id="'member-role-' + role"
+              :id="`member-role-${role}`"
               v-model="draft"
               type="checkbox"
               name="role"

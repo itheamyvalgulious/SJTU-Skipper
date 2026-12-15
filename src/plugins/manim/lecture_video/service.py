@@ -1,24 +1,31 @@
 """Coordinate scene workers and publish a matched video and subtitle pair."""
 
+from __future__ import annotations
+
 import errno
+import json
 import shutil
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from contextvars import copy_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
+from core.agent_types import IPCMethod
 from core.scheduler import StepContext
 
-from ..log import activity, record, scene_scope
-from ..model import configured_model
+from ..log import activity, current_log, record, scene_scope
+from ..model import EDITOR_ROLE, REVIEW_ROLE, configured_model, resolve_role
+from . import contracts
 from .acceptance import check_video
 from .compose import compose
-from .pipeline import plan, scene_inputs
-from .quality import ContentRepairNeeded
+from .pipeline import ContentRepairNeeded, plan, scene_inputs
 from .render import check_runtime
-from .scene import generate_scene
 from .storage import digest
+
+if TYPE_CHECKING:
+    from ..agents import SceneAgents
 
 MEDIA = ("subtitles.vtt", "video.mp4")
 
@@ -54,10 +61,14 @@ def _publication(run_dir: Path, output: Path):
     shutil.rmtree(run_dir)
 
 
-def _scenes(ctx, model, source, outline, scenes, environment, run_dir):
+def _scenes(
+    ctx, agents, source, outline, scenes, environment, run_dir, roles, max_rounds
+):
+    if log := current_log():
+        log.reset_scenes(scenes)
     total = len(scenes) + 1
     ctx.report_progress(0, total, "项")
-    ordered = [[] for _ in scenes]
+    ordered: dict[int, tuple[str, list[dict]]] = {}
     workers = min(ctx.quota["manim"], len(scenes))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pending = {}
@@ -67,15 +78,33 @@ def _scenes(ctx, model, source, outline, scenes, environment, run_dir):
             scene = scenes[index]
             inputs = scene_inputs(source, outline, scene)
             inputs["environment_info"] = environment
+            inputs["neighbors"] = []
+            for position, edge in ((index - 1, -1), (index + 1, 0)):
+                if 0 <= position < len(scenes):
+                    neighbor = scenes[position]
+                    objective = dict(contracts.blocks(neighbor["markdown"], 3))[
+                        "Objective"
+                    ]
+                    inputs["neighbors"].append(
+                        json.dumps(
+                            {
+                                "scene_id": neighbor["id"],
+                                "objective": objective,
+                                "section": neighbor["sections"][edge],
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
             with scene_scope(scene["id"]):
                 future = pool.submit(
                     copy_context().run,
-                    generate_scene,
+                    agents.generate_scene,
                     scene,
                     inputs,
-                    model,
                     run_dir,
                     ctx,
+                    roles=roles,
+                    max_rounds=max_rounds,
                 )
             pending[future] = index
 
@@ -93,10 +122,12 @@ def _scenes(ctx, model, source, outline, scenes, environment, run_dir):
         finally:
             for future in pending:
                 future.cancel()
-    return [cue for group in ordered for cue in group]
+    return [ordered[i][0] for i in range(len(scenes))], [
+        cue for i in range(len(scenes)) for cue in ordered[i][1]
+    ]
 
 
-def generate(ctx: StepContext, llm, run_dir: Path) -> None:
+def generate(ctx: StepContext, llm, run_dir: Path, agents: SceneAgents) -> None:
     snapshot = ctx.workspace.path("note_knowledge.md", phase="note").read_bytes()
     source = snapshot.decode("utf-8-sig")
     if not source.strip():
@@ -108,7 +139,13 @@ def generate(ctx: StepContext, llm, run_dir: Path) -> None:
     work.mkdir(parents=True, exist_ok=True)
     with activity("runtime"):
         environment = check_runtime(ctx.is_cancelled)
-    model = configured_model(llm, ctx)
+    _check_cancelled(ctx)
+    max_rounds = agents.settings.get("manim.review_max_rounds")
+    if max_rounds < 0:
+        raise ValueError("审阅轮数上限不能为负数．")
+    catalog = llm.call(IPCMethod.CATALOG)
+    model = configured_model(llm, ctx, catalog=catalog)
+    roles = {role: resolve_role(catalog, role) for role in (EDITOR_ROLE, REVIEW_ROLE)}
     feedback = ""
     rejected = set()
     while True:
@@ -116,7 +153,34 @@ def generate(ctx: StepContext, llm, run_dir: Path) -> None:
         outline, board = plan(source, model, work, feedback=feedback)
         scenes = board["scenes"]
         try:
-            cues = _scenes(ctx, model, source, outline, scenes, environment, work)
+            timings, cues = _scenes(
+                ctx,
+                agents,
+                source,
+                outline,
+                scenes,
+                environment,
+                work,
+                roles,
+                max_rounds,
+            )
+            merged = contracts.merge_timings(board, timings)
+            try:
+                contracts.storyboard(merged, len(source.splitlines()), outline)
+            except contracts.ContractError as exc:
+                raise ContentRepairNeeded(
+                    json.dumps(
+                        {
+                            "error": str(exc),
+                            "durations": {
+                                s["id"]: contracts.parse_timing(t)["duration"]
+                                for s, t in zip(scenes, timings, strict=True)
+                            },
+                        },
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )
+                ) from exc
             break
         except ContentRepairNeeded as exc:
             feedback = str(exc)

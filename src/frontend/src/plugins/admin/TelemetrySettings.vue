@@ -95,10 +95,10 @@ defineExpose({
           <AppFormField
             v-for="(name, i) in ['名称', '值']"
             :key="name"
-            :id="'header-' + index + '-' + i"
-            :label="'请求头' + name + ' ' + (index + 1)"
+            :id="`header-${index}-${i}`"
+            :label="`请求头${name} ${index + 1}`"
             ><input
-              :id="'header-' + index + '-' + i"
+              :id="`header-${index}-${i}`"
               v-model="pair[i]"
               :required="i === 0"
               :name="i === 0 ? 'header-name' : 'header-value'"

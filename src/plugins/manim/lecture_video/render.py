@@ -40,7 +40,7 @@ from lecture_layout import setup
 class GeneratedScene(Scene):
     def construct(self):
         setup(self, font="Noto Sans CJK SC")
-        self.next_section("B01")
+        self.next_section("S01")
         self.add(Text("中文"), MathTex("x^2").shift(DOWN))
         self.wait(0.2)
 """
@@ -268,7 +268,7 @@ def check_runtime(cancelled: Callable[[], bool]) -> dict[str, str]:
                 raise ValueError(f"Missing font: {_FONT}")
             _render(runtime, _SMOKE, work, True, 60, cancelled)
             section_cues(
-                work / "sections/GeneratedScene.json", [{"id": "B01", "screen": ""}]
+                work / "sections/GeneratedScene.json", [{"id": "S01", "screen": ""}]
             )
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         detail = (
@@ -296,7 +296,7 @@ def render_scene(
     timeout: float,
     cancelled: Callable[[], bool],
 ) -> None:
-    """Render one attempt. The caller checks the section order against the beats."""
+    """Render one attempt. The caller checks the section order against the storyboard."""
     if cancelled():
         raise CancelledError
     runtime = _resolve()

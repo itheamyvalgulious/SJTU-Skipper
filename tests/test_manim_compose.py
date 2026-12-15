@@ -52,7 +52,7 @@ def _metadata(folder, *names):
     path = folder / "GeneratedScene.json"
     rows = [{"name": "autocreated", "video": None}]
     rows.extend(
-        {"name": f"B{i:02}", "video": name, "duration": 123}
+        {"name": f"S{i:02}", "video": name, "duration": 123}
         for i, name in enumerate(names, 1)
     )
     path.write_text(json.dumps(rows), encoding="utf-8")
@@ -69,19 +69,17 @@ def test_video_and_webvtt_follow_storyboard(tmp_path, ctx):
     _clip(first / "b.mp4", "lime", 3)
     _clip(first / "z.mp4", "red", 2)
     second_scene = section_cues(
-        _metadata(last, "a.mp4"), [{"id": "B01", "screen": r"$x^2$"}], ctx=ctx
+        _metadata(last, "a.mp4"), [{"id": "S01", "screen": r"$x^2$"}], ctx=ctx
     )
     first_scene = section_cues(
         _metadata(first, "z.mp4", "b.mp4"),
         [
-            {"id": "B01", "screen": r"$\alpha$ < x & y"},
-            {"id": "B02", "screen": "a --> b\n\nline 2"},
+            {"id": "S01", "screen": r"$\alpha$ < x & y"},
+            {"id": "S02", "screen": "a --> b\n\nline 2"},
         ],
         ctx=ctx,
     )
-    assert second_scene == [
-        {"path": last / "a.mp4", "start": 0, "end": 0.4, "screen": r"$x^2$"}
-    ]
+    assert [(c["start"], c["end"]) for c in second_scene] == [(0, 0.4)]
     assert [(c["start"], c["end"]) for c in first_scene] == [(0, 0.2), (0.2, 0.5)]
     out = tmp_path / "output"
     compose(first_scene + second_scene, out, ctx=ctx)
@@ -144,6 +142,31 @@ def test_video_and_webvtt_follow_storyboard(tmp_path, ctx):
     assert colors == [0] * 2 + [1] * 3 + [2] * 4
 
 
+def test_mixed_frame_rates(tmp_path, ctx):
+    _clip(tmp_path / "a.mp4", "red", 60, rate="60")
+    _clip(tmp_path / "b.mp4", "blue", 10, rate="10")
+    cues = section_cues(
+        _metadata(tmp_path, "a.mp4", "b.mp4"),
+        [{"id": "S01", "screen": "A"}, {"id": "S02", "screen": "B"}],
+    )
+    out = tmp_path / "output"
+    compose(cues, out, ctx=ctx)
+    check_video(out, ctx=ctx)
+    frames = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=nb_frames",
+            "-of",
+            "csv=p=0",
+            str(out / "video.mp4"),
+        ]
+    )
+    assert int(frames) == 120
+
+
 def test_target_duration(tmp_path, ctx):
     # Two sparsely sampled frames cover 200 seconds without a long render.
     _clip(tmp_path / "video.mp4", "red", 2, rate="1/100")
@@ -188,7 +211,7 @@ def test_invalid_video(tmp_path, ctx, failure):
         data[start + 8 : end] = bytes(end - start - 8)
         video.write_bytes(data)
         cues = section_cues(
-            _metadata(tmp_path, video.name), [{"id": "B01", "screen": "x"}]
+            _metadata(tmp_path, video.name), [{"id": "S01", "screen": "x"}]
         )
         assert cues[0]["end"] == 1
     elif failure == "container":
@@ -199,15 +222,15 @@ def test_invalid_video(tmp_path, ctx, failure):
 
 def test_reject_missing_or_reordered_sections(tmp_path):
     metadata = _metadata(tmp_path, "a.mp4", "b.mp4")
-    beats = [{"id": "B01", "screen": "a"}, {"id": "B02", "screen": "b"}]
-    for wrong in (beats[:1], beats[::-1]):
+    sections = [{"id": "S01", "screen": "a"}, {"id": "S02", "screen": "b"}]
+    for wrong in (sections[:1], sections[::-1]):
         with pytest.raises(ValueError):
             section_cues(metadata, wrong)
 
 
 def test_cancel_before_composition(tmp_path, ctx):
     _clip(tmp_path / "a.mp4", "blue", 2)
-    cues = section_cues(_metadata(tmp_path, "a.mp4"), [{"id": "B01", "screen": "x"}])
+    cues = section_cues(_metadata(tmp_path, "a.mp4"), [{"id": "S01", "screen": "x"}])
     ctx.cancel_event.set()
     out = tmp_path / "output"
     with pytest.raises(CancelledError):

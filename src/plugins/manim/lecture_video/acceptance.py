@@ -41,7 +41,7 @@ def _check_subtitles(path: Path, seconds: float) -> None:
 
 def check_video(directory: Path, *, ctx: StepContext) -> list[str]:
     video = directory.resolve() / "video.mp4"
-    seconds, width, height = probe(video, ctx=ctx)
+    seconds, width, height, _, _ = probe(video, ctx=ctx)
     if abs(width / height - 16 / 9) > 0.005:
         raise ValueError("Expected a 16:9 video")
     _check_subtitles(directory / "subtitles.vtt", seconds)

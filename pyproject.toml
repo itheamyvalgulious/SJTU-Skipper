@@ -66,6 +66,8 @@ frontend = ["dist/*", "dist/**/*"]
 agent_runtime = ["*.ts", "prompts/*.md"]
 "plugins.document_stc" = ["avoid.json"]
 
+[tool.setuptools.exclude-package-data]
+agent_runtime = ["*.test.ts"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "tests", "."]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
@@ -26,6 +25,8 @@ if TYPE_CHECKING:
 
 MANIM_REQUEST_TIMEOUT = 600
 MANIM_ROLE = "manim_video"
+EDITOR_ROLE = "manim_editor"
+REVIEW_ROLE = "manim_review"
 _INITIAL_TOKENS = 65_536
 _MAX_REQUEST_BYTES = 47 * 1024 * 1024
 
@@ -34,36 +35,37 @@ class _TokenLimit(RuntimeError):
     """The runtime truncated the reply at the requested output limit."""
 
 
-def configured_model(llm, ctx: StepContext) -> VideoModel:
+def configured_model(llm, ctx: StepContext, *, catalog=None) -> VideoModel:
     """Resolve the execution catalog once. The runtime retains all credentials."""
     if ctx.is_cancelled():
         raise CancelledError
-    catalog = llm.call(IPCMethod.CATALOG)
-    selection = catalog.get("roles", {}).get(MANIM_ROLE)
+    if catalog is None:
+        catalog = llm.call(IPCMethod.CATALOG)
+    return VideoModel(llm, ctx, **resolve_role(catalog, MANIM_ROLE))
+
+
+def resolve_role(catalog: dict, role: str) -> dict:
+    selection = catalog.get("roles", {}).get(role)
     if not selection:
-        error = catalog.get("role_errors", {}).get(MANIM_ROLE, {}).get("error")
-        raise RuntimeError(error or "请在「设置 → 模型」配置 Manim 视频角色．")
+        error = catalog.get("role_errors", {}).get(role, {}).get("error")
+        raise RuntimeError(f"{role}：{error or '未配置模型．'}")
 
     provider = next(
         (p for p in catalog["providers"] if p["id"] == selection["provider"]), None
     )
     if not provider or not provider.get("configured"):
-        raise RuntimeError("请在「设置 → 模型」配置 Manim 视频所用服务商的凭据．")
+        raise RuntimeError(f"{role}：模型提供方未配置．")
     model = next((m for m in provider["models"] if m["id"] == selection["model"]), None)
     if not model:
-        raise RuntimeError(
-            "所选模型不可用．请在「设置 → 模型」重新选择 Manim 视频模型．"
-        )
-    return VideoModel(
-        llm,
-        ctx,
-        model=f"{provider['id']}/{model['id']}",
-        endpoint=provider["baseUrl"],
-        api=provider.get("api"),
-        reasoning=selection.get("thinkingLevel"),
-        max_tokens=model.get("maxTokens") or _INITIAL_TOKENS,
-        supports_images="image" in (model.get("input") or ()),
-    )
+        raise RuntimeError(f"{role}：所选模型不可用．")
+    return {
+        "model": f"{provider['id']}/{model['id']}",
+        "endpoint": provider["baseUrl"],
+        "api": provider.get("api"),
+        "reasoning": selection.get("thinkingLevel"),
+        "max_tokens": model.get("maxTokens") or _INITIAL_TOKENS,
+        "supports_images": "image" in (model.get("input") or ()),
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,14 +90,10 @@ class VideoModel:
             "supports_images": self.supports_images,
         }
 
-    def generate(
-        self, stage: str, system: str, data: dict, *, images: tuple[bytes, ...] = ()
-    ) -> str:
+    def generate(self, stage: str, system: str, data: dict) -> str:
         if self._ctx.is_cancelled():
             raise CancelledError
-        if images and not self.supports_images:
-            raise RuntimeError("所选模型仅支持文本，无法审核渲染截图．")
-        messages = _messages(system, data, images)
+        messages = _messages(system, data)
         limit = min(_INITIAL_TOKENS, self.max_tokens)
         timeouts = 0
         while True:
@@ -206,22 +204,8 @@ class VideoModel:
         return reply
 
 
-def _messages(system: str, data: dict, images: tuple[bytes, ...]) -> list[dict]:
+def _messages(system: str, data: dict) -> list[dict]:
     text = json.dumps(data, ensure_ascii=False)
-    # Check the encoded size before allocating the base64 strings.
-    size = len(system.encode()) + len(text.encode())
-    size += sum(4 * ((len(image) + 2) // 3) for image in images)
-    if size > _MAX_REQUEST_BYTES:
-        raise ValueError("模型请求超过 47 MiB．请减少讲义内容或截图数量．")
-    user: dict = {"role": "user", "content": text}
-    if images:
-        blocks: list[dict] = [{"type": "text", "text": text}]
-        for image in images:
-            if not image.startswith(b"\x89PNG\r\n\x1a\n"):
-                raise ValueError("审核截图必须使用 PNG 格式．")
-            url = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
-            blocks.append(
-                {"type": "image_url", "image_url": {"url": url, "detail": "high"}}
-            )
-        user["content"] = blocks
-    return [{"role": "system", "content": system}, user]
+    if len(system.encode()) + len(text.encode()) > _MAX_REQUEST_BYTES:
+        raise ValueError("模型请求超过 47 MiB．")
+    return [{"role": "system", "content": system}, {"role": "user", "content": text}]

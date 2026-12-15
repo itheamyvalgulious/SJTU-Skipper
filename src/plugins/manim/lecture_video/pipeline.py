@@ -18,6 +18,10 @@ _PROJECT = Path(__file__).resolve().parent
 _CONTENT_REVISIONS = 3
 
 
+class ContentRepairNeeded(RuntimeError):
+    """The planner must correct the storyboard."""
+
+
 def prompt(skill: str, visual: bool = False) -> str:
     names = ["common", skill]
     if visual:
@@ -32,7 +36,14 @@ def prompt(skill: str, visual: bool = False) -> str:
         )
         for name in names
     ]
-    parts.append(read(_PROJECT / "contracts.md"))
+    plan_rules, marker, scene_rules = read(_PROJECT / "contracts.md").partition(
+        "## Manim scene"
+    )
+    parts.append(
+        marker + scene_rules
+        if skill in ("manim-generation", "visual-review")
+        else plan_rules
+    )
     return "\n\n".join(parts)
 
 
@@ -136,8 +147,12 @@ def plan(
     directory = run_dir / "plan"
     checkpoint = directory / "revisions.json"
     state = json.loads(read(checkpoint)) if checkpoint.exists() else {}
-    if state.get("source_id") != context["source_id"]:
-        state = {"source_id": context["source_id"], "reviews": []}
+    director = digest(prompt("concise-director", visual=True))
+    if (
+        state.get("source_id") != context["source_id"]
+        or state.get("director") != director
+    ):
+        state = {"source_id": context["source_id"], "director": director, "reviews": []}
     reviews = state["reviews"]
     while True:
         inputs = context
@@ -172,7 +187,9 @@ def plan(
                 context,
                 outline_md=outline_md,
                 storyboard_md=storyboard_md,
-                coverage={k: v for k, v in board.items() if k != "scenes"},
+                coverage={
+                    k: v for k, v in board.items() if k not in ("scenes", "markdown")
+                },
                 previous_reviews=reviews,
             ),
             contracts.review,

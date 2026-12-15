@@ -18,10 +18,10 @@ from lecture_layout import setup
 class GeneratedScene(Scene):
     def construct(self):
         setup(self, font="Noto Sans CJK SC")
-        self.next_section("B01")
+        self.next_section("S01")
         self.add(Text("数学"))
         self.wait(0.2)
-        self.next_section("B02")
+        self.next_section("S02")
         self.add(MathTex("x^2").shift(DOWN))
         self.wait(0.4)
 """
@@ -36,8 +36,8 @@ def test_sections(tmp_path, preview, size):
     work = tmp_path / "scene"
     render.render_scene(_SCENE, work, preview=preview, timeout=60, cancelled=_active)
     metadata = work / "sections/GeneratedScene.json"
-    beats = [{"id": name, "screen": name} for name in ("B01", "B02")]
-    cues = section_cues(metadata, beats)
+    sections = [{"id": name, "screen": name} for name in ("S01", "S02")]
+    cues = section_cues(metadata, sections)
     assert [cue["end"] for cue in cues] == pytest.approx([0.2, 0.6], abs=0.04)
     assert list(work.iterdir()) == [metadata.parent]
     assert set(metadata.parent.iterdir()) == {metadata, *(cue["path"] for cue in cues)}
@@ -137,7 +137,7 @@ class GeneratedScene(Scene):
     def construct(self):
         if not Path({str(marker)!r}).exists():
             raise ValueError(123)
-        self.next_section("B01")
+        self.next_section("S01")
         self.wait(0.2)
 """
     with pytest.raises(ValueError) as failure:
@@ -180,7 +180,7 @@ def test_unsafe_sections(tmp_path, invalid):
         json.dumps(
             [
                 {
-                    "name": "B01",
+                    "name": "S01",
                     "video": str(private) if invalid == "escape" else video.name,
                 }
             ]

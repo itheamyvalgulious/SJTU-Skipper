@@ -25,6 +25,7 @@ from config import AppConfig
 from core.agent_types import ExecutionBlockStatus, IPCMethod
 from core.runtime import build_runtime
 from core.scheduler import StepContext, StepGroupSpec, StepSpec, TaskState
+from plugins.agent import AgentPlugin
 from plugins.llm_core.plugin import LLMPlugin
 from plugins.manim import model
 from plugins.manim.lecture_video.pipeline import _artifact
@@ -36,7 +37,7 @@ from plugins.telemetry import TelemetryPlugin
 USER = "u-trace"
 CLASS = "lecture-trace"
 SESSION = "review-session"
-STAGE = "manim-generation"
+STAGE = "concise-director"
 API_KEY = "private-key-36cf"
 SOURCE = "private-input-57ab"
 OUTPUT = "private-output-6bd1"
@@ -191,7 +192,7 @@ def _check_trace(spans, logs, blocks):
             assert tags["sjtu_skipper.phase"] == "manim"
             assert tags["sjtu_skipper.stage"] == block["name"]
             assert tags["sjtu_skipper.role"] == (
-                model.MANIM_ROLE if scene else "default"
+                model.MANIM_ROLE if scene else model.EDITOR_ROLE
             )
             if block["status"] == ExecutionBlockStatus.FAILED:
                 assert attrs["sjtu_skipper.outcome"] == "failed"
@@ -248,7 +249,7 @@ def _check_metrics(metrics):
             assert tags["sjtu_skipper.phase"] == "manim"
             role = tags["sjtu_skipper.role"]
             assert tags["sjtu_skipper.stage"] == (
-                STAGE if role == model.MANIM_ROLE else "content-review"
+                STAGE if role == model.MANIM_ROLE else "scene-edit"
             )
             if metric.name == "gen_ai.client.operation.duration":
                 calls[role, tags["sjtu_skipper.outcome"]] += point.count
@@ -261,16 +262,16 @@ def _check_metrics(metrics):
     assert calls == {
         (model.MANIM_ROLE, "timeout"): 1,
         (model.MANIM_ROLE, "success"): 2,
-        ("default", "success"): 1,
+        (model.EDITOR_ROLE, "success"): 1,
     }
     assert tokens == {
         (model.MANIM_ROLE, "input"): 20,
         (model.MANIM_ROLE, "output"): 8,
-        ("default", "input"): 10,
-        ("default", "output"): 4,
+        (model.EDITOR_ROLE, "input"): 10,
+        (model.EDITOR_ROLE, "output"): 4,
     }
     cost = (10 * 2 + 4 * 4) / 1_000_000
-    assert costs == pytest.approx({model.MANIM_ROLE: 2 * cost, "default": cost})
+    assert costs == pytest.approx({model.MANIM_ROLE: 2 * cost, model.EDITOR_ROLE: cost})
 
 
 @pytest.mark.skipif(
@@ -305,7 +306,13 @@ def test_task_traces(tmp_path: Path, receiver, monkeypatch) -> None:
     )
     runtime = build_runtime(
         config,
-        plugins=[SettingsPlugin(), TelemetryPlugin(), LLMPlugin(), ManimVideoPlugin()],
+        plugins=[
+            SettingsPlugin(),
+            TelemetryPlugin(),
+            LLMPlugin(),
+            AgentPlugin(),
+            ManimVideoPlugin(),
+        ],
     )
     monkeypatch.setattr(model, "MANIM_REQUEST_TIMEOUT", 2)
     finished = threading.Event()
@@ -340,9 +347,14 @@ def test_task_traces(tmp_path: Path, receiver, monkeypatch) -> None:
                 assert second.result() == generate("C02")
 
             # The run, not session creation, determines the parent of invoke_agent.
-            llm.call(IPCMethod.CREATE_SESSION, id=SESSION, class_id=ctx.class_id)
+            llm.call(
+                IPCMethod.CREATE_SESSION,
+                id=SESSION,
+                class_id=ctx.class_id,
+                role=model.EDITOR_ROLE,
+            )
             try:
-                with activity("content-review", model=True) as block:
+                with activity("scene-edit", model=True) as block:
                     result = llm.call(
                         IPCMethod.RUN, session_id=SESSION, instruction=SOURCE
                     )

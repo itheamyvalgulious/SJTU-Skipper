@@ -30,7 +30,7 @@ import {
 import { generate } from "./generate";
 import { registerOpenCode } from "./opencode";
 import { providerView } from "./provider-view";
-import { ReviewGate } from "./review";
+import { ReviewGate, type SceneReviewResult } from "./review";
 import {
   AgentRole,
   agentRoleSchema,
@@ -112,6 +112,7 @@ export interface RunResult {
   cache_read_tokens: number;
   cache_miss_tokens: number;
   review_passed: boolean;
+  scene_review?: SceneReviewResult;
 }
 interface GenerationResult {
   content: string;
@@ -182,11 +183,13 @@ interface Conversation {
   taskPrompt?: string;
   extensions: SessionExtensions;
   reviewTargets?: string[];
+  reviewSceneId?: string;
   changedTargets: string[];
   failedTargets: Set<string>;
   roundFailures?: Set<string>;
 }
 interface RunControl {
+  usage: { input: number; output: number; cacheRead: number; total: number };
   acceptingMessages: boolean;
   inbox: string[];
   generation: number;
@@ -970,6 +973,7 @@ export class Runtime {
       if (conversation.run || conversation.closing)
         throw new Error(`Session already has an active run: ${id}`);
       const control: RunControl = {
+        usage: { input: 0, output: 0, cacheRead: 0, total: 0 },
         acceptingMessages: true,
         inbox: [],
         generation: 0,
@@ -982,17 +986,20 @@ export class Runtime {
       conversation.emit = emit;
       let steps = 0;
       const stopExecution = observeExecution(conversation.session, emit, id);
-      const usageTotals = { input: 0, output: 0, cacheRead: 0, total: 0 };
+      const usageTotals = control.usage;
       const toolCalls: ToolCallRecord[] = [];
-      const diagramReview = conversation.reviewTargets && {
-        changedTargets: conversation.changedTargets,
-        failedTargets: [...conversation.failedTargets].filter(
-          (file) =>
-            conversation.reviewTargets?.includes(file) &&
-            !conversation.changedTargets.includes(file),
-        ),
-        toolCalls,
-      };
+      const diagramReview =
+        conversation.reviewSceneId === undefined && conversation.reviewTargets
+          ? {
+              changedTargets: conversation.changedTargets,
+              failedTargets: [...conversation.failedTargets].filter(
+                (file) =>
+                  conversation.reviewTargets?.includes(file) &&
+                  !conversation.changedTargets.includes(file),
+              ),
+              toolCalls,
+            }
+          : undefined;
       const pendingTools = new Map<string, Pick<ToolCallRecord, "name" | "arguments">>();
       const unsubscribe = conversation.session.subscribe((event) => {
         const base = { session_id: id, step: steps };
@@ -1045,8 +1052,10 @@ export class Runtime {
         const pending = () => owned?.hasPending() || group?.hasMail(self);
         const task = [conversation.taskPrompt, params.instruction].filter(Boolean).join("\n\n");
         let prompts = [task, ...(params.follow_ups ?? [])];
+        let sceneReview: SceneReviewResult | undefined;
         conversation.taskPrompt = undefined;
         for (;;) {
+          if (owned?.review?.options.sceneId !== undefined) await owned.waitForReview();
           await this.settleRun(conversation, control);
           if (control.cancelled) throw new Error("Agent run cancelled");
           if (control.inbox.length) {
@@ -1117,7 +1126,7 @@ export class Runtime {
           }
           const generation = control.generation;
           await conversation.workspace.exclusive(conversation.flush);
-          const reviewPassed = owned?.review?.satisfied() ?? true;
+          const reviewSatisfied = owned?.review?.satisfied() ?? true;
           if (control.cancelled) throw new Error("Agent run cancelled");
           if (
             generation !== control.generation ||
@@ -1126,17 +1135,24 @@ export class Runtime {
             pending()
           )
             continue;
-          if (!reviewPassed) {
+          if (!reviewSatisfied) {
             prompts = [
-              "Call request_review for the saved files. Address the findings and obtain a passing review.",
+              owned?.review?.options.sceneId !== undefined
+                ? "The current scene needs review. Address blocking findings. Call request_review for the current saved files."
+                : "Call request_review for the saved files. Address the findings and obtain a passing review.",
             ];
             continue;
           }
-          if (conversation.reviewTargets || conversation.extensions.completion_hooks?.length) {
+          sceneReview = owned?.review?.sceneResult();
+          const replan = sceneReview?.report.route === "replan" && !sceneReview.stale;
+          const hooks = conversation.extensions.completion_hooks;
+          if (conversation.reviewTargets || hooks?.length) {
             const reasons = await completionHooks(
               this.finalText(this.lastAssistant(conversation)),
               conversation.reviewTargets,
-              conversation.extensions.completion_hooks ?? [],
+              (replan
+                ? hooks?.filter((hook) => hook.owner !== "manim-video" || hook.id !== "verify")
+                : hooks) ?? [],
               async (name) => {
                 if (!this.callback) throw new Error("Runtime callback handler is unavailable");
                 return (await this.callback(
@@ -1155,6 +1171,7 @@ export class Runtime {
                 )) as CompletionHookResult | null;
               },
               diagramReview,
+              conversation.reviewSceneId,
             );
             if (control.cancelled) throw new Error("Agent run cancelled");
             if (
@@ -1196,11 +1213,13 @@ export class Runtime {
           output_tokens: usageTotals.output,
           cache_read_tokens: usageTotals.cacheRead,
           cache_miss_tokens: Math.max(0, usageTotals.input - usageTotals.cacheRead),
-          review_passed: true,
+          review_passed:
+            !sceneReview || (!sceneReview.stale && sceneReview.report.route === "pass"),
+          ...(sceneReview && { scene_review: sceneReview }),
         };
       } catch (error) {
         await this.stopRun(conversation, control);
-        throw error;
+        throw control.abortError ?? error;
       } finally {
         control.acceptingMessages = false;
         conversation.run = undefined;
@@ -1246,6 +1265,7 @@ export class Runtime {
       if (existing && operation) {
         await existing.workspace.initialize(operation.files, Object.keys(operation.files));
         existing.reviewTargets = operation.targets;
+        existing.reviewSceneId = parent.meta?.review?.sceneId;
         existing.changedTargets = operation.changedTargets;
       } else if (!existing) {
         await this.createSession(
@@ -1263,6 +1283,7 @@ export class Runtime {
                   extensions: parent.extensions?.reviewer,
                   meta: {
                     review_targets: operation.targets,
+                    review_scene_id: parent.meta?.review?.sceneId,
                     changed_targets: operation.changedTargets,
                   },
                 }
@@ -1285,6 +1306,13 @@ export class Runtime {
         },
         emit,
       );
+      const usage = owner.run?.usage;
+      if (usage) {
+        usage.input += output.input_tokens;
+        usage.output += output.output_tokens;
+        usage.cacheRead += output.cache_read_tokens;
+        usage.total += output.total_tokens;
+      }
       signal.throwIfAborted();
       if (output.error) throw new Error(output.error);
       const member = this.sessions.get(child);
@@ -1505,20 +1533,30 @@ export class Runtime {
       const customTools = extensionTools(
         extensions.tools ?? [],
         async (name, parameters, signal) => {
-          if (!this.callback) throw new Error("Runtime callback handler is unavailable");
-          return (await this.callback(
-            {
-              session_id: id,
-              role,
-              kind: "tool",
-              name,
-              arguments: {
-                parameters,
-                workspace: Object.fromEntries(workspace.entries(true)),
+          try {
+            if (!this.callback) throw new Error("Runtime callback handler is unavailable");
+            return (await this.callback(
+              {
+                session_id: id,
+                role,
+                kind: "tool",
+                name,
+                arguments: {
+                  parameters,
+                  workspace: Object.fromEntries(workspace.entries(true)),
+                },
               },
-            },
-            signal,
-          )) as ExtensionToolResult;
+              signal,
+            )) as ExtensionToolResult;
+          } catch (error) {
+            // Scene tools return editable diagnostics as isError. A thrown error stops both roles.
+            const owner = child?.owner ?? this.sessions.get(id);
+            if (group?.review?.options.sceneId !== undefined && !signal?.aborted && owner?.run) {
+              owner.run.abortError ??= error;
+              void this.stopRun(owner, owner.run);
+            }
+            throw error;
+          }
         },
       );
       const builtins = new Set<string>(Object.values(WorkspaceTool));
@@ -1679,6 +1717,7 @@ export class Runtime {
         taskPrompt,
         extensions,
         reviewTargets: params.meta?.review_targets,
+        reviewSceneId: params.meta?.review_scene_id,
         changedTargets: params.meta?.changed_targets ?? [],
         failedTargets: new Set(),
       });

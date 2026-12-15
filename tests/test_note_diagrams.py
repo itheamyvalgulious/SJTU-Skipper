@@ -15,8 +15,9 @@ from core.context import user_context
 from core.lecture import source_id
 from core.scheduler import FileSpec, GroupChannel, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
+from core.video_frames import nearest_frame, video_frame_tool
 from plugins.input.plugin import InputPlugin
-from plugins.notes.frames import frame_extension, nearest_frame
+from plugins.notes.frames import frame_extension
 from tests.support import FakeSettings, plugin_context
 
 
@@ -101,6 +102,19 @@ def _call(handler, **params):
     return handler({"class_id": "lecture", "parameters": params})
 
 
+def test_frame_time_on_timeline(tmp_path):
+    video = _video(tmp_path / "colors.mkv", start=2000)
+    tool = video_frame_tool(
+        lambda call, number, timestamp: (video, timestamp - 1235, 1235),
+        description="Read the nearest frame.",
+    )
+    result = _call(tool.handler, video_number=1, timestamp_ms=1315)
+    assert result["details"] == {"video_number": 1, "timestamp_ms": 1275}
+    assert "1275 ms" in result["content"][0]["text"]
+    for number in (True, 1.0):
+        assert _call(tool.handler, video_number=number, timestamp_ms=1315)["isError"]
+
+
 @user_context("student")
 def test_nearest_frame_by_pts(tmp_path, note_env, media):
     _, ctx, agent, _ = note_env
@@ -171,6 +185,7 @@ def test_live_requires_archive(tmp_path, note_env, media):
     archive.parent.mkdir(parents=True)
     _video(archive)
     assert _call(handler, **args)["details"]["timestamp_ms"] == 40
+    assert handler({"parameters": args})["isError"]
     assert _call(handler, video_number=2, timestamp_ms=0)["isError"]
     assert "[视频 1：[59500, 60750) ms]" in _source(tmp_path, pipeline)
 

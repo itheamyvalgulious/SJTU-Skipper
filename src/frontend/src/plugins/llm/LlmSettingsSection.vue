@@ -383,7 +383,7 @@ async function save() {
       for (const id of providerIds.value) {
         if (credentialKeys[id]?.trim()) await saveCredentials(id);
         else if (removedKeys.has(id)) {
-          await requestJson("DELETE", "/api/llm/credentials/" + encodeURIComponent(id));
+          await requestJson("DELETE", `/api/llm/credentials/${encodeURIComponent(id)}`);
           await load();
         }
         removedKeys.delete(id);

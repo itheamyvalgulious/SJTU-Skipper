@@ -5,7 +5,6 @@ import pytest
 
 from core.context import user_context
 from core.scheduler import FileSpec, PhaseWorkspace, Scope, StepWorkspace
-
 from plugins.preference.store import Operation, Preference, PreferenceStore
 from plugins.preference.store import Scope as PreferenceScope
 from plugins.reader import ReaderPlugin

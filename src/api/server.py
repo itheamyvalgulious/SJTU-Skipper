@@ -1158,6 +1158,26 @@ def create_app(runtime: Runtime) -> FastAPI:
         )
 
     @app.get(
+        "/api/manim/{lecture_id}/log/{scene_id}",
+        response_model=AgentLogResponse,
+        response_model_exclude_none=True,
+        dependencies=[
+            Depends(require_permissions("manim_video.lecture.read", "agent.log.read"))
+        ],
+    )
+    def manim_scene_log(
+        lecture_id: str, scene_id: str, run_id: str, session_id: str
+    ) -> Any:
+        return _call(
+            _service(runtime, "manim-video"),
+            "get_scene_log",
+            lecture_id,
+            scene_id,
+            run_id,
+            session_id,
+        )
+
+    @app.get(
         "/api/manim/{lecture_id}/media/{name}",
         dependencies=[Depends(require_permissions("manim_video.lecture.read"))],
     )
@@ -1547,8 +1567,22 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model=list[AgentLogSession],
         dependencies=[Depends(require_permissions("agent.log.read"))],
     )
-    def agent_logs() -> Any:
-        return _call(_service(runtime, "agent"), "list_logs")
+    def agent_logs(request: Request) -> Any:
+        logs = _call(_service(runtime, "agent"), "list_logs")
+        if "manim_video.lecture.read" not in request.state.permissions:
+            return [entry for entry in logs if entry["phase"] != "manim"]
+        return logs
+
+    def log_service(request: Request, session_id: str):
+        _safe_component(session_id)
+        agent = _service(runtime, "agent")
+        if (
+            not {"manim_video.lecture.read", "agent.log.read"}
+            <= request.state.permissions
+            and _call(agent, "log_phase", session_id) == "manim"
+        ):
+            raise HTTPException(403)
+        return agent
 
     @app.get(
         "/api/agent/logs/{session_id}",
@@ -1556,18 +1590,18 @@ def create_app(runtime: Runtime) -> FastAPI:
         response_model_exclude_none=True,
         dependencies=[Depends(require_permissions("agent.log.read"))],
     )
-    def agent_log(session_id: str) -> Any:
-        _safe_component(session_id)
-        return _call(_service(runtime, "agent"), "get_log", session_id)
+    def agent_log(session_id: str, request: Request) -> Any:
+        return _call(log_service(request, session_id), "get_log", session_id)
 
     @app.post(
         "/api/agent/logs/{session_id}/message",
         dependencies=[Depends(require_permissions("agent.message.send"))],
     )
-    def agent_message(session_id: str, req: AgentMessageRequest) -> Any:
-        _safe_component(session_id)
+    def agent_message(
+        session_id: str, req: AgentMessageRequest, request: Request
+    ) -> Any:
         return _call(
-            _service(runtime, "agent"),
+            log_service(request, session_id),
             "send_message",
             session_id,
             req.agent_id,

@@ -20,7 +20,7 @@ function fixture(
 ) {
   const gate = new ReviewGate(new Workspace(cwd), options, listTargets);
   const group = new SubagentGroup({
-    role: "note_writer",
+    role: options.sceneId ? "manim_editor" : "note_writer",
     limit: 0,
     review: gate,
     messages: () => [],
@@ -447,6 +447,136 @@ test("parseReviewReport extracts fenced or prose-prefixed JSON reports", () => {
   const parsed = parseReviewReport(trailing, ["note_knowledge.md"]);
   expect(parsed.correct).toBe(false);
   expect(parsed.findings).toHaveLength(1);
+});
+
+const sceneOptions = {
+  role: "manim_review",
+  sceneId: "C02",
+  targets: ["scene.py", "timing.md"],
+  sources: ["brief.md"],
+  prompt: "Review",
+  system: "Review",
+  maxRounds: 0,
+};
+const sceneFinding = {
+  title: "Width",
+  body: "Use a narrower line",
+  priority: 1,
+  confidence: 0.9,
+  file_path: "scene.py",
+  line_start: 2,
+  line_end: 3,
+  section_id: "S02",
+  timestamp_ms: 0,
+  category: "visual",
+} as const;
+const editReport = {
+  scene_id: "C02",
+  correct: false,
+  route: "edit" as const,
+  confidence: 1,
+  explanation: "Clipped",
+  findings: [sceneFinding],
+  limits: "Frame at 0 ms",
+};
+
+test("scene reports require a consistent route and precise review locations", () => {
+  const parse = (report: object) =>
+    parseReviewReport(JSON.stringify(report), [...sceneOptions.targets, "brief.md"], "C02");
+  expect(parse(editReport)).toEqual(editReport);
+  const replan = {
+    ...editReport,
+    route: "replan",
+    findings: [
+      {
+        ...sceneFinding,
+        category: "math",
+        file_path: "timing.md",
+        section_id: null,
+        timestamp_ms: null,
+      },
+    ],
+  };
+  expect(parse(replan)).toEqual(replan);
+  for (const change of [
+    { scene_id: "C01" },
+    { confidence: -1 },
+    { route: "other" },
+    { limits: undefined },
+    { correct: true },
+    { correct: true, route: "pass" },
+    { route: "pass", findings: [] },
+    { route: "replan" },
+    {
+      route: "replan",
+      findings: [sceneFinding, { ...sceneFinding, category: "math", priority: 2 }],
+    },
+    { findings: [] },
+  ])
+    expect(() => parse({ ...editReport, ...change })).toThrow();
+  for (const change of [
+    { file_path: "brief.md" },
+    { line_start: 0 },
+    { line_end: 1 },
+    { priority: 2 },
+    { priority: -1 },
+    { confidence: 1.01 },
+    { section_id: "S1" },
+    { section_id: "C01" },
+    { section_id: undefined },
+    { timestamp_ms: undefined },
+    { timestamp_ms: -1 },
+    { timestamp_ms: 0.1 },
+    { category: "unknown" },
+  ])
+    expect(() => parse({ ...editReport, findings: [{ ...sceneFinding, ...change }] })).toThrow();
+});
+
+test.each([false, true])("scene review has one recipient (interrupted=%s)", async (interrupted) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "scene-review-"));
+  const release = Promise.withResolvers<void>();
+  try {
+    for (const file of [...sceneOptions.targets, ...sceneOptions.sources])
+      await Bun.write(path.join(directory, file), "A");
+    const { group, gate } = fixture(directory, sceneOptions, async () => {
+      await release.promise;
+      return JSON.stringify(editReport);
+    });
+    const tool = group.tools("main").find((item) => item.name === "request_review");
+    if (!tool) throw new Error("Missing request_review");
+    const abort = new AbortController();
+    const first = tool.execute("first", {}, abort.signal, undefined, {} as never);
+    const duplicate = await tool.execute("dup", {}, undefined, undefined, {} as never);
+    const receipt = { id: "review", round: 1 };
+    expect(duplicate.content).toEqual([{ type: "text", text: JSON.stringify(receipt) }]);
+    if (interrupted) abort.abort();
+    release.resolve();
+    await group.waitForReview();
+    const block = (await first).content[0];
+    if (block.type !== "text") throw new Error("Missing result");
+    const returned = JSON.parse(block.text);
+    if (interrupted) {
+      expect(returned).toEqual(receipt);
+      expect(gate.sceneResult()).toBeUndefined();
+    }
+    expect(interrupted ? group.take() : returned).toMatchObject({
+      run: 1,
+      passed: false,
+      output: editReport,
+    });
+    expect(group.take()).toBeUndefined();
+    expect(gate.sceneResult()).toEqual({
+      round: 1,
+      stale: false,
+      exhausted: false,
+      report: editReport,
+    });
+    expect(gate.satisfied()).toBe(false);
+    await group.close();
+  } finally {
+    release.resolve();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("snapshot failure does not cost a round", async () => {

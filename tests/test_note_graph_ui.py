@@ -498,6 +498,9 @@ class LogAgent(WritingAgent):
     def list_logs(self):
         return [summary for summary, _ in reversed(tuple(self.logs.values()))]
 
+    def log_phase(self, session_id):
+        return self.logs[session_id][0]["phase"]
+
     def get_log(self, session_id):
         _, agents = self.logs[session_id]
         return {"state": "running", "agents": agents}

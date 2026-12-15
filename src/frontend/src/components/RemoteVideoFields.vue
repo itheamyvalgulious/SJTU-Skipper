@@ -12,9 +12,9 @@ const autoNote = defineModel<boolean>("autoNote", { required: true });
 </script>
 <template>
   <div>
-    <AppFormField :id="id + '-source'" label="远程视频 URL"
+    <AppFormField :id="`${id}-source`" label="远程视频 URL"
       ><input
-        :id="id + '-source'"
+        :id="`${id}-source`"
         v-model="source"
         type="url"
         required
@@ -22,18 +22,18 @@ const autoNote = defineModel<boolean>("autoNote", { required: true });
         :disabled="busy"
       ></AppFormField
     >
-    <AppFormField :id="id + '-title'" :label="requiredTitle ? '标题' : '课程名称（可选）'"
+    <AppFormField :id="`${id}-title`" :label="requiredTitle ? '标题' : '课程名称（可选）'"
       ><input
-        :id="id + '-title'"
+        :id="`${id}-title`"
         v-model="title"
         type="text"
         :required="requiredTitle"
         :disabled="busy"
       ></AppFormField
     >
-    <AppFormField :id="id + '-kind'" label="来源类型"
+    <AppFormField :id="`${id}-kind`" label="来源类型"
       ><AppSelect
-        :id="id + '-kind'"
+        :id="`${id}-kind`"
         v-model="kind"
         :disabled="busy"
         :options="[
@@ -45,10 +45,10 @@ const autoNote = defineModel<boolean>("autoNote", { required: true });
     >
     <AppFormField
       v-if="appStore.can('notes.generate')"
-      :id="id + '-auto'"
+      :id="`${id}-auto`"
       checkbox
       label="自动生成笔记"
-      ><input :id="id + '-auto'" v-model="autoNote" type="checkbox" :disabled="busy"></AppFormField
+      ><input :id="`${id}-auto`" v-model="autoNote" type="checkbox" :disabled="busy"></AppFormField
     >
   </div>
 </template>

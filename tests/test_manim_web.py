@@ -1,3 +1,4 @@
+from concurrent.futures import CancelledError
 from queue import Queue
 from threading import Event
 from time import monotonic, sleep
@@ -16,6 +17,7 @@ from plugins.agent import AgentPlugin
 from plugins.manim import plugin
 from plugins.manim.log import record, scene_scope
 from plugins.manim.model import MANIM_ROLE, configured_model
+from plugins.settings import SettingsPlugin
 from tests.support import FakeLLM, seed_authenticated_client
 from tests.test_note_graph_ui import _serve, reader_page  # noqa: F401
 
@@ -111,11 +113,17 @@ def videos(tmp_path, monkeypatch):
             ctx.scheduler.register_pool(self.id, "llm", "LLM", default_limit=1)
             ctx.register_service("llm", llm)
 
-    def generate(ctx, model, run_dir):
+    def generate(ctx, model, run_dir, agents):
         video_model = configured_model(model, ctx)
         video_model.generate("course-understanding", "S99", {"source": "I99"})
+        from plugins.manim.log import SceneState, current_log
+
+        log = current_log()
+        log.reset_scenes([{"id": "C01"}, {"id": "C02"}])
         with scene_scope("C02"):
-            video_model.generate("manim-generation", "S98", {})
+            video_model.generate("format-repair", "S98", {})
+        for key in ("C01", "C02"):
+            log.set_scene(key, SceneState.CACHED)
         with scene_scope("C01"):
             record("preview", "P01")
         with scene_scope("C02"):
@@ -155,7 +163,7 @@ def videos(tmp_path, monkeypatch):
             ).write_text("" if name == "empty" else name)
     runtime = build_runtime(
         AppConfig(data_dir=tmp_path, cookie_secure=False),
-        plugins=[Models(), AgentPlugin(), plugin.ManimVideoPlugin()],
+        plugins=[SettingsPlugin(), Models(), AgentPlugin(), plugin.ManimVideoPlugin()],
     )
     yield runtime, llm
     llm.frames.put(None)
@@ -225,6 +233,7 @@ def test_queue(videos, monkeypatch):
         assert _log(client, "current", "0") == {
             "run_id": "0",
             "cursor": 0,
+            "scenes": {},
             "blocks": [],
         }
 
@@ -283,6 +292,7 @@ def test_queue(videos, monkeypatch):
         assert _log(client, "current", replacement) == {
             "run_id": replacement,
             "cursor": 0,
+            "scenes": {},
             "blocks": [],
         }
         other = _lecture(client, "other")["run_id"]
@@ -341,6 +351,7 @@ def test_queue(videos, monkeypatch):
         assert _log(client, "other", other) == {
             "run_id": other,
             "cursor": 0,
+            "scenes": {},
             "blocks": [],
         }
         assert client.get(row["video"]).status_code == 404
@@ -532,13 +543,11 @@ def test_playback(videos, request, tmp_path):
         page.locator(scene).click()
         assert page.get_by_role("option").evaluate_all(
             "els => els.map(el => el.dataset.optionValue)"
-        ) == ["", "C02", "C01"]
+        ) == ["", "C01", "C02"]
         page.locator('[data-option-value="C02"]').click()
-        assert ids() == [order[1], order[3]]
+        assert not ids()
         _select(page, scene, "C01")
-        assert ids() == [order[2]]
-        blocks.locator("summary").click()
-        assert blocks.locator(".execution-body pre").inner_text() == "P01"
+        assert not ids()
         _select(page, scene, "")
         assert ids() == order
         assert len(llm.calls) == 3
@@ -559,6 +568,158 @@ def test_playback(videos, request, tmp_path):
         page.locator(".manim-page video track").wait_for(state="attached")
         assert not log.count()
         assert not page.locator(".manim-page [role=alert]").count()
+
+
+def test_manim_log_permissions(videos, monkeypatch):
+    from core.context import user_context
+
+    runtime, llm = videos
+    monkeypatch.setattr(llm, "call", lambda *args, **kwargs: {})
+    monkeypatch.setattr(llm, "cancel", lambda sid: None)
+    monkeypatch.setattr(
+        llm, "set_callback_handler", lambda handler: None, raising=False
+    )
+    with TestClient(create_app(runtime)) as client:
+        uid = seed_authenticated_client(runtime, client, user_id="student")
+        agent = runtime.services.require("agent")
+        with user_context(uid):
+            sid = agent.create_session(
+                "editor",
+                role="manim_editor",
+                class_id="other",
+                meta={"phase": "manim", "step_id": "generate/C01"},
+            ).id
+        path = f"/api/agent/logs/{sid}"
+        assert client.get(path).status_code == 200
+        role = runtime.permissions.roles["user"]
+        for permission in (
+            "manim_video.lecture.read",
+            "agent.log.read",
+            "agent.message.send",
+        ):
+            with monkeypatch.context() as patch:
+                patch.setitem(role, permission, Decision.DENY)
+                if permission == "manim_video.lecture.read":
+                    assert client.get("/api/agent/logs").json() == []
+                assert client.get(path).status_code == (
+                    200 if permission == "agent.message.send" else 403
+                )
+                assert (
+                    client.post(
+                        path + "/message", json={"agent_id": sid, "message": "x"}
+                    ).status_code
+                    == 403
+                )
+        with user_context(uid):
+            agent.close(sid)
+
+
+def test_scene_logs(videos, request, monkeypatch, tmp_path):
+    from core.context import user_context
+    from plugins.manim.log import SceneState, current_log
+
+    runtime, llm = videos
+    page = request.getfixturevalue("reader_page")
+    page.set_default_timeout(8000)
+    ready = Event()
+    release = Event()
+    sent = []
+
+    def generate(ctx, model, run_dir, agents):
+        agent = agents.agent
+        log = current_log()
+        log.reset_scenes([{"id": "C01"}, {"id": "C02"}])
+        log.set_scene("C02", SceneState.CACHED)
+        with user_context(ctx.user_id):
+            sid = agent.create_session(
+                "editor",
+                role="manim_editor",
+                class_id=ctx.class_id,
+                meta={"phase": "manim", "step_id": "generate/C01"},
+            ).id
+            try:
+                with agents.track(sid, "C01", ctx):
+                    agent.run(sid, "x")
+            finally:
+                agent.close(sid)
+        raise CancelledError
+
+    def stream(method, **params):
+        sid = params["session_id"]
+        yield {"type": "event", "name": "agent.run.ready", "data": {}}
+        yield {
+            "type": "event",
+            "name": "agent.subagent",
+            "data": {
+                "child_id": sid + "-review",
+                "role": "manim_review",
+                "event": "agent.run.ready",
+            },
+        }
+        ready.set()
+        assert release.wait(20)
+        yield {"type": "result", "result": {}}
+
+    def call(method, **params):
+        if method == IPCMethod.MESSAGE:
+            sent.append(params["session_id"])
+            return {"accepted": True}
+        return {}
+
+    monkeypatch.setattr(plugin, "generate", generate)
+    monkeypatch.setattr(llm, "call", call)
+    monkeypatch.setattr(llm, "stream", stream)
+    monkeypatch.setattr(llm, "cancel", lambda sid: None)
+    monkeypatch.setattr(
+        llm, "set_callback_handler", lambda handler: None, raising=False
+    )
+    with _serve(runtime, page) as url:
+        try:
+            page.goto(url)
+            page.locator(".connection-dot.connected").wait_for()
+            _view(page, "film")
+            _select(page, "#manim-lecture", "class:other")
+            page.locator(".manim-page .actions button").first.click()
+            assert ready.wait(8)
+            log = page.locator(".manim-log")
+            selector = ".manim-log .scene-select"
+            _select(page, selector, "C01")
+            area = log.locator("textarea")
+            area.wait_for()
+            sid = page.request.get(url + "api/agent/logs").json()[0]["session_id"]
+            base = url + "api/agent/logs/" + sid
+            assert (
+                page.request.post(
+                    base + "/message", data={"agent_id": "other", "message": "x"}
+                ).status
+                == 409
+            )
+            for target in (sid, sid + "-review"):
+                if target != sid:
+                    _select(page, ".manim-log [data-log-member-select]", target)
+                area.fill("X")
+                with page.expect_response(base + "/message"):
+                    area.press("Shift+Enter")
+            assert sent == [sid, sid + "-review"]
+            page.screenshot(path=tmp_path / "scene-live.png")
+            _select(page, selector, "C02")
+            assert area.count() == 0
+            _select(page, selector, "C01")
+            area.wait_for()
+            with page.expect_response(lambda r: "/log/C01?" in r.url) as archived:
+                release.set()
+            response = archived.value
+            assert response.ok
+            assert all(not a["can_message"] for a in response.json()["agents"].values())
+            assert page.request.get(response.url + "x").status == 404
+            assert (
+                page.request.get(response.url.replace("/C01?", "/C02?")).status == 404
+            )
+            assert page.request.get(base).status == 404
+            area.wait_for(state="detached")
+            log.locator("[data-log-member-select]").wait_for(state="attached")
+        finally:
+            release.set()
 
 
 def test_log_recovery(videos, request):
@@ -589,7 +750,7 @@ def test_log_recovery(videos, request):
         _select(page, "#manim-lecture", "class:current")
         block.locator("summary").click()
         _stream_text(page, "A1B2C3")
-        stale = {"run_id": run, "cursor": 0, "blocks": []}
+        stale = {"run_id": run, "cursor": 0, "blocks": [], "scenes": {}}
         with page.expect_request_finished(lambda req: req == pending.value):
             delayed[0].fulfill(json=stale)
         page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")

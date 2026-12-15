@@ -161,6 +161,7 @@ class AgentRunResult:
     cache_read_tokens: int = 0
     cache_miss_tokens: int = 0
     review_passed: bool = False
+    scene_review: dict[str, Any] | None = None
 
 
 __all__ = [

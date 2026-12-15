@@ -3,13 +3,27 @@ import { ChevronRight } from "@lucide/vue";
 import { computed, ref, shallowRef, watch } from "vue";
 import { ApiError, requestJson } from "../../api/client";
 import type { ExecutionBlock } from "../../api/schemas";
+import AgentLog from "../../components/AgentLog.vue";
 import AppSelect from "../../components/AppSelect.vue";
 import ExecutionLog from "../../components/ExecutionLog.vue";
 import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 
 const props = defineProps<{ lectureId: string; runId: string; active: boolean }>();
 type LogBlock = ExecutionBlock & { id: string; name: string };
+const statusLabels = {
+  pending: "排队中",
+  running: "生成中",
+  completed: "已完成",
+  failed: "未生成",
+  cancelled: "已取消",
+  cached: "已复用",
+};
+interface Scene {
+  session_id: string | null;
+  state: keyof typeof statusLabels;
+}
 interface Snapshot {
+  scenes: Record<string, Scene>;
   run_id: string;
   cursor: number;
   blocks: LogBlock[];
@@ -20,9 +34,9 @@ const titles: Record<string, string> = {
   "concise-director": "规划分镜",
   "content-review": "审阅内容",
   "format-repair": "修正格式",
-  "manim-generation": "生成代码",
-  "error-repair": "修复代码",
-  "visual-review": "审阅画面",
+  "scene-edit": "编辑镜头",
+  "scene-review": "审阅镜头",
+  unsupported_vision: "画面未核验",
   runtime: "检查运行环境",
   "code-check": "检查代码",
   preview: "渲染预览",
@@ -31,17 +45,12 @@ const titles: Record<string, string> = {
   acceptance: "验收视频",
   "content-revision": "修订内容",
 };
-const markdownStages = new Set([
-  "course-understanding",
-  "concise-director",
-  "content-review",
-  "visual-review",
-]);
+const markdownStages = new Set(["course-understanding", "concise-director", "content-review"]);
 function displayBlock(block: LogBlock): ExecutionBlock {
   const title = titles[block.name] ?? block.name;
   return {
     ...block,
-    label: block.scene_id ? `${block.scene_id} · ${title}` : title,
+    label: block.scene_id ? `${block.scene_id} / ${title}` : title,
     plain: block.kind !== "text" || block.status !== "completed" || !markdownStages.has(block.name),
   };
 }
@@ -51,21 +60,23 @@ const byId = new Map<string, ExecutionBlock>();
 const blocks = shallowRef<ExecutionBlock[]>([]);
 const sceneId = ref("");
 const error = ref("");
-const sceneOptions = computed(() => {
-  const seen = new Set<string>();
-  const options = [{ value: "", label: "全部" }];
-  for (const { scene_id } of blocks.value) {
-    if (!scene_id || seen.has(scene_id)) continue;
-    seen.add(scene_id);
-    options.push({ value: scene_id, label: scene_id });
-  }
-  return options;
+const scenes = shallowRef<Snapshot["scenes"]>({});
+const selected = computed(() => scenes.value[sceneId.value]);
+const sceneOptions = computed(() => [
+  { value: "", label: "全部" },
+  ...Object.entries(scenes.value).map(([value, item]) => ({
+    value,
+    label: `${value}（${statusLabels[item.state]}）`,
+  })),
+]);
+const archiveUrl = computed(() => {
+  const scene = selected.value;
+  if (!scene?.session_id || scene.state === "running") return undefined;
+  const query = new URLSearchParams({ run_id: props.runId, session_id: scene.session_id });
+  return `/api/manim/${encodeURIComponent(props.lectureId)}/log/${encodeURIComponent(sceneId.value)}?${query}`;
 });
-const filtered = computed(() =>
-  sceneId.value ? blocks.value.filter((block) => block.scene_id === sceneId.value) : blocks.value,
-);
-
 function clearLog() {
+  scenes.value = {};
   cursor = 0;
   byId.clear();
   blocks.value = [];
@@ -95,10 +106,17 @@ async function refresh() {
     );
     if (!current() || snapshot.run_id !== props.runId) return;
     error.value = "";
+    if (snapshot.cursor < cursor) {
+      clearLog();
+      if (snapshot.cursor) schedule();
+      return;
+    }
     if (snapshot.cursor === 0) {
       clearLog();
       return;
     }
+    scenes.value = snapshot.scenes;
+    if (!selected.value) sceneId.value = "";
     cursor = snapshot.cursor;
     if (!snapshot.blocks.length) return;
     for (const block of snapshot.blocks) byId.set(block.id, displayBlock(block));
@@ -117,7 +135,12 @@ async function refresh() {
 
 <template>
   <p v-if="error" role="alert" class="log-error">{{ error }}</p>
-  <details v-if="active || blocks.length" class="manim-log" :data-run-id="runId" :open="active">
+  <details
+    v-if="active || blocks.length || sceneOptions.length > 1"
+    class="manim-log"
+    :data-run-id="runId"
+    :open="active"
+  >
     <summary>
       <ChevronRight :size="16" aria-hidden="true" />
       生成日志
@@ -129,7 +152,16 @@ async function refresh() {
       aria-label="筛选镜头"
       :options="sceneOptions"
     />
-    <ExecutionLog :key="sceneId" :blocks="filtered" inline empty-text="等待生成日志．" />
+    <ExecutionLog v-if="!sceneId" :blocks="blocks" inline empty-text="等待生成日志．" />
+    <AgentLog
+      v-else-if="selected?.session_id"
+      :key="JSON.stringify([runId, sceneId, selected.session_id])"
+      :session-id="selected.session_id"
+      :archive-url="archiveUrl"
+      inline
+      @unavailable="schedule()"
+    />
+    <p v-else-if="selected" class="empty-state">{{ statusLabels[selected.state] }}</p>
   </details>
 </template>
 
@@ -163,7 +195,8 @@ summary > svg {
   width: min(14rem, 100% - 1.5rem);
   margin: 0 0.75rem;
 }
-.entries {
+.entries,
+.agent-log {
   margin: 0.75rem;
 }
 .log-error {

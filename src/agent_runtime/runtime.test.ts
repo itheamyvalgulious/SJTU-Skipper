@@ -8,6 +8,7 @@ import { wrapSteeringForModel } from "@oh-my-pi/pi-coding-agent/session/messages
 import { INLINE_OUTPUT_CHARS } from "@oh-my-pi/pi-coding-agent/task/result-summary";
 import { hashlineFileHash } from "@oh-my-pi/pi-natives";
 import type { RuntimeCallback } from "./extensions";
+import type { SceneReviewReport } from "./review";
 import { Runtime } from "./runtime";
 import {
   AgentRole,
@@ -609,15 +610,20 @@ test("generation honors disabled thinking", async () => {
 
 test("Manim inherits an existing role, then uses its saved model and credentials", async () => {
   const authorization: (string | null)[] = [];
-  let calls = 0;
+  let stall = false;
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      ++calls;
+      if (new URL(request.url).pathname !== "/v1/chat/completions")
+        return new Response(null, { status: 404 });
       authorization.push(request.headers.get("authorization"));
-      const body = await request.json();
-      if (JSON.stringify(body).includes("Slow Manim request")) await Bun.sleep(500);
-      return sse(modelText("Manim screenplay"));
+      if (stall) {
+        const aborted = Promise.withResolvers<void>();
+        request.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+        await aborted.promise;
+      }
+      return sse(modelDelta({ reasoning_content: "K01", content: "C01" }, "stop", reportedUsage));
     },
   });
   const root = await mkdtemp(path.join(tmpdir(), "runtime-manim-"));
@@ -629,15 +635,22 @@ test("Manim inherits an existing role, then uses its saved model and credentials
       {
         models: JSON.stringify({
           providers: {
-            deepseek: {
+            "manim-local": {
               api: "openai-completions",
               auth: "apiKey",
               baseUrl: `http://127.0.0.1:${server.port}/v1`,
-              models: [{ id: "deepseek-flash", reasoning: true, input: ["text", "image"] }],
+              models: [
+                {
+                  id: "deepseek-flash",
+                  reasoning: true,
+                  thinking: { mode: "effort", efforts: [Effort.High] },
+                  input: ["text", "image"],
+                },
+              ],
             },
           },
         }),
-        roles: "default: deepseek/deepseek-flash:off",
+        roles: "default: manim-local/deepseek-flash:off",
       },
       emit,
     );
@@ -649,34 +662,36 @@ test("Manim inherits an existing role, then uses its saved model and credentials
     expect(inherited).toHaveProperty("selectors.manim_video", "@default");
     await runtime.dispatch(
       IpcMethod.CREDENTIALS,
-      { provider: "deepseek", key: "test-project-key" },
+      { provider: "manim-local", key: "test-project-key" },
       emit,
     );
     const configured = await runtime.dispatch(
       IpcMethod.ROLE_SET,
       {
         role: "manim_video",
-        selector: "deepseek/deepseek-flash:high",
+        selector: "manim-local/deepseek-flash:high",
       },
       emit,
     );
-    expect(configured).toHaveProperty("selectors.manim_video", "deepseek/deepseek-flash:high");
+    expect(configured).toHaveProperty("selectors.manim_video", "manim-local/deepseek-flash:high");
     const request = {
       role: "manim_video",
       messages: [{ role: "user" as const, content: "Plan the video" }],
-      expected_model: "deepseek/deepseek-flash",
+      expected_model: "manim-local/deepseek-flash",
       expected_reasoning: "high",
       timeout_ms: 3000,
     };
     await expect(runtime.dispatch(IpcMethod.GENERATE, request, emit)).resolves.toHaveProperty(
       "content",
-      "Manim screenplay",
+      "C01",
     );
-    expect(authorization).toEqual(["Bearer test-project-key"]);
+    expect(new Set(authorization)).toEqual(new Set(["Bearer test-project-key"]));
+    const attempts = authorization.length;
     await expect(
       runtime.dispatch(IpcMethod.GENERATE, { ...request, expected_reasoning: "off" }, emit),
     ).rejects.toThrow(Error);
-    expect(calls).toBe(1);
+    expect(authorization).toHaveLength(attempts);
+    stall = true;
     await expect(
       runtime.dispatch(
         IpcMethod.GENERATE,
@@ -1229,6 +1244,8 @@ async function groupRuntime(scripts: Record<string, ModelStep[]>, callback?: Run
   const tools = new Map<string, string>();
   const files: RuntimeEventData[] = [];
   const children: RuntimeEventData[] = [];
+  let active = 0;
+  let peak = 0;
   const fixture = await localRuntime(async (body) => {
     const first = userTexts(body)[0] ?? "";
     const key = Object.keys(scripts).find((id) => first.includes(id));
@@ -1239,8 +1256,13 @@ async function groupRuntime(scripts: Record<string, ModelStep[]>, callback?: Run
     }
     requests[key] ??= [];
     requests[key].push(body);
-    const result = typeof step === "string" ? step : await step();
-    return typeof result === "string" ? sse(result) : result;
+    peak = Math.max(peak, ++active);
+    try {
+      const result = typeof step === "string" ? step : await step();
+      return typeof result === "string" ? sse(result) : result;
+    } finally {
+      --active;
+    }
   }, callback);
   function emit(name: RuntimeEvent, data: RuntimeEventData) {
     if (name === RuntimeEvent.SUBAGENT) children.push(data);
@@ -1258,8 +1280,536 @@ async function groupRuntime(scripts: Record<string, ModelStep[]>, callback?: Run
     if (text === undefined) throw new Error(`Missing tool result: ${id}`);
     return JSON.parse(text);
   }
-  return { ...fixture, requests, tools, value, files, children, emit, unexpected };
+  return {
+    ...fixture,
+    requests,
+    tools,
+    value,
+    files,
+    children,
+    emit,
+    unexpected,
+    get peak() {
+      return peak;
+    },
+  };
 }
+
+const scenePass: SceneReviewReport = {
+  scene_id: "C02",
+  correct: true,
+  route: "pass",
+  confidence: 1,
+  explanation: "Checked",
+  findings: [],
+  limits: "Preview",
+};
+const sceneEdit: SceneReviewReport = {
+  ...scenePass,
+  correct: false,
+  route: "edit",
+  findings: [
+    {
+      title: "Label",
+      body: "Narrow the label",
+      priority: 1,
+      confidence: 1,
+      file_path: "scene.py",
+      line_start: 1,
+      line_end: 1,
+      section_id: "S01",
+      timestamp_ms: 250,
+      category: "visual",
+    },
+  ],
+};
+const sceneReplan: SceneReviewReport = {
+  ...sceneEdit,
+  route: "replan",
+  findings: [{ ...sceneEdit.findings[0], category: "continuity", timestamp_ms: null }],
+};
+const sceneRun = { session_id: "scene", instruction: "EDITOR_TASK" };
+const sceneTools = [
+  {
+    name: "render_manim",
+    description: "Render a preview.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "get_video_frame",
+    description: "Read a preview frame.",
+    parameters: {
+      type: "object",
+      properties: {
+        video_number: { type: "integer", minimum: 1 },
+        timestamp_ms: { type: "integer", minimum: 0 },
+      },
+      required: ["video_number", "timestamp_ms"],
+      additionalProperties: false,
+    },
+  },
+];
+
+async function sceneRuntime(
+  editor: ModelStep[],
+  reviewer: ModelStep[],
+  maxRounds: number,
+  callback?: RuntimeCallback,
+) {
+  const fixture = await groupRuntime({ EDITOR_TASK: editor, REVIEW_SCENE: reviewer }, callback);
+  const { runtime, emit, root } = fixture;
+  try {
+    await runtime.dispatch(
+      IpcMethod.ROLES_SYNC,
+      {
+        roles: [
+          ...registeredRoles,
+          { id: "manim_editor", title: "Editor", input: ["text"] },
+          { id: "manim_review", title: "Reviewer", input: ["text"] },
+        ],
+      },
+      emit,
+    );
+    const sources = ["brief.md", "outline.md", "source.md"];
+    const targets = ["scene.py", "timing.md"];
+    const files: Record<string, string> = {};
+    for (const name of [...targets, ...sources]) {
+      files[name] = path.join(root, "step", name);
+      await Bun.write(files[name], name === "scene.py" ? "" : name);
+    }
+    await runtime.dispatch(
+      IpcMethod.CREATE_SESSION,
+      {
+        id: sceneRun.session_id,
+        role: "manim_editor",
+        files,
+        readonly: sources,
+        tools: fileTools,
+        meta: {
+          review: {
+            role: "manim_review",
+            sceneId: "C02",
+            system: "REVIEW_SCENE",
+            prompt: "Review",
+            sources,
+            targets,
+            maxRounds,
+          },
+        },
+        extensions: {
+          tools: sceneTools,
+          reviewer: { tools: sceneTools },
+          ...(callback && {
+            completion_hooks: [{ owner: "manim-video", id: "verify", priority: 0 }],
+          }),
+        },
+      },
+      emit,
+    );
+    return fixture;
+  } catch (error) {
+    await fixture.close();
+    throw error;
+  }
+}
+
+test("scene SDK returns a structured edit and reviews the local correction before pass", async () => {
+  const draft = "width = 20\nheight = 3";
+  const fixed = "width = 8\nheight = 3";
+  const report = { ...sceneEdit, explanation: "X".repeat(INLINE_OUTPUT_CHARS) };
+  const frame = { video_number: 1, timestamp_ms: 250 };
+  const calls: {
+    role: string;
+    id: string;
+    name: string;
+    args: unknown;
+    file: string;
+    code: string;
+  }[] = [];
+  const hooks: CompletionCallbackRequest[] = [];
+  const fixture = await sceneRuntime(
+    [
+      modelTool("write", { path: "scene.py", content: draft }, "save"),
+      modelTool("write", { path: "timing.md", content: "Duration: 3" }, "timing"),
+      modelTool("render_manim", {}, "preview"),
+      modelTool("get_video_frame", frame, "editor-frame"),
+      modelTool("request_review", {}, "first"),
+      modelTool("read", { path: "agent://review/findings/0?run=1" }, "finding"),
+      modelTool("read", { path: "scene.py" }, "local"),
+      modelTool(
+        "edit",
+        {
+          input: `*** Begin Patch\n[scene.py#${hashlineFileHash(draft)}]\nPUT 1.=1:\n+width = 8\n*** End Patch`,
+        },
+        "patch",
+      ),
+      modelTool("render_manim", {}, "fixed"),
+      modelTool("request_review", {}, "second"),
+      modelText(JSON.stringify(sceneReplan)),
+    ],
+    [
+      modelTool("render_manim", {}, "review-preview"),
+      modelTool("get_video_frame", frame, "review-frame"),
+      modelText(JSON.stringify({ ...scenePass, scene_id: "C01" })),
+      modelText(JSON.stringify({ ...scenePass, findings: sceneEdit.findings })),
+      modelText(JSON.stringify(report), reportedUsage),
+      modelTool("render_manim", {}, "review-fixed"),
+      modelText(JSON.stringify(scenePass), reportedUsage),
+    ],
+    0,
+    async (request) => {
+      if (request.kind === "completion_hook") {
+        hooks.push(request);
+        return null;
+      }
+      if (request.kind !== "tool") throw new Error("Unexpected callback");
+      const { workspace, parameters } = request.arguments;
+      const file = workspace["scene.py"];
+      const code = await Bun.file(file).text();
+      calls.push({
+        role: request.role,
+        id: request.session_id,
+        name: request.name,
+        args: parameters,
+        file,
+        code,
+      });
+      if (request.name === "get_video_frame")
+        return { content: [{ type: "text", text: "250 ms" }, preview], details: frame };
+      const details = {
+        ok: true,
+        video_number: 1,
+        duration_ms: 3000,
+        revision: hashlineFileHash(code),
+        sections: [{ section_id: "S01", start_ms: 0, end_ms: 3000, screen: "Width" }],
+      };
+      return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+    },
+  );
+  try {
+    const result = await fixture.runtime.dispatch(IpcMethod.RUN, sceneRun, fixture.emit);
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.peak).toBe(1);
+    expect(fixture.files).toMatchObject([
+      { file: "scene.py", previous: "", content: draft },
+      { file: "timing.md", previous: "timing.md", content: "Duration: 3" },
+      { file: "scene.py", previous: draft, content: fixed },
+    ]);
+    const editor = { role: "manim_editor", id: "scene" };
+    const reviewer = { role: "manim_review", id: "scene-review" };
+    expect(calls).toMatchObject([
+      { ...editor, name: "render_manim", args: {}, code: draft },
+      { ...editor, name: "get_video_frame", args: frame, code: draft },
+      { ...reviewer, name: "render_manim", args: {}, code: draft },
+      { ...reviewer, name: "get_video_frame", args: frame, code: draft },
+      { ...editor, name: "render_manim", args: {}, code: fixed },
+      { ...reviewer, name: "render_manim", args: {}, code: fixed },
+    ]);
+    expect(calls[0].file).not.toBe(calls[2].file);
+    for (const [key, requests] of Object.entries(fixture.requests)) {
+      const isEditor = key === "EDITOR_TASK";
+      for (const body of requests) {
+        const names = body.tools?.map((item) => item.function.name) ?? [];
+        for (const name of ["read", "grep", "glob", "get_video_frame", "render_manim"])
+          expect(names).toContain(name);
+        for (const name of ["write", "edit", "request_review"])
+          expect(names.includes(name)).toBe(isEditor);
+        for (const name of ["spawn_subagent", "wait_subagent", "render_tikz"])
+          expect(names).not.toContain(name);
+      }
+      expect(JSON.stringify(requests.at(-1))).toContain(png);
+    }
+    expect(JSON.stringify([fixture.children, hooks])).not.toContain(png);
+    expect(hooks.map(({ name, session_id }) => [name, session_id])).toEqual([
+      ["manim-video/verify", "scene"],
+    ]);
+    expect(fixture.children.filter((data) => data.finished)).toMatchObject([
+      { child_id: "scene-review", round: 1, stale: false },
+      { child_id: "scene-review", round: 2, stale: false },
+    ]);
+    expect(fixture.value("first")).toMatchObject({
+      status: "completed",
+      passed: false,
+      correct: false,
+      route: "edit",
+      scene_id: "C02",
+      findings: 1,
+      url: "agent://review?run=1",
+    });
+    expect(fixture.value("first")).not.toHaveProperty("output");
+    expect(fixture.value("finding")).toEqual(report.findings[0]);
+    expect(result.output_tokens).toBeGreaterThanOrEqual(2 * reportedUsage.completion_tokens);
+    expect(fixture.value("second")).toMatchObject({ output: scenePass, passed: true, run: 2 });
+    expect(automaticResults(fixture.runtime, "scene")).toEqual([]);
+    expect(result.scene_review).toEqual({
+      report: scenePass,
+      round: 2,
+      stale: false,
+      exhausted: false,
+    });
+    expect(result.review_passed).toBe(true);
+  } finally {
+    await fixture.close();
+  }
+}, 15000);
+
+test.each([scenePass, sceneEdit, sceneReplan])(
+  "scene SDK keeps the final verdict after exhaustion ($route)",
+  async (report) => {
+    const hooks: string[] = [];
+    const fixture = await sceneRuntime(
+      [
+        modelTool("request_review", {}, "review"),
+        modelTool("request_review", {}, "repeat"),
+        modelText(JSON.stringify(scenePass)),
+      ],
+      [modelText(JSON.stringify(report))],
+      1,
+      async ({ name }) => {
+        hooks.push(name);
+        return null;
+      },
+    );
+    try {
+      const result = await fixture.runtime.dispatch(IpcMethod.RUN, sceneRun, fixture.emit);
+      expect(fixture.unexpected).toEqual([]);
+      expect(fixture.value("review")).toMatchObject({
+        output: report,
+        passed: report.correct,
+        stale: false,
+        exhausted: true,
+      });
+      expect(fixture.value("repeat")).toMatchObject({ passed: report.correct, exhausted: true });
+      expect(fixture.requests.REVIEW_SCENE).toHaveLength(1);
+      expect(hooks).toEqual(report.route === "replan" ? [] : ["manim-video/verify"]);
+      expect(result.review_passed).toBe(report.correct);
+      expect(result.scene_review).toEqual({ report, round: 1, stale: false, exhausted: true });
+    } finally {
+      await fixture.close();
+    }
+  },
+);
+
+test.each([0, 1])("scene SDK invalidates a replan after edits (limit=%i)", async (limit) => {
+  const hooks: string[] = [];
+  const fixture = await sceneRuntime(
+    [
+      modelTool("request_review", {}, "initial"),
+      modelTool("write", { path: "timing.md", content: "new timing" }, "revise"),
+      modelText("Done"),
+      modelTool("request_review", {}, "retry"),
+      modelText("Complete"),
+    ],
+    [modelText(JSON.stringify(sceneReplan)), modelText(JSON.stringify(scenePass))],
+    limit,
+    async ({ name }) => {
+      hooks.push(name);
+      return null;
+    },
+  );
+  try {
+    const result = await fixture.runtime.dispatch(IpcMethod.RUN, sceneRun, fixture.emit);
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.value("initial")).toMatchObject({ output: sceneReplan, passed: false });
+    expect(result.scene_review).toEqual(
+      limit
+        ? { round: 1, stale: true, exhausted: true, report: sceneReplan }
+        : { round: 2, stale: false, exhausted: false, report: scenePass },
+    );
+    expect(result.review_passed).toBe(limit === 0);
+    expect(hooks).toEqual(["manim-video/verify"]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("scene SDK checks the revised snapshot after a failed final render", async () => {
+  const checked: string[] = [];
+  const fixture = await sceneRuntime(
+    [
+      modelTool("request_review", {}, "original"),
+      modelText("Ready"),
+      modelTool("write", { path: "scene.py", content: "changed" }, "change"),
+      modelText("Saved"),
+      modelTool("request_review", {}, "changed"),
+      modelText("Done"),
+    ],
+    [modelText(JSON.stringify(scenePass)), modelText(JSON.stringify(scenePass))],
+    0,
+    async (request) => {
+      if (request.kind !== "completion_hook") throw new Error("Unexpected tool");
+      checked.push(await Bun.file(request.arguments.workspace["scene.py"]).text());
+      return checked.length === 1 ? { continue: "E_FINAL" } : null;
+    },
+  );
+  try {
+    const result = await fixture.runtime.dispatch(IpcMethod.RUN, sceneRun, fixture.emit);
+    expect(fixture.unexpected).toEqual([]);
+    expect(checked).toEqual(["", "changed"]);
+    expect(result.scene_review).toEqual({
+      round: 2,
+      stale: false,
+      exhausted: false,
+      report: scenePass,
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("scene SDK coalesces concurrent requests without consuming reviewer mail", async () => {
+  const fixture = await sceneRuntime(
+    [
+      modelDelta(
+        {
+          tool_calls: ["first", "duplicate"].map((id, index) => ({
+            id,
+            index,
+            type: "function",
+            function: { name: "request_review", arguments: JSON.stringify({ message: id }) },
+          })),
+        },
+        "tool_calls",
+      ),
+      modelText("Done"),
+    ],
+    [
+      modelTool("send_message", { to: "main", message: "REVIEW_MAIL" }, "mail"),
+      modelText(JSON.stringify(scenePass)),
+    ],
+    0,
+  );
+  try {
+    const result = await fixture.runtime.dispatch(IpcMethod.RUN, sceneRun, fixture.emit);
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.value("first")).toMatchObject({ run: 1, output: scenePass });
+    expect(fixture.value("duplicate")).toEqual({ id: "review", round: 1 });
+    expect(
+      JSON.stringify(fixture.requests.EDITOR_TASK.at(-1)?.messages).match(/REVIEW_MAIL/g),
+    ).toHaveLength(1);
+    expect(automaticResults(fixture.runtime, "scene")).toEqual([]);
+    expect(result.scene_review?.round).toBe(1);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("scene SDK defers an interrupted editor until the reviewer finishes", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const fixture = await sceneRuntime(
+    [modelTool("request_review", {}, "review"), modelText("Steered"), modelText("Finished")],
+    [
+      async () => {
+        started.resolve();
+        await release.promise;
+        return modelText(JSON.stringify(scenePass));
+      },
+    ],
+    0,
+  );
+  try {
+    const { runtime, emit } = fixture;
+    const run = runtime.dispatch(IpcMethod.RUN, sceneRun, emit);
+    await started.promise;
+    expect(
+      await runtime.dispatch(
+        IpcMethod.MESSAGE,
+        { session_id: "scene", message: "EDITOR_INPUT" },
+        emit,
+      ),
+    ).toEqual({ accepted: true });
+    release.resolve();
+    const result = await run;
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.peak).toBe(1);
+    expect(fixture.requests.REVIEW_SCENE).toHaveLength(1);
+    expect(
+      userTexts(fixture.requests.EDITOR_TASK.at(-1) as ModelRequest)
+        .join()
+        .match(/EDITOR_INPUT/g),
+    ).toHaveLength(1);
+    expect(automaticResults(runtime, "scene")).toMatchObject([{ output: scenePass, passed: true }]);
+    expect(result.scene_review).toEqual({
+      report: scenePass,
+      round: 1,
+      stale: false,
+      exhausted: false,
+    });
+  } finally {
+    release.resolve();
+    await fixture.close();
+  }
+});
+
+test("scene SDK cancels the editor and reviewer during a synchronous review", async () => {
+  const started = Promise.withResolvers<void>();
+  const fixture = await sceneRuntime(
+    [modelTool("request_review", {}, "review")],
+    [
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  'data: {"id":"proof","choices":[{"index":0,"delta":{"role":"assistant","content":"PARTIAL"},"finish_reason":null}]}\n\n',
+                ),
+              );
+            },
+          }),
+          { headers: { "Content-Type": "text/event-stream" } },
+        ),
+    ],
+    0,
+  );
+  try {
+    const { runtime, emit } = fixture;
+    const run = runtime
+      .dispatch(IpcMethod.RUN, sceneRun, (name, event) => {
+        emit(name, event);
+        if (event.event === RuntimeEvent.DELTA) started.resolve();
+      })
+      .catch((error: unknown) => error);
+    await started.promise;
+    await runtime.dispatch(IpcMethod.CANCEL, { session_id: "scene" }, emit);
+    expect(await run).toBeInstanceOf(Error);
+    expect(fixture.children.filter((event) => event.finished !== undefined)).toMatchObject([
+      { child_id: "scene-review", finished: false },
+      { child_id: "scene-review", finished: true },
+    ]);
+    expect(fixture.children.at(-1)).not.toHaveProperty("content");
+    expect(automaticResults(runtime, "scene")).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test.each(["manim_editor", "manim_review"])(
+  "scene SDK propagates %s callback failures",
+  async (role) => {
+    const render = modelTool("render_manim", {}, "render");
+    const fixture = await sceneRuntime(
+      [role === "manim_editor" ? render : modelTool("request_review", {}, "review")],
+      [render],
+      0,
+      async (request) => {
+        if (request.role !== role || request.kind !== "tool")
+          throw new Error("Unexpected callback");
+        throw new Error("E_RENDER_ENGINE");
+      },
+    );
+    try {
+      await expect(fixture.runtime.dispatch(IpcMethod.RUN, sceneRun, fixture.emit)).rejects.toThrow(
+        "E_RENDER_ENGINE",
+      );
+      expect(fixture.unexpected).toEqual([]);
+    } finally {
+      await fixture.close();
+    }
+  },
+);
 
 test("parallel drafts share writes but not review snapshots", async () => {
   const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];

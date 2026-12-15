@@ -2,11 +2,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from core import video_frames
 from core.agent_types import AgentEvent, AgentEventType
 from core.context import user_context
 from core.scheduler import GroupChannel, StepContext, StepWorkspace
 from core.scheduler.models import CancellationEvent
-from plugins.notes import diagrams, frames
+from plugins.notes import diagrams
 from plugins.notes.prompts import NOTE_HEADERS
 
 
@@ -23,7 +24,7 @@ def test_preview_lifetime(note_env, tmp_path, monkeypatch):
         assert path == recording
         return timestamp + 1, b"frame"
 
-    monkeypatch.setattr(frames, "nearest_frame", decode)
+    monkeypatch.setattr(video_frames, "nearest_frame", decode)
     compiled = []
 
     def compile_source(source, *, cancelled):

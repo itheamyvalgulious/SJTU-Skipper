@@ -1,4 +1,3 @@
-import base64
 import json
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from threading import Event
@@ -328,34 +327,12 @@ def test_truncation_increases_limit_once_without_resetting_timeouts(
     assert ctx.cancel_event.wait.call_args_list == [call(1), call(2)]
 
 
-def test_vision_preserves_frame_order_and_rejects_invalid_images(ctx, catalog):
-    llm = runtime(catalog, DONE)
-    model = configured_model(llm, ctx)
-    assert model.supports_images is True
-    frames = (b"\x89PNG\r\n\x1a\nfirst", b"\x89PNG\r\n\x1a\nsecond")
-    data = {"frames_with_timestamps": [1, 2]}
-    assert model.generate("visual-review", "Review", data, images=frames) == "Outline"
-    assert "board_recognition" not in llm.stream.call_args.kwargs
-    text, *parts = llm.stream.call_args.kwargs["messages"][1]["content"]
-    assert json.loads(text["text"]) == data
-    for frame, part in zip(frames, parts, strict=True):
-        assert part["type"] == "image_url"
-        prefix, encoded = part["image_url"]["url"].split(",")
-        assert prefix == "data:image/png;base64"
-        assert base64.b64decode(encoded) == frame
-    with pytest.raises(ValueError):
-        model.generate("visual-review", "Review", data, images=(b"not png",))
-    assert llm.stream.call_count == 1
-
-
-def test_text_model_never_sends_frames_or_fabricates_review(ctx, catalog):
+def test_text_model(ctx, catalog):
     del catalog["providers"][0]["models"][0]["input"]
     del catalog["roles"][MANIM_ROLE]["thinkingLevel"]
     llm = runtime(catalog, DONE)
     model = configured_model(llm, ctx)
     assert model.supports_images is False
-    with pytest.raises(RuntimeError):
-        model.generate("visual-review", "Review", {}, images=(b"frame",))
     llm.call.assert_called_once_with(IPCMethod.CATALOG)
     llm.stream.assert_not_called()
     assert model.generate("plan", "Plan", {}) == "Outline"

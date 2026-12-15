@@ -80,6 +80,8 @@
 | Agent 工作区 | 步骤工作区内供模型工具访问的授权文件范围．                                                                                                                              | `FileWorkspace`                                             | -                                        |
 | 组内通道     | 同一个步骤组内传递有界数据的通信通道．                                                                                                                                  | `GroupChannel`；`BoundedChannel`                            | 不得恢复为独立于调度器的媒体会话或队列． |
 | 媒体缓冲限制 | 组内通道容量达到上限后阻止生产者继续写入，消费后继续．                                                                                                                  | `BoundedChannel.maxsize`                                    | 门控、背压、积压门控、流控、反压         |
+| 镜头         | Manim 分镜中的一个独立场景，编号从 C01 开始．                                                                                                                           | scene；CX                                                   | -                                        |
+| 分节         | 镜头内一次 `self.next_section("Sxx")` 对应的一段视频．每个镜头从 S01 开始编号．                                                                                         | section                                                     | 禁用「节拍」．                           |
 | 会话         | 一个步骤启动的一组 Agent，共用一条独立的通信总线．一个会话有一个根 Agent，可包含写作助手和审阅者．课次、阶段和步骤标明会话来源．同一步骤重新创建根 Agent 时产生新会话． | session；`session_id`                                       | -                                        |
 | SDK 会话     | 单个 Agent 进行模型交互、调用工具和保存消息的运行对象．                                                                                                                 | SDK `AgentSession`                                          | -                                        |
 

@@ -836,9 +836,10 @@ def _custom_tool(name="lookup", handler=None):
 def test_note_tool_permissions(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
+    from core import video_frames
     from core.scheduler import GroupChannel, StepContext, StepWorkspace
     from core.scheduler.models import CancellationEvent
-    from plugins.notes import diagrams, frames
+    from plugins.notes import diagrams
     from plugins.notes.pipeline import NotesPipeline
     from tests.support import plugin_context
 
@@ -863,7 +864,7 @@ def test_note_tool_permissions(tmp_path, monkeypatch):
     )
     pipeline = NotesPipeline()
     pipeline.setup(ctx)
-    monkeypatch.setattr(frames, "nearest_frame", lambda path, ms: (ms, b"png"))
+    monkeypatch.setattr(video_frames, "nearest_frame", lambda path, ms: (ms, b"png"))
     monkeypatch.setattr(diagrams, "render_graph", lambda source, **kw: b"svg:" + source)
     monkeypatch.setattr(diagrams, "preview_png", lambda svg, **kw: svg)
     try:

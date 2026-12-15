@@ -376,6 +376,7 @@ export interface CreateSessionInput {
     assistant?: { role: string; limit: number; system: string };
     review?: ReviewOptions;
     review_targets?: string[];
+    review_scene_id?: string;
     changed_targets?: string[];
   };
 }
