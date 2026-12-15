@@ -143,3 +143,59 @@ test("invalid recipients cannot start a session", async () => {
   }
   expect(requests).toHaveLength(1);
 });
+
+test("semester_writer and semester_review expose and run spawn_subagent when limit > 0", async () => {
+  for (const role of ["semester_writer", "semester_review"]) {
+    const assistantRole = role === "semester_writer" ? "semester_assistant" : "semester_review_assistant";
+    const requests: ChildRun[] = [];
+    const reply = Promise.withResolvers<string>();
+    const enabled = new SubagentGroup({
+      role,
+      limit: 2,
+      assistantRole,
+      messages: () => undefined,
+      closeChild: async () => {},
+      runChild: async (request) => {
+        requests.push(request);
+        return { final_message: await reply.promise };
+      },
+    });
+    expect(enabled.tools("main").map((t) => t.name)).toContain(WorkspaceTool.SPAWN_SUBAGENT);
+    expect(enabled.tools("main").map((t) => t.name)).toContain(WorkspaceTool.WAIT_SUBAGENT);
+
+    const spawnTool = enabled.tools("main").find((t) => t.name === WorkspaceTool.SPAWN_SUBAGENT);
+    const listTool = enabled.tools("main").find((t) => t.name === WorkspaceTool.LIST_AGENTS);
+    if (!spawnTool || !listTool) throw new Error("missing subagent tools");
+
+    const spawned = await spawnTool.execute("call", { tasks: ["t1"] }, undefined, undefined, {} as never);
+    const block = spawned.content[0];
+    if (block?.type !== "text") throw new Error("expected text result");
+    expect("isError" in spawned && spawned.isError).toBe(false);
+    expect(JSON.parse(block.text)).toEqual({ ids: ["assistant-1"] });
+
+    const listed = await listTool.execute("list", {}, undefined, undefined, {} as never);
+    const listBlock = listed.content[0];
+    if (listBlock?.type !== "text") throw new Error("expected text result");
+    expect(JSON.parse(listBlock.text)).toMatchObject({
+      self: "main",
+      agents: expect.arrayContaining([
+        { id: "assistant-1", role: assistantRole, active: true },
+      ]),
+    });
+
+    reply.resolve("done");
+    expect(await enabled.wait()).toMatchObject({ id: "assistant-1", output: "done" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.instruction).toBe("t1");
+    await enabled.close();
+
+    const disabled = new SubagentGroup({
+      role,
+      limit: 0,
+      messages: () => undefined,
+      closeChild: async () => {},
+      runChild: async () => ({ final_message: "" }),
+    });
+    expect(disabled.tools("main").map((t) => t.name)).not.toContain(WorkspaceTool.SPAWN_SUBAGENT);
+  }
+});

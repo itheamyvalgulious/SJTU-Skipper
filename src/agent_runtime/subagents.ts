@@ -21,6 +21,7 @@ export interface Mail {
 interface Options {
   role: string;
   limit: number;
+  assistantRole?: string;
   review?: ReviewGate;
   runChild(request: ChildRun, signal: AbortSignal): Promise<{ final_message: string }>;
   messages(id: string): readonly AgentMessage[] | undefined;
@@ -190,12 +191,13 @@ export class SubagentGroup {
   }
   spawn(tasks: readonly string[]): string[] {
     this.stop.signal.throwIfAborted();
-    if (this.options.role !== "note_writer") throw new Rejection("inactive");
+    if (this.options.limit <= 0) throw new Rejection("inactive");
     if (!tasks.length || tasks.some((task) => !task.trim())) throw new Rejection("empty_task");
     const error = this.capacityError(tasks.length);
     if (error) throw error;
+    const role = this.options.assistantRole ?? "note_assistant";
     return tasks.map((task) => {
-      const member = this.register(`assistant-${this.nextId++}`, "note_assistant");
+      const member = this.register(`assistant-${this.nextId++}`, role);
       this.launch(member, task, false);
       return member.id;
     });
@@ -331,7 +333,7 @@ export class SubagentGroup {
       ),
     ];
     if (self !== "main") return tools;
-    const canSpawn = this.options.role === "note_writer" && this.options.limit > 0;
+    const canSpawn = this.options.limit > 0;
     if (canSpawn) {
       tools.push(
         tool(

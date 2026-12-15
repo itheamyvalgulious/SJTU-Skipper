@@ -36,6 +36,7 @@ export interface ReviewOptions {
   maxRounds: number;
   targets: string[];
   sources: string[];
+  assistant?: { role: string; limit: number; system: string; readonly?: boolean; maxSteps?: number };
 }
 export const finalReviewNotice = {
   exhausted: true,

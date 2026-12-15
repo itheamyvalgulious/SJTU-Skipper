@@ -373,10 +373,11 @@ export interface CreateSessionInput {
   tools?: string[];
   compaction?: CompactionOverrides;
   meta?: {
-    assistant?: { role: string; limit: number; system: string };
+    assistant?: { role: string; limit: number; system: string; readonly?: boolean; maxSteps?: number };
     review?: ReviewOptions;
     review_targets?: string[];
     changed_targets?: string[];
+    max_steps?: number;
   };
 }
 export interface IpcParams {

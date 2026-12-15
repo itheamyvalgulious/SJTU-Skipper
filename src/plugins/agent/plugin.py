@@ -39,7 +39,16 @@ from core.workspace import FileWorkspace
 
 from .session import AgentSession
 
-_CHILD_ID = re.compile(r"(.+)-(review|assistant-[1-9][0-9]*)")
+_CHILD_ID = re.compile(
+    r"(.+)-(review(?:-assistant-[1-9][0-9]*)?|assistant-[1-9][0-9]*)"
+)
+_ALLOWED_ASSISTANT_ROLES = {
+    "note_writer": "note_assistant",
+    "semester_writer": "semester_assistant",
+}
+_ALLOWED_REVIEW_ASSISTANT_ROLES = {
+    "semester_review": "semester_assistant",
+}
 
 
 class AgentService:
@@ -122,7 +131,7 @@ class AgentService:
             if child and "finished" in data:
                 agent["can_message"] = (
                     data["finished"]
-                    and agent["role"] == "note_assistant"
+                    and agent["role"] in {"note_assistant", "semester_assistant"}
                     and agent["can_message"]
                 )
             elif (
@@ -166,12 +175,27 @@ class AgentService:
         reviewer_role = review["role"] if review else AgentRole.DEFAULT
         assistant = session.meta.get("assistant")
         roles = [session.role, reviewer_role]
-        if assistant and session.role == "note_writer" and assistant["limit"] > 0:
-            if assistant["role"] != "note_assistant":
+        expected_assistant = _ALLOWED_ASSISTANT_ROLES.get(session.role)
+        if assistant and expected_assistant and assistant["limit"] > 0:
+            if assistant["role"] != expected_assistant:
                 raise ValueError("Invalid writer assistant role")
             roles.append(assistant["role"])
         else:
             session.meta.pop("assistant", None)
+        if isinstance(review, dict) and review.get("assistant"):
+            rev_assistant = review["assistant"]
+            expected_rev_assistant = _ALLOWED_REVIEW_ASSISTANT_ROLES.get(reviewer_role)
+            if (
+                expected_rev_assistant
+                and isinstance(rev_assistant, dict)
+                and rev_assistant.get("limit", 0) > 0
+            ):
+                if rev_assistant.get("role") != expected_rev_assistant:
+                    raise ValueError("Invalid reviewer assistant role")
+                if rev_assistant["role"] not in roles:
+                    roles.append(rev_assistant["role"])
+            else:
+                review.pop("assistant", None)
         session.extensions, session.reviewer_extensions, *children = (
             self._extensions.snapshots(*roles)
         )

@@ -165,14 +165,28 @@ const FILE_TOOLS = new Set<string>([
   WorkspaceTool.GLOB,
   WorkspaceTool.EDIT,
 ]);
+const READONLY_FILE_TOOLS = new Set<string>([
+  WorkspaceTool.READ,
+  WorkspaceTool.GREP,
+  WorkspaceTool.GLOB,
+]);
+const ALLOWED_ASSISTANT_ROLES: Record<string, string> = {
+  note_writer: "note_assistant",
+  semester_writer: "semester_assistant",
+  semester_review: "semester_assistant",
+};
 interface Conversation {
   owner?: Conversation;
+  root?: Conversation;
+  rootId?: string;
   config: Configuration;
   run?: RunControl;
   closing?: Promise<void>;
   session: AgentSession;
   chatTimer: ChatTimer;
   role: string;
+  maxSteps?: number;
+  steps: number;
   compactionError?: string;
   workspace: Workspace;
   emit: Emit;
@@ -980,6 +994,7 @@ export class Runtime {
       };
       conversation.run = control;
       conversation.emit = emit;
+      conversation.steps = 0;
       let steps = 0;
       const stopExecution = observeExecution(conversation.session, emit, id);
       const usageTotals = { input: 0, output: 0, cacheRead: 0, total: 0 };
@@ -1006,6 +1021,7 @@ export class Runtime {
         }
         if (event.type === "turn_start") {
           ++steps;
+          conversation.steps = steps;
         }
         if (event.type === "message_update") {
           const change = event.assistantMessageEvent;
@@ -1225,9 +1241,9 @@ export class Runtime {
     if (!options) throw new Error(`Missing configuration for ${request.kind}`);
     const role = options.role;
     const event = (data: RuntimeEventData) =>
-      owner.emit(RuntimeEvent.SUBAGENT, {
+      (owner.root ?? owner).emit(RuntimeEvent.SUBAGENT, {
         ...data,
-        session_id: parent.id,
+        session_id: owner.rootId ?? parent.id,
         child_id: child,
         role,
         ...(operation && { round: operation.round, stale: operation.isStale() }),
@@ -1264,11 +1280,19 @@ export class Runtime {
                   meta: {
                     review_targets: operation.targets,
                     changed_targets: operation.changedTargets,
+                    ...(parent.meta?.review?.assistant
+                      ? { assistant: parent.meta.review.assistant }
+                      : {}),
                   },
                 }
               : {
-                  tools: parent.tools?.filter((name) => FILE_TOOLS.has(name)),
+                  tools: parent.tools?.filter((name) =>
+                    (parent.meta?.assistant?.readonly ? READONLY_FILE_TOOLS : FILE_TOOLS).has(name),
+                  ),
                   extensions: parent.extensions?.assistant,
+                  ...(parent.meta?.assistant?.maxSteps
+                    ? { meta: { max_steps: parent.meta.assistant.maxSteps } }
+                    : {}),
                 }),
           },
           emit,
@@ -1378,18 +1402,20 @@ export class Runtime {
             ),
           )
         : undefined;
-      const self = child?.address ?? "main";
+      const assistantCfg = params.meta?.assistant;
       const limit =
-        role === "note_writer" && params.meta?.assistant?.role === "note_assistant"
-          ? params.meta.assistant.limit
+        assistantCfg && assistantCfg.limit > 0 && ALLOWED_ASSISTANT_ROLES[role] === assistantCfg.role
+          ? assistantCfg.limit
           : 0;
+      const ownsSubgroup = !child || (child.address === "review" && limit > 0);
+      const self = ownsSubgroup ? "main" : child.address;
       const memberId = (address: string) => (address === "main" ? id : `${id}-${address}`);
-      const group =
-        child?.owner.group ??
-        (gate || limit > 0
+      const group = ownsSubgroup
+        ? gate || limit > 0
           ? new SubagentGroup({
               role,
               limit,
+              assistantRole: limit > 0 ? assistantCfg?.role : undefined,
               review: gate,
               runChild: (request, signal) => this.runChild(params, request, signal),
               messages: (address) => this.sessions.get(memberId(address))?.session.messages,
@@ -1401,7 +1427,8 @@ export class Runtime {
                 );
               },
             })
-          : undefined);
+          : undefined
+        : child.owner.group;
       const events: Emit = (name, data) => this.sessions.get(id)?.emit(name, data);
       const flush = child?.shared
         ? child.owner.flush
@@ -1615,6 +1642,19 @@ export class Runtime {
             configurable: true,
           });
         tool.execute = async (callId, args, signal, onUpdate, context) => {
+          const current = this.sessions.get(id);
+          if (current?.maxSteps && current.steps > current.maxSteps) {
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: "已达到本子任务的最大步数上限，请立即停止工具调用，直接基于已收集的证据整理并输出最终结构化报告。",
+                },
+              ],
+              details: {},
+              isError: true,
+            };
+          }
           if (
             group &&
             tool.name === WorkspaceTool.READ &&
@@ -1668,8 +1708,12 @@ export class Runtime {
         session: result.session,
         chatTimer,
         owner: child?.owner,
+        root: child?.owner.root ?? child?.owner,
+        rootId: child?.owner.rootId ?? id,
         config,
         role,
+        maxSteps: params.meta?.max_steps,
+        steps: 0,
         compactionError,
         workspace,
         emit,
@@ -1695,7 +1739,7 @@ export class Runtime {
     for (const controller of this.generations.values()) controller.abort();
     await Promise.all(
       [...this.sessions.keys()]
-        .filter((id) => this.sessions.get(id)?.self === "main")
+        .filter((id) => !this.sessions.get(id)?.owner)
         .map((id) => this.dispatchRequest(IpcMethod.CLOSE_SESSION, { session_id: id }, () => {})),
     );
     this.auth?.close();
