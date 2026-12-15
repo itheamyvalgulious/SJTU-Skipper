@@ -2,7 +2,6 @@
 import { useId } from "vue";
 import AppFormField from "./AppFormField.vue";
 import AppSelect from "./AppSelect.vue";
-import { REMOTE_VIDEO_URL_HINT } from "../core/mediaErrors";
 import { appStore } from "../stores/app";
 const id = useId();
 defineProps<{ busy: boolean; requiredTitle?: boolean }>();
@@ -23,7 +22,6 @@ const autoNote = defineModel<boolean>("autoNote", { required: true });
         :disabled="busy"
       ></AppFormField
     >
-    <p class="remote-url-hint">{{ REMOTE_VIDEO_URL_HINT }}</p>
     <AppFormField :id="id + '-title'" :label="requiredTitle ? '标题' : '课程名称（可选）'"
       ><input
         :id="id + '-title'"
@@ -54,11 +52,3 @@ const autoNote = defineModel<boolean>("autoNote", { required: true });
     >
   </div>
 </template>
-<style scoped>
-.remote-url-hint {
-  margin: -4px 0 8px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-</style>

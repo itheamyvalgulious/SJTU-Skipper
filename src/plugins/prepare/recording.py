@@ -9,7 +9,10 @@ from core.class_material import read_log
 from core.scheduler import FileSpec, StepGroupSpec, StepSpec
 from core.scheduler.models import ProcessError
 from plugins.input.download import MediaDownloader
-from plugins.input.remote_url import friendly_remote_media_error
+from plugins.input.remote_url import (
+    REMOTE_VIDEO_FAILURE_MESSAGE,
+    friendly_remote_media_error,
+)
 
 from .streams import has_material
 
@@ -98,7 +101,12 @@ def _downloads(context, media, meta, download_lanes, groups):
             handle.set_prefetch(True)
             result = handle.wait()
             if not result.ok:
-                raise OSError(result.error)
+                message = result.error or "Unknown media download error"
+                if part["url"].startswith(("http://", "https://")) and (
+                    REMOTE_VIDEO_FAILURE_MESSAGE not in message
+                ):
+                    message = friendly_remote_media_error("远程视频下载失败", message)
+                raise OSError(message)
         finally:
             remove_cancel()
             handle.close()
@@ -191,7 +199,7 @@ def _downloads(context, media, meta, download_lanes, groups):
                         detail = (exc.stderr or "").strip() or str(exc)
                         raise RuntimeError(
                             friendly_remote_media_error(
-                                "远程视频读取或下载失败", detail, part_url
+                                "远程视频读取或下载失败", detail
                             )
                         ) from exc
                     raise

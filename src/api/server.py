@@ -9,6 +9,7 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -55,7 +56,6 @@ from core.scheduler import PhaseKey, Scope
 from core.services import ServiceNotFound
 from core.workspace import checked_path
 from plugins.input.plugin import owned_upload
-from plugins.input.remote_url import validate_remote_media_url
 from plugins.telemetry.config import TelemetryConfig
 
 from .schemas import (
@@ -678,6 +678,14 @@ def create_app(runtime: Runtime) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        for entry in entries:
+            created_at = entry.get("created_at") if isinstance(entry, dict) else None
+            if isinstance(created_at, (int, float)):
+                entry["created_at"] = (
+                    datetime.fromtimestamp(created_at, UTC)
+                    .isoformat(timespec="seconds")
+                    .replace("+00:00", "Z")
+                )
         return {"user_id": user["id"], "entries": entries}
 
     @app.get(
@@ -1021,15 +1029,14 @@ def create_app(runtime: Runtime) -> FastAPI:
         ],
     )
     def prepare_manual(request: Request, req: ManualSourceRequest) -> Any:
-        if not req.source.startswith(("http://", "https://")):
+        source = req.source.strip()
+        if not source.startswith(("http://", "https://")):
             raise HTTPException(400, detail="Expected a remote recording URL")
-        _http_url(req.source)
-        try:
-            validate_remote_media_url(req.source)
-        except ValueError as exc:
-            raise HTTPException(400, detail=str(exc)) from exc
+        _http_url(source)
+        data = req.model_dump()
+        data["source"] = source
         return _prepare_result(
-            _call(_service(runtime, "prepare"), "create_manual", **req.model_dump()),
+            _call(_service(runtime, "prepare"), "create_manual", **data),
             request,
         )
 
@@ -1265,8 +1272,12 @@ def create_app(runtime: Runtime) -> FastAPI:
             course_id,
             instruction=req.instruction if req is not None else None,
             class_ids=req.class_ids if req is not None else None,
-            start_date=req.start_date if req is not None else None,
-            end_date=req.end_date if req is not None else None,
+            start_date=req.start_date.to_date()
+            if req is not None and req.start_date is not None
+            else None,
+            end_date=req.end_date.to_date()
+            if req is not None and req.end_date is not None
+            else None,
             auto_sync_canvas=req.auto_sync_canvas if req is not None else True,
         )
 

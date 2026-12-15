@@ -1,4 +1,5 @@
 import type { ModelsConfig } from "@oh-my-pi/pi-coding-agent/config/models-config-schema";
+import type { CalendarDate } from "../core/calendarDate";
 
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -101,12 +102,15 @@ export interface PhaseMetadata {
   title?: string;
   mode?: "live" | "recording";
   cancelled?: boolean;
+  failed?: boolean;
   error?: string;
+  services?: string[];
+  chunks_enabled?: boolean;
   visual_only?: boolean;
   visual_only_reason?: string;
   course_name?: string;
-  start_date?: string | null;
-  end_date?: string | null;
+  start_date?: CalendarDate | null;
+  end_date?: CalendarDate | null;
   initialization?: { state: TaskState; stage?: string; progress?: ProgressValue; error?: string };
   progress?: Record<string, ProgressValue>;
 }
@@ -241,7 +245,7 @@ export interface CourseMaterialsResponse {
 export interface SemesterClassSummary {
   class_id: string;
   title: string;
-  date?: string | null;
+  date?: CalendarDate | null;
 }
 
 export interface SemesterReviewStatusResponse {

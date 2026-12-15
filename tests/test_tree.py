@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from core.media import SourceKind
 from plugins.input.tree import (
@@ -38,8 +39,11 @@ def _rec(video_id: str, begin: str, end: str, classroom: str = "东中院 101") 
 
 
 def test_parse_time_formats() -> None:
-    assert parse_time("2026-11-05 08:00:00") == datetime(2026, 11, 5, 8, 0)
-    assert parse_time("2026-11-05T08:00:00") == datetime(2026, 11, 5, 8, 0)
+    tz = ZoneInfo("Asia/Shanghai")
+    assert parse_time("2026-11-05 08:00:00") == datetime(2026, 11, 5, 8, 0, tzinfo=tz)
+    assert parse_time("2026-11-05T08:00:00") == datetime(2026, 11, 5, 8, 0, tzinfo=tz)
+    # Aware instants convert to Shanghai wall-clock parts (05th 08:30 local).
+    assert parse_time("2026-11-05T00:30:00Z") == datetime(2026, 11, 5, 8, 30, tzinfo=tz)
     assert parse_time("") is None
     assert parse_time("nonsense") is None
 
@@ -53,7 +57,9 @@ def test_merge_adjacent_periods() -> None:
     groups = merge_periods(recordings, max_gap_minutes=25, max_parts=3)
     assert [len(group["parts"]) for group in groups] == [2, 1]
     assert [p["video_id"] for p in groups[0]["parts"]] == ["a", "b"]
-    assert groups[0]["end"] == datetime(2026, 11, 5, 9, 35)
+    assert groups[0]["end"] == datetime(
+        2026, 11, 5, 9, 35, tzinfo=ZoneInfo("Asia/Shanghai")
+    )
 
 
 def test_merge_caps_at_three_periods() -> None:
@@ -117,8 +123,8 @@ def test_build_tree_live_session() -> None:
     live_child = next(child for child in maths["children"] if child.get("live"))
     assert live_child["action"]["value"]["kind"] is SourceKind.LIVE
     assert live_child["action"]["value"]["live_id"] == "L1"
-    assert live_child["action"]["value"]["class_begin"] == "2026-11-05 08:00:00"
-    assert live_child["action"]["value"]["class_end"] == "2026-11-05 09:35:00"
+    assert live_child["action"]["value"]["class_begin"] == "2026-11-05T08:00:00+08:00"
+    assert live_child["action"]["value"]["class_end"] == "2026-11-05T09:35:00+08:00"
 
 
 def test_build_tree_dedupes_recorded_live() -> None:

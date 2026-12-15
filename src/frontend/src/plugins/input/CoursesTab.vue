@@ -13,7 +13,11 @@ import {
 import { requestJson, uploadMultipart } from "../../api/client";
 import type { CourseClassNode, CourseNode, CourseTreeResponse } from "../../api/schemas";
 import AppButton from "../../components/AppButton.vue";
-import { formatMediaError } from "../../core/mediaErrors";
+import {
+  CLASS_PROCESSING_LABELS,
+  classProcessingState,
+  type ClassProcessingState,
+} from "../../core/phaseStatus";
 
 import { appStore, phaseId, phaseKind } from "../../stores/app";
 
@@ -186,30 +190,17 @@ function select(node: CourseClassNode, course?: CourseNode): void {
     props: { classId: value.id, courseId },
   });
 }
-type ClassProcessingState = "running" | "pending" | "prepared" | "completed";
-
-const processingLabels: Record<ClassProcessingState, string> = {
-  running: "进行中",
-  pending: "未开始",
-  prepared: "预处理完成",
-  completed: "已完成",
-};
+const processingLabels = CLASS_PROCESSING_LABELS;
 const processingStates = computed(() => {
   const states = new Map<string, ClassProcessingState>();
   if (!appStore.can("scheduler.state.read")) return states;
+  const classIds = new Set<string>();
   for (const phase of appStore.state.schedulerState.phases) {
-    if (phaseKind(phase) !== "class") continue;
-    const classId = phaseId(phase);
-    const previous = states.get(classId);
-    if (previous === "running") continue;
-    if (phase.state === "running" || phase.state === "pending") {
-      states.set(classId, phase.state);
-    } else if (phase.state === "completed") {
-      const candidate: ClassProcessingState = phase.phase === "prepare" ? "prepared" : "completed";
-      if (!previous || (previous === "prepared" && candidate === "completed")) {
-        states.set(classId, candidate);
-      }
-    }
+    if (phaseKind(phase) === "class") classIds.add(phaseId(phase));
+  }
+  for (const classId of classIds) {
+    const state = classProcessingState(appStore.state.schedulerState.phases, classId);
+    if (state) states.set(classId, state);
   }
   return states;
 });
@@ -277,9 +268,7 @@ async function onFileSelected(event: Event): Promise<void> {
     openAddedClass(result.class_id, title);
     appStore.toast(`已上传并加入默认课程：${title}`);
   } catch (cause) {
-    report([
-      formatMediaError(cause instanceof Error ? cause.message : String(cause), remoteUrl.value.trim()),
-    ]);
+    report([cause instanceof Error ? cause.message : String(cause)]);
   } finally {
     uploading.value = false;
   }
@@ -310,9 +299,7 @@ async function submitRemoteUrl(): Promise<void> {
     openAddedClass(result.class_id, title);
     appStore.toast(`已添加远程视频到默认课程：${title}`);
   } catch (cause) {
-    report([
-      formatMediaError(cause instanceof Error ? cause.message : String(cause), remoteUrl.value.trim()),
-    ]);
+    report([cause instanceof Error ? cause.message : String(cause)]);
   } finally {
     submittingUrl.value = false;
   }
@@ -367,9 +354,7 @@ async function deleteContextCourse(): Promise<void> {
     await refresh(false);
     if (!disposed) appStore.toast(`已删除课程「${target.label}」`);
   } catch (cause) {
-    report([
-      formatMediaError(cause instanceof Error ? cause.message : String(cause), remoteUrl.value.trim()),
-    ]);
+    report([cause instanceof Error ? cause.message : String(cause)]);
   } finally {
     deletingCourse.value = false;
   }

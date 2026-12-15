@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx2
 
-from .remote_url import friendly_remote_media_error
+from .remote_url import REMOTE_VIDEO_FAILURE_MESSAGE, friendly_remote_media_error
 
 BLOCK_SIZE = 8 * 1024 * 1024
 IO_SIZE = 64 * 1024
@@ -78,7 +78,6 @@ class MediaCache:
                             friendly_remote_media_error(
                                 "该远程 URL 返回的是网页内容而非视频文件",
                                 content_type,
-                                self.url,
                             )
                         )
                     self.validator = response.headers.get(
@@ -98,7 +97,6 @@ class MediaCache:
                                 friendly_remote_media_error(
                                     "远程视频不支持有效的分段读取",
                                     "Invalid range probe",
-                                    self.url,
                                 )
                             )
                         self.total = int(match[1])
@@ -111,7 +109,6 @@ class MediaCache:
                                     friendly_remote_media_error(
                                         "远程视频文件大小无效",
                                         "Invalid media length",
-                                        self.url,
                                     )
                                 )
                             self.total = int(length)
@@ -120,14 +117,12 @@ class MediaCache:
                             friendly_remote_media_error(
                                 "远程视频返回异常响应",
                                 f"HTTP {response.status_code}",
-                                self.url,
                             )
                         )
             except httpx2.HTTPStatusError as exc:
                 raise OSError(
                     friendly_remote_media_error(
                         f"远程视频请求失败（HTTP {exc.response.status_code}）",
-                        url=self.url,
                     )
                 ) from exc
             except httpx2.HTTPError as exc:
@@ -135,7 +130,6 @@ class MediaCache:
                     friendly_remote_media_error(
                         "无法连接远程视频地址",
                         str(exc),
-                        self.url,
                     )
                 ) from exc
             self.check()
@@ -175,7 +169,10 @@ class MediaCache:
         with self.condition:
             if self.done.is_set():
                 return
-            self.error = str(exc) or type(exc).__name__
+            message = str(exc) or type(exc).__name__
+            if not self.cancelled() and REMOTE_VIDEO_FAILURE_MESSAGE not in message:
+                message = friendly_remote_media_error("远程视频下载失败", message)
+            self.error = message
             self.condition.notify_all()
             self.done.set()
 

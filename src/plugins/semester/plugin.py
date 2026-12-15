@@ -24,10 +24,11 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
@@ -65,7 +66,11 @@ from .render_check import check_markdown_render_tool, require_render_check
 ALLOWED_MATERIAL_EXTENSIONS = frozenset(
     {".md", ".txt", ".tex", ".pdf", ".pptx", ".docx"}
 )
-_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+_CALENDAR_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+# Course-local timezone for calendar-day semantics. Portal/Canvas wall-clock
+# times are Shanghai time; calendar dates are never derived from the server
+# or browser local timezone.
+_COURSE_TZ = ZoneInfo("Asia/Shanghai")
 _CLASS_ID_DATE_RE = re.compile(r"-(\d{4})(\d{2})(\d{2})-\d{4}$")
 _SLIDE_XML_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
 _PPTX_TEXT_TAG = "{http://schemas.openxmlformats.org/drawingml/2006/main}t"
@@ -250,43 +255,133 @@ def _note_body(path: Path) -> str:
     )
 
 
-def _parse_iso_date(value: str | None, field: str) -> str | None:
+def _calendar_date_dict(value: date | None) -> dict[str, int] | None:
+    """Structured wire/meta form of a calendar date (never a bare string)."""
     if value is None:
         return None
-    cleaned = str(value).strip()
-    if not cleaned:
+    return {"year": value.year, "month": value.month, "day": value.day}
+
+
+def _parse_calendar_date(value: Any, field: str) -> date | None:
+    """Parse a user-supplied calendar date into a ``datetime.date``.
+
+    Accepts a date object, a structured ``{"year", "month", "day"}`` mapping,
+    or a legacy strictly zero-padded ``YYYY-MM-DD`` string (kept only as an
+    input-compatibility shim; everything stored/emitted is structured).
+    Datetimes are rejected: a calendar date has no time and no timezone.
+    """
+    if value is None:
         return None
+    if isinstance(value, datetime):
+        raise ValueError(f"{field} 应为日历日期（年-月-日），不能是时刻")  # noqa: TRY004 - API contract maps ValueError to 400.
+    if isinstance(value, date):
+        return value
+    if isinstance(value, dict):
+        try:
+            return date(int(value["year"]), int(value["month"]), int(value["day"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"{field} 日期无效（年-月-日结构不合法）") from exc
+    text = str(value).strip()
+    if not text:
+        return None
+    match = _CALENDAR_DATE_RE.match(text)
+    if not match:
+        raise ValueError(f"{field} 日期格式无效，应为 YYYY-MM-DD")
     try:
-        datetime.strptime(cleaned, "%Y-%m-%d")
+        return date(*(int(part) for part in match.groups()))
     except ValueError as exc:
-        raise ValueError(f"{field} 日期格式无效，应为 YYYY-MM-DD") from exc
-    return cleaned
+        raise ValueError(f"{field} 日期无效（不存在这一天）") from exc
 
 
-def _extract_class_date(meta: dict[str, Any], cid: str) -> str | None:
+def _calendar_date_or_none(value: Any) -> date | None:
+    """Tolerant variant for restoring persisted meta (legacy rows)."""
+    try:
+        return _parse_calendar_date(value, "日期")
+    except ValueError:
+        return None
+
+
+def _class_date_from_value(raw: Any) -> date | None:
+    """Calendar date (course-local) of a stored class timestamp, if valid.
+
+    Tz-aware instants convert to Asia/Shanghai first; naive portal/Canvas
+    wall-clock times contribute their own Y/M/D parts unchanged (no server
+    local timezone is ever consulted). Invalid candidates yield None so the
+    next candidate can be tried.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        if raw.tzinfo is not None:
+            return raw.astimezone(_COURSE_TZ).date()
+        return raw.date()
+    if isinstance(raw, (date, dict)):
+        return _calendar_date_or_none(raw)
+    text = str(raw).strip()
+    if not text:
+        return None
+    match = _CALENDAR_DATE_RE.match(text)
+    if match:
+        try:
+            return date(*(int(part) for part in match.groups()))
+        except ValueError:
+            return None
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(_COURSE_TZ).date()
+    return parsed.date()
+
+
+def _extract_class_date(meta: dict[str, Any], cid: str) -> date | None:
     candidates: list[Any] = [meta.get("class_begin")]
     parts = meta.get("recording_parts")
     if isinstance(parts, list) and parts and isinstance(parts[0], dict):
         candidates.append(parts[0].get("begin"))
     candidates.append(meta.get("date"))
     for raw in candidates:
-        text = str(raw or "").strip()
-        match = _DATE_PREFIX_RE.match(text)
-        if match:
-            return match.group(1)
+        found = _class_date_from_value(raw)
+        if found is not None:
+            return found
     id_match = _CLASS_ID_DATE_RE.search(str(cid or ""))
     if id_match:
         y, m, d = id_match.groups()
-        return f"{y}-{m}-{d}"
+        try:
+            return date(int(y), int(m), int(d))
+        except ValueError:
+            return None
     return None
 
 
 def _format_date_range_label(
-    start_date: str | None, end_date: str | None
+    start_date: date | None, end_date: date | None
 ) -> str | None:
     if not start_date and not end_date:
         return None
-    return f"{start_date or '开始'} ~ {end_date or '至今'}"
+    return f"{start_date.isoformat() if start_date else '开始'} ~ {end_date.isoformat() if end_date else '至今'}"
+
+
+def _normalize_instant_utc(value: Any) -> str:
+    """Canonical UTC ISO-8601 form of an upstream timestamp for dedupe.
+
+    Naive values follow the codebase-wide convention of assuming UTC (the
+    Canvas API returns aware ``Z`` timestamps). Unparsable values pass
+    through unchanged so equality fallbacks keep working.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 class SemesterService:
@@ -315,8 +410,8 @@ class SemesterService:
         *,
         instruction: str | None = None,
         class_ids: list[str] | None = None,
-        start_date: str | None = None,
-        end_date: str | None = None,
+        start_date: Any = None,
+        end_date: Any = None,
         auto_sync_canvas: bool = True,
     ) -> dict[str, Any]:
         return self._plugin.generate(
@@ -411,8 +506,8 @@ class SemesterPlugin(Plugin):
                 record.meta.get("instruction"),
                 user_id=record.user_id,
                 course_name=record.meta.get("course_name"),
-                start_date=record.meta.get("start_date"),
-                end_date=record.meta.get("end_date"),
+                start_date=_calendar_date_or_none(record.meta.get("start_date")),
+                end_date=_calendar_date_or_none(record.meta.get("end_date")),
             ),
         )
         ctx.register_service("semester", SemesterService(self))
@@ -679,9 +774,10 @@ class SemesterPlugin(Plugin):
         to_download: list[dict[str, Any]] = []
         for rf in deduped_by_key.values():
             fid = int(rf["id"])
-            updated_at = str(rf.get("updated_at") or "")
+            updated_at = _normalize_instant_utc(rf.get("updated_at") or "")
             old = existing_by_fid.get(fid)
-            if old is not None and str(old.get("canvas_updated_at") or "") == updated_at:
+            old_updated_at = _normalize_instant_utc(old.get("canvas_updated_at") or "") if old is not None else ""
+            if old is not None and old_updated_at and old_updated_at == updated_at:
                 skipped += 1
                 continue
             to_download.append(rf)
@@ -728,7 +824,7 @@ class SemesterPlugin(Plugin):
                                     or remote_meta.get("path")
                                     or rec_name
                                 ),
-                                "canvas_updated_at": str(
+                                "canvas_updated_at": _normalize_instant_utc(
                                     remote_meta.get("updated_at") or ""
                                 ),
                             },
@@ -841,14 +937,14 @@ class SemesterPlugin(Plugin):
             entry.setdefault("class_id", cid)
             entry["date"] = _extract_class_date(entry, cid)
             discovered.append(entry)
-        discovered.sort(key=lambda item: (item.get("date") or "9999-99-99", str(item["class_id"])))
+        discovered.sort(key=lambda item: (item.get("date") or date.max, str(item["class_id"])))
         return discovered
 
     @staticmethod
     def _filter_classes_by_date(
         classes: list[dict[str, Any]],
-        start_date: str | None,
-        end_date: str | None,
+        start_date: date | None,
+        end_date: date | None,
     ) -> list[dict[str, Any]]:
         if not start_date and not end_date:
             return classes
@@ -884,16 +980,16 @@ class SemesterPlugin(Plugin):
         *,
         instruction: str | None = None,
         class_ids: list[str] | None = None,
-        start_date: str | None = None,
-        end_date: str | None = None,
+        start_date: Any = None,
+        end_date: Any = None,
         auto_sync_canvas: bool = True,
     ) -> dict[str, Any]:
         uid = require_user_id()
         if self._closed:
             raise RuntimeError("The semester service is closed")
         course_scope = Scope(kind="course", id=course_id)
-        norm_start = _parse_iso_date(start_date, "开始日期")
-        norm_end = _parse_iso_date(end_date, "结束日期")
+        norm_start = _parse_calendar_date(start_date, "开始日期")
+        norm_end = _parse_calendar_date(end_date, "结束日期")
         if norm_start and norm_end and norm_start > norm_end:
             raise ValueError("开始日期不能晚于结束日期")
 
@@ -1029,8 +1125,8 @@ class SemesterPlugin(Plugin):
                 "class_ids": cids,
                 "auto_prepared_classes": auto_prepared,
                 "instruction": instruction,
-                "start_date": norm_start,
-                "end_date": norm_end,
+                "start_date": _calendar_date_dict(norm_start),
+                "end_date": _calendar_date_dict(norm_end),
             },
         )
         return {
@@ -1050,8 +1146,8 @@ class SemesterPlugin(Plugin):
         *,
         user_id: str | None = None,
         course_name: str | None = None,
-        start_date: str | None = None,
-        end_date: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> list[StepGroupSpec]:
         cross_reads: list[FileSpec] = []
         for cid in class_ids:
@@ -1112,8 +1208,8 @@ class SemesterPlugin(Plugin):
         class_ids: list[str],
         *,
         course_name: str,
-        start_date: str | None,
-        end_date: str | None,
+        start_date: date | None,
+        end_date: date | None,
     ) -> tuple[dict[str, Path], list[str]]:
         uid = ctx.user_id
         readonly_files: dict[str, Path] = {}
@@ -1133,7 +1229,8 @@ class SemesterPlugin(Plugin):
                 except (OSError, ValueError):
                     meta = {}
             title = str(meta.get("title") or cid)
-            cls_date = _extract_class_date(meta, cid) or "未知日期"
+            _cls_date = _extract_class_date(meta, cid)
+            cls_date = _cls_date.isoformat() if _cls_date else "未知日期"
             mounted_for_class: list[str] = []
 
             full_note = ctx.workspace.path("note_knowledge.md", phase="note", scope=c_scope)
@@ -1263,8 +1360,8 @@ class SemesterPlugin(Plugin):
         instruction: str | None,
         *,
         course_name: str | None = None,
-        start_date: str | None = None,
-        end_date: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> None:
         resolved_name = course_name or self._resolve_course_name(ctx.user_id, course_id)
         readonly_files, _skipped = self._mount_workspace_sources(
@@ -1417,7 +1514,7 @@ class SemesterPlugin(Plugin):
             {
                 "class_id": str(item.get("class_id") or ""),
                 "title": str(item.get("title") or item.get("class_id") or ""),
-                "date": item.get("date"),
+                "date": _calendar_date_dict(item.get("date")) if isinstance(item.get("date"), date) else None,
             }
             for item in discovered
             if item.get("class_id")

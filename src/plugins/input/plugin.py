@@ -11,6 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from core.context import (
     require_user_id,
@@ -521,7 +522,7 @@ class InputPlugin(Plugin):
                 return self._tree_response([node], [])
             try:
                 recordings = st.catalog.list_recordings(course_id)
-                date = datetime.now()
+                date = datetime.now(ZoneInfo("Asia/Shanghai"))
                 lives = st.catalog.list_lives(
                     (date - timedelta(days=1)).strftime("%Y-%m-%d"),
                     (date + timedelta(days=1)).strftime("%Y-%m-%d"),
@@ -831,7 +832,7 @@ class InputPlugin(Plugin):
                 if is_remote:
                     detail = (exc.stderr or "").strip() or str(exc)
                     raise RuntimeError(
-                        friendly_remote_media_error("无法从该远程 URL 解析视频信息", detail, url)
+                        friendly_remote_media_error("无法从该远程 URL 解析视频信息", detail)
                     ) from exc
                 raise
             if ctx.is_cancelled():
@@ -842,13 +843,13 @@ class InputPlugin(Plugin):
             except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
                 if is_remote:
                     raise RuntimeError(
-                        friendly_remote_media_error("无法从该远程 URL 解析视频时长", str(exc), url)
+                        friendly_remote_media_error("无法从该远程 URL 解析视频时长", str(exc))
                     ) from exc
                 raise
             if not math.isfinite(duration) or duration <= 0:
                 if is_remote:
                     raise ValueError(
-                        friendly_remote_media_error("远程视频时长无效", "duration <= 0", url)
+                        friendly_remote_media_error("远程视频时长无效", "duration <= 0")
                     )
                 raise ValueError("The recording duration must be positive")
             try:

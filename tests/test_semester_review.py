@@ -612,9 +612,9 @@ def test_canvas_sync_date_filter_and_course_name(tmp_path: Path, monkeypatch) ->
             assert st_data["course_name"] == course_name
             assert st_data["canvas_sync_available"] is True
             assert [c["date"] for c in st_data["classes"]] == [
-                "2026-09-15",
-                "2026-11-10",
-                "2026-12-01",
+                {"year": 2026, "month": 9, "day": 15},
+                {"year": 2026, "month": 11, "day": 10},
+                {"year": 2026, "month": 12, "day": 1},
             ]
 
             # Manual Canvas sync imports .pptx, ignores .mp4 & locked file
@@ -682,6 +682,16 @@ def test_canvas_sync_date_filter_and_course_name(tmp_path: Path, monkeypatch) ->
             assert course_name in trig_data["phase"]["meta"]["title"]
             assert course_id not in trig_data["phase"]["meta"]["title"]
             assert trig_data["phase"]["meta"]["class_ids"] == [mid_cid, late_cid]
+            assert trig_data["phase"]["meta"]["start_date"] == {
+                "year": 2026,
+                "month": 11,
+                "day": 1,
+            }
+            assert trig_data["phase"]["meta"]["end_date"] == {
+                "year": 2026,
+                "month": 12,
+                "day": 31,
+            }
             assert auto_prepare_calls == []
             assert done.wait(5.0), "Semester review phase did not finish"
 
@@ -861,3 +871,50 @@ def test_semester_plugin_registers_render_check_extension(tmp_path) -> None:
             assert sdk.sessions[plain_writer.id]["extensions"]["tools"] == []
     finally:
         rt.stop()
+
+
+def test_calendar_date_is_structured_and_timezone_free() -> None:
+    from datetime import date
+
+    import pytest
+    from pydantic import ValidationError
+
+    from api.schemas import CalendarDateIn
+    from plugins.semester.plugin import (
+        _extract_class_date,
+        _normalize_instant_utc,
+        _parse_calendar_date,
+    )
+
+    # Structured parts and the legacy zero-padded shim both parse to date.
+    expected = date(2026, 11, 5)
+    assert _parse_calendar_date({"year": 2026, "month": 11, "day": 5}, "开始日期") == expected
+    assert _parse_calendar_date("2026-11-05", "开始日期") == expected
+    assert _parse_calendar_date(expected, "开始日期") is expected
+    assert CalendarDateIn.model_validate("2026-11-05").to_date() == expected
+    assert CalendarDateIn.model_validate({"year": 2026, "month": 11, "day": 5}).to_date() == expected
+
+    for invalid in ("2026-1-5", "2026-02-30", "2026-13-01", "2026-11-01T00:00:00Z"):
+        with pytest.raises(ValueError):
+            _parse_calendar_date(invalid, "开始日期")
+    with pytest.raises(ValidationError):
+        CalendarDateIn(year=2026, month=2, day=30)
+    with pytest.raises(ValidationError):
+        CalendarDateIn.model_validate("2026-1-5")
+
+    # Class dates: aware instants take their Shanghai calendar day, naive
+    # portal wall-clock times keep their own Y/M/D parts, impossible
+    # candidates fall through to the class-id fallback.
+    assert _extract_class_date({"class_begin": "2026-11-04T16:30:00Z"}, "x") == date(2026, 11, 5)
+    assert _extract_class_date({"class_begin": "2026-11-05 08:00:00"}, "x") == date(2026, 11, 5)
+    assert _extract_class_date({"date": {"year": 2026, "month": 9, "day": 15}}, "x") == date(2026, 9, 15)
+    assert (
+        _extract_class_date({"class_begin": "2026-02-30 08:00:00"}, "course-20261105-0800")
+        == date(2026, 11, 5)
+    )
+    assert _extract_class_date({}, "no-date-here") is None
+
+    # The same instant in different notations dedupes to one UTC form.
+    assert _normalize_instant_utc("2026-11-20T10:00:00Z") == _normalize_instant_utc(
+        "2026-11-20T18:00:00+08:00"
+    )

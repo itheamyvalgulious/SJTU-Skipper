@@ -276,9 +276,12 @@ def build_runtime(
     def _runtime_meta() -> dict[str, Any]:
         now = datetime.now().astimezone()
         return {
-            "date": now.strftime("%Y-%m-%d"),
+            "datetime": now.isoformat(timespec="seconds"),
+            "date": {"year": now.year, "month": now.month, "day": now.day},
             "time": now.strftime("%H:%M:%S"),
-            "timezone": now.tzname() or "",
+            "timezone": now.tzinfo.key
+            if getattr(now.tzinfo, "key", None)
+            else (now.tzname() or ""),
             "app": "sjtu-skipper",
         }
 

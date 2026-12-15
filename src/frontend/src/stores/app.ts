@@ -16,6 +16,7 @@ import type {
   WsEvent,
 } from "../api/schemas";
 import { WsClient } from "../api/ws";
+import { GENERIC_ERROR_MESSAGE, REMOTE_VIDEO_FAILURE_MESSAGE } from "../core/mediaErrors";
 import { clearRegistrations } from "../core/pluginRegistry";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -47,6 +48,12 @@ export interface ToastItem {
   level: "info" | "error";
 }
 
+export interface DebugErrorItem {
+  id: number;
+  message: string;
+  time: number;
+}
+
 const emptyScheduler = (): SchedulerState => ({ pools: [], phase_order: [], phases: [] });
 
 const state = reactive({
@@ -62,6 +69,7 @@ const state = reactive({
   themeMode: "system" as ThemeMode,
   paletteOpen: false,
   toasts: [] as ToastItem[],
+  debugErrors: [] as DebugErrorItem[],
   connected: false,
   user: null as UserInfo | null,
   permissions: new Set<string>(),
@@ -144,9 +152,32 @@ function setTheme(mode: ThemeMode): void {
   localStorage.setItem("sjtu-skipper.theme", mode);
 }
 
+let nextDebugErrorId = 1;
+
+function logDebugError(message: string): void {
+  const text = message.trim();
+  if (!text) return;
+  if (state.debugErrors.some((item) => item.message === text)) return;
+  state.debugErrors.push({ id: nextDebugErrorId++, message: text, time: Date.now() });
+  if (state.debugErrors.length > 200) state.debugErrors.splice(0, state.debugErrors.length - 200);
+}
+
+function clearDebugErrors(): void {
+  state.debugErrors = [];
+}
+
 function toast(message: string, level: ToastItem["level"] = "info"): void {
-  if (state.toasts.some((item) => item.message === message && item.level === level)) return;
-  const item = { id: nextToastId++, message, level };
+  let shown = message;
+  if (level === "error") {
+    // Details only ever go to the debug-window error log; the main screen
+    // shows a bare error indication (or the fixed remote-video sentence).
+    logDebugError(message);
+    shown = message.includes(REMOTE_VIDEO_FAILURE_MESSAGE)
+      ? REMOTE_VIDEO_FAILURE_MESSAGE
+      : GENERIC_ERROR_MESSAGE;
+  }
+  if (state.toasts.some((item) => item.message === shown && item.level === level)) return;
+  const item = { id: nextToastId++, message: shown, level };
   state.toasts.push(item);
   window.setTimeout(() => {
     const index = state.toasts.findIndex((candidate) => candidate.id === item.id);
@@ -469,6 +500,7 @@ export const appStore = {
     state.courses = [];
     state.paletteOpen = false;
     state.toasts = [];
+    state.debugErrors = [];
     state.agentLogSessions = [];
     state.openPages = [];
     state.activePageId = "";
@@ -674,6 +706,8 @@ export const appStore = {
     state.activePageId = "";
   },
   setTheme,
+  logDebugError,
+  clearDebugErrors,
   initializeTheme(): void {
     const saved = localStorage.getItem("sjtu-skipper.theme");
     setTheme(saved === "light" || saved === "dark" ? saved : "system");

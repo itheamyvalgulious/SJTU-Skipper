@@ -7,6 +7,10 @@ import AppButton from "../../components/AppButton.vue";
 import AppFormField from "../../components/AppFormField.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
+import {
+  CLASS_PROCESSING_LABELS,
+  classProcessingState,
+} from "../../core/phaseStatus";
 import { appStore } from "../../stores/app";
 import PrepareProgress from "./PrepareProgress.vue";
 
@@ -70,6 +74,12 @@ const prepare = computed(() =>
       ),
 );
 const running = computed(() => !!prepare.value && prepare.value.state !== "completed");
+const processingLabel = computed(() => {
+  const state = classId.value
+    ? classProcessingState(appStore.state.schedulerState.phases, classId.value)
+    : undefined;
+  return state ? CLASS_PROCESSING_LABELS[state] : "";
+});
 async function load(): Promise<void> {
   if (!appStore.can("input.course.read")) return;
   const id = classId.value;
@@ -162,19 +172,7 @@ useViewUpdates(loadChunkSetting, (event) => event.type === "settings.updated");
     <p v-if="!classId">请先在课程列表中选择课次．</p>
     <template v-else>
       <h3>{{ title }}</h3>
-      <p v-if="prepare" class="status">
-        {{
-          prepare.state === "completed"
-            ? prepare.meta.initialization?.error
-              ? "预处理失败"
-              : prepare.meta.cancelled
-                ? "已取消"
-                : "预处理完成"
-            : prepare.state === "running"
-              ? "进行中"
-              : "未开始"
-        }}
-      </p>
+      <p v-if="prepare && processingLabel" class="status">{{ processingLabel }}</p>
       <PrepareProgress v-if="prepare" :phase="prepare" />
       <AppFormField
         v-if="appStore.can('settings.personal.read') && appStore.can('notes.generate')"

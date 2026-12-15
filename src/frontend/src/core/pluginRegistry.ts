@@ -79,6 +79,7 @@ export const settingsSections = shallowReactive<SettingsSectionRegistration[]>([
 
 const pluginLoaders: Record<string, () => Promise<{ default: FrontendPlugin }>> = {
   scheduler: () => import("../plugins/scheduler"),
+  debug: () => import("../plugins/debug"),
   input: () => import("../plugins/input"),
   prepare: () => import("../plugins/prepare"),
   notes: () => import("../plugins/notes"),

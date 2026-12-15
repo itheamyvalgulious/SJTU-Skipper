@@ -12,6 +12,11 @@ const error = ref("");
 const active = inject(viewActiveKey, readonly(ref(true)));
 let hls: Hls | null = null;
 let player: mpegts.Player | null = null;
+function reportMediaError(raw: string): void {
+  const text = raw.trim();
+  if (text) appStore.logDebugError(text);
+  error.value = formatMediaError(text, props.src);
+}
 function attach(): void {
   if (!video.value) return;
   error.value = "";
@@ -39,14 +44,14 @@ function attach(): void {
   if (kind === "hls" && Hls.isSupported()) {
     hls = new Hls({ workerPath: "/static/hls.worker.js" });
     hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (data.fatal) error.value = formatMediaError(`视频加载失败：${data.details}`, props.src);
+      if (data.fatal) reportMediaError(`视频加载失败：${data.details}`);
     });
     hls.loadSource(url);
     hls.attachMedia(video.value);
   } else if (kind === "mpegts" && mpegts.isSupported()) {
     player = mpegts.createPlayer({ type: "flv", url, isLive: props.live ?? false });
     player.on(mpegts.Events.ERROR, () => {
-      error.value = formatMediaError("视频加载失败", props.src);
+      reportMediaError("视频加载失败");
     });
     player.attachMediaElement(video.value);
     player.load();
@@ -70,7 +75,7 @@ onBeforeUnmount(() => {
       controls
       playsinline
       preload="metadata"
-      @error="error = formatMediaError('视频加载失败', props.src)"
+      @error="reportMediaError('视频加载失败')"
     />
     <p v-if="error" role="alert">{{ error }}</p>
   </div>

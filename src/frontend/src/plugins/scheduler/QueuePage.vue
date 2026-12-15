@@ -17,6 +17,7 @@ import AgentLogButton from "../../components/AgentLogButton.vue";
 import AppButton from "../../components/AppButton.vue";
 import AppProgress from "../../components/AppProgress.vue";
 import { formatMediaError } from "../../core/mediaErrors";
+import { hasCompletedNote, isPreparePhaseComplete } from "../../core/phaseStatus";
 import { useViewUpdates } from "../../core/viewUpdates";
 import { appStore, matchesPhase, phaseId, phaseKind, scopeDisplayName } from "../../stores/app";
 
@@ -35,8 +36,13 @@ const stateLabels: Record<string, string> = {
 };
 function phaseStateLabel(phase: PhaseDetail): string {
   if (phase.meta.cancelled) return "已取消";
-  if (phase.state === "completed" && phase.phase === "prepare") {
-    return phase.meta.initialization?.error ? "预处理失败" : "预处理完成";
+  if (
+    phase.phase === "prepare" &&
+    phase.scope.kind === "class" &&
+    isPreparePhaseComplete(phase) &&
+    !hasCompletedNote(appStore.state.schedulerState.phases, phase.scope.id)
+  ) {
+    return "预处理完成";
   }
   return stateLabels[phase.state] || phase.state;
 }

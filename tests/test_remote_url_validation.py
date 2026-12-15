@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,47 +13,59 @@ from core.runtime import build_runtime
 from core.scheduler.models import ProcessError
 from plugins.builtin import builtin_plugins
 from plugins.input.media_cache import MediaCache
-from plugins.input.remote_url import validate_remote_media_url
+from plugins.input.remote_url import (
+    REMOTE_VIDEO_FAILURE_MESSAGE,
+    friendly_remote_media_error,
+)
 from tests.support import seed_authenticated_client
 
 
-def test_validate_remote_media_url_rejects_streaming_pages_and_allows_direct_files():
-    for url in (
-        "https://www.bilibili.com/video/BV1xx411c7mD/",
-        "https://b23.tv/abc123",
-        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-        "https://youtu.be/dQw4w9WgXcQ",
-    ):
-        with pytest.raises(ValueError) as exc_info:
-            validate_remote_media_url(url)
-        message = str(exc_info.value)
-        assert "视频文件直链" in message
-        assert "Bilibili" in message
-
-    validate_remote_media_url("https://example.com/lecture.mp4")
-    validate_remote_media_url("https://cdn.example.com/live/stream.m3u8?token=1")
+def test_remote_video_failure_message_is_fixed_and_site_agnostic():
+    message = friendly_remote_media_error("无法解析", "Invalid data found")
+    assert message.startswith(REMOTE_VIDEO_FAILURE_MESSAGE)
+    assert "Invalid data found" in message
+    bare = friendly_remote_media_error("无法解析")
+    assert bare.startswith(REMOTE_VIDEO_FAILURE_MESSAGE)
 
 
-def test_prepare_manual_rejects_streaming_webpage_url(tmp_path):
+def test_prepare_manual_accepts_any_https_url_without_site_detection(
+    tmp_path, monkeypatch
+):
     cfg = AppConfig(data_dir=tmp_path, cookie_secure=False)
     rt = build_runtime(cfg, plugins=builtin_plugins(cfg))
     rt.start()
     try:
+        captured: dict[str, str] = {}
+
+        def fake_create_manual(
+            title, source, kind="recording", auto_note=True, course_id=""
+        ):
+            captured.update(title=title, source=source, kind=kind)
+            return {"ok": True, "class_id": "cls-remote"}
+
+        service = rt.services.require("prepare")
+        monkeypatch.setattr(service, "create_manual", fake_create_manual)
         client = TestClient(create_app(rt))
         seed_authenticated_client(rt, client, user_id="u-remote")
-        response = client.post(
-            "/api/prepare/manual",
-            json={
-                "source": "https://www.bilibili.com/video/BV1xx411c7mD/",
-                "title": "B站课程",
-                "kind": "recording",
-                "auto_note": False,
-            },
-        )
-        assert response.status_code == 400
-        detail = response.json()["detail"]
-        assert "视频文件直链" in detail
-        assert "Bilibili" in detail
+        for url in (
+            "https://www.bilibili.com/video/BV1xx411c7mD/",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://example.com/lecture.mp4",
+            "https://cdn.example.com/live/stream.m3u8?token=1",
+            "  https://example.com/padded.mp4  ",
+        ):
+            response = client.post(
+                "/api/prepare/manual",
+                json={
+                    "source": url,
+                    "title": "课程",
+                    "kind": "recording",
+                    "auto_note": False,
+                },
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["class_id"] == "cls-remote"
+            assert captured["source"] == url.strip()
     finally:
         rt.stop()
 
@@ -60,7 +73,7 @@ def test_prepare_manual_rejects_streaming_webpage_url(tmp_path):
 def test_media_cache_rejects_html_webpage_response(tmp_path):
     class FakeResponse:
         status_code = 200
-        headers = {"content-type": "text/html; charset=utf-8"}
+        headers: ClassVar[dict[str, str]] = {"content-type": "text/html; charset=utf-8"}
 
         def raise_for_status(self):
             return None
@@ -88,8 +101,9 @@ def test_media_cache_rejects_html_webpage_response(tmp_path):
         with pytest.raises(OSError) as exc_info:
             cache.start()
         message = str(exc_info.value)
+        assert message.startswith(REMOTE_VIDEO_FAILURE_MESSAGE)
         assert "网页内容而非视频文件" in message
-        assert "视频文件直链" in message
+        assert "text/html" in message
     finally:
         cache.close()
 
@@ -99,6 +113,7 @@ def test_recording_metadata_wraps_ffprobe_failure_for_remote_url(tmp_path):
     rt = build_runtime(cfg, plugins=builtin_plugins(cfg))
     rt.start()
     try:
+
         def fail_ffprobe(*args, **kwargs):
             raise ProcessError(
                 1,
@@ -119,7 +134,8 @@ def test_recording_metadata_wraps_ffprobe_failure_for_remote_url(tmp_path):
                 ctx,
             )
         message = str(exc_info.value)
+        assert message.startswith(REMOTE_VIDEO_FAILURE_MESSAGE)
         assert "无法从该远程 URL 解析视频信息" in message
-        assert "视频文件直链" in message
+        assert "Invalid data found" in message
     finally:
         rt.stop()

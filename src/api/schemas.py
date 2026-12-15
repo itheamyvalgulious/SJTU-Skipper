@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from datetime import date as _date
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.permissions import Decision
 from core.scheduler import PhaseKey, PhaseRecord, PhaseRef
@@ -181,11 +182,52 @@ class ManualSourceRequest(APIModel):
     course_id: str = ""
 
 
+class CalendarDateIn(APIModel):
+    """A calendar date as structured parts — never a timezone-bearing string.
+
+    The canonical wire form is ``{"year": int, "month": int, "day": int}``.
+    A strictly zero-padded ``YYYY-MM-DD`` string is still accepted as a
+    legacy input shim and parsed into parts here; datetimes are rejected.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    year: int
+    month: int
+    day: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_legacy_iso_string(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            text = value.strip()
+            parts = text.split("-")
+            if (
+                len(parts) != 3
+                or [len(p) for p in parts] != [4, 2, 2]
+                or not all(p.isdigit() for p in parts)
+            ):
+                raise ValueError("日期格式无效，应为 YYYY-MM-DD 或 {year, month, day}")
+            return {
+                "year": int(parts[0]),
+                "month": int(parts[1]),
+                "day": int(parts[2]),
+            }
+        return value
+
+    @model_validator(mode="after")
+    def _must_exist(self) -> CalendarDateIn:
+        _date(self.year, self.month, self.day)  # rejects e.g. Feb 30
+        return self
+
+    def to_date(self) -> _date:
+        return _date(self.year, self.month, self.day)
+
+
 class SemesterReviewRequest(APIModel):
     instruction: str | None = None
     class_ids: list[str] | None = None
-    start_date: str | None = None
-    end_date: str | None = None
+    start_date: CalendarDateIn | None = None
+    end_date: CalendarDateIn | None = None
     auto_sync_canvas: bool = True
 
 

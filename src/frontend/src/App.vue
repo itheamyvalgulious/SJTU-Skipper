@@ -63,7 +63,7 @@ async function initialize(
         if (current === generation && appStore.state.authenticated) appStore.retryConnection();
       }
     });
-    await mountEnabledPlugins(["scheduler", ...boot.plugins], appStore.can);
+    await mountEnabledPlugins(["scheduler", "debug", ...boot.plugins], appStore.can);
     if (current !== generation || !appStore.can("account.login")) return;
     appStore.initializeNavigation([...pages, ...tabs].map((page) => page.id));
     ready.value = true;

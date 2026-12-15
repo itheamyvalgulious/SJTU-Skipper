@@ -45,10 +45,9 @@ async function submit(): Promise<void> {
       props: { classId: result.class_id },
     });
   } catch (cause) {
-    error.value = formatMediaError(
-      cause instanceof Error ? cause.message : String(cause),
-      source.value.trim(),
-    );
+    const message = cause instanceof Error ? cause.message : String(cause);
+    appStore.logDebugError(message);
+    error.value = formatMediaError(message);
   } finally {
     busy.value = false;
   }

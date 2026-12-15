@@ -21,6 +21,13 @@ import AppButton from "../../components/AppButton.vue";
 import AppFormField from "../../components/AppFormField.vue";
 import AppPanel from "../../components/AppPanel.vue";
 import AppSelect from "../../components/AppSelect.vue";
+import {
+  calendarDateFromUnknown,
+  compareCalendarDate,
+  formatCalendarDate,
+  fromInputValue,
+  type CalendarDate,
+} from "../../core/calendarDate";
 import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
 import { appStore, courseName, phaseId, phaseKind } from "../../stores/app";
 
@@ -35,8 +42,24 @@ const canvasSyncAvailable = ref(false);
 const autoSyncCanvas = ref(true);
 const hasPublished = ref(false);
 const instruction = ref("");
-const startDate = ref("");
-const endDate = ref("");
+const startDate = ref<CalendarDate | null>(null);
+const endDate = ref<CalendarDate | null>(null);
+const startDateInput = computed<string>({
+  get: () => formatCalendarDate(startDate.value),
+  set: (value) => {
+    startDate.value = fromInputValue(value);
+  },
+});
+const endDateInput = computed<string>({
+  get: () => formatCalendarDate(endDate.value),
+  set: (value) => {
+    endDate.value = fromInputValue(value);
+  },
+});
+
+function classDate(item: SemesterClassSummary): CalendarDate | null {
+  return calendarDateFromUnknown(item.date);
+}
 const busy = ref(false);
 const uploading = ref(false);
 const syncingCanvas = ref(false);
@@ -58,15 +81,20 @@ const selectedCourseName = computed(
 
 const datedClasses = computed(() =>
   [...courseClasses.value]
-    .filter((item) => Boolean(item.date))
-    .sort((left, right) => String(left.date).localeCompare(String(right.date))),
+    .filter((item) => classDate(item) !== null)
+    .sort((left, right) => {
+      const a = classDate(left);
+      const b = classDate(right);
+      return a && b ? compareCalendarDate(a, b) : 0;
+    }),
 );
 const matchedClasses = computed(() => {
   if (!startDate.value && !endDate.value) return courseClasses.value;
   return courseClasses.value.filter((item) => {
-    if (!item.date) return false;
-    if (startDate.value && item.date < startDate.value) return false;
-    if (endDate.value && item.date > endDate.value) return false;
+    const date = classDate(item);
+    if (!date) return false;
+    if (startDate.value && compareCalendarDate(date, startDate.value) < 0) return false;
+    if (endDate.value && compareCalendarDate(date, endDate.value) > 0) return false;
     return true;
   });
 });
@@ -149,16 +177,16 @@ async function refreshAll(): Promise<void> {
 }
 
 function clearDateRange(): void {
-  startDate.value = "";
-  endDate.value = "";
+  startDate.value = null;
+  endDate.value = null;
 }
 
 function selectSecondHalf(): void {
   const items = datedClasses.value;
   if (items.length < 2) return;
   const mid = items[Math.floor(items.length / 2)];
-  startDate.value = mid?.date ?? "";
-  endDate.value = "";
+  startDate.value = calendarDateFromUnknown(mid?.date);
+  endDate.value = null;
 }
 
 async function syncCanvas(): Promise<void> {
@@ -235,7 +263,11 @@ async function startReview(): Promise<void> {
   if (!appStore.can("semester.review.generate")) return;
   const cid = selectedCourseId.value;
   if (busy.value || !cid) return;
-  if (startDate.value && endDate.value && startDate.value > endDate.value) {
+  if (
+    startDate.value &&
+    endDate.value &&
+    compareCalendarDate(startDate.value, endDate.value) > 0
+  ) {
     error.value = "开始日期不能晚于结束日期．";
     return;
   }
@@ -251,8 +283,8 @@ async function startReview(): Promise<void> {
       canvas_sync?: CanvasSyncMaterialsResponse | null;
     }>("POST", `/api/courses/${encodeURIComponent(cid)}/semester-review`, {
       instruction: instruction.value.trim() || null,
-      start_date: startDate.value || null,
-      end_date: endDate.value || null,
+      start_date: startDate.value ? { ...startDate.value } : null,
+      end_date: endDate.value ? { ...endDate.value } : null,
       auto_sync_canvas: canvasSyncAvailable.value ? autoSyncCanvas.value : false,
     });
     if (!current()) return;
@@ -333,8 +365,8 @@ watch(
     busy.value = false;
     uploading.value = false;
     instruction.value = "";
-    startDate.value = "";
-    endDate.value = "";
+    startDate.value = null;
+    endDate.value = null;
     autoPreparedInfo.value = "";
     syncInfo.value = "";
     error.value = "";
@@ -403,7 +435,7 @@ watch(
           <label class="date-field">
             <span>开始</span>
             <input
-              v-model="startDate"
+              v-model="startDateInput"
               type="date"
               aria-label="复习开始日期"
               data-testid="semester-start-date"
@@ -412,7 +444,7 @@ watch(
           <label class="date-field">
             <span>结束</span>
             <input
-              v-model="endDate"
+              v-model="endDateInput"
               type="date"
               aria-label="复习结束日期"
               data-testid="semester-end-date"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { formatMediaError } from "../../core/mediaErrors";
 import { appStore } from "../../stores/app";
 import PrepareProgress from "./PrepareProgress.vue";
 
@@ -20,7 +21,7 @@ const prepare = computed(() =>
       :key="step.id"
       role="alert"
     >
-      {{ step.id }}：{{ step.error }}
+      {{ step.id }}：{{ formatMediaError(step.error) }}
     </p>
   </section>
 </template>

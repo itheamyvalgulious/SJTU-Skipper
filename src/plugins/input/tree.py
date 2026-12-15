@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from core.lecture import lecture_id, source_id
 from core.media import SourceKind
@@ -22,6 +23,11 @@ class LiveState(StrEnum):
     UPCOMING = "未开始"
     ENDED = "已结束"
 
+
+# Portal/Canvas clock times are Asia/Shanghai wall-clock times. Attaching
+# that fixed zone (never the server-local zone) keeps every derived
+# calendar date and live boundary independent of where the server runs.
+PORTAL_TZ = ZoneInfo("Asia/Shanghai")
 
 _TIME_FORMATS = (
     "%Y-%m-%d %H:%M:%S",
@@ -35,19 +41,29 @@ DEFAULT_MAX_GAP_MINUTES = 25
 DEFAULT_MAX_PARTS = 3
 
 
-def parse_time(value: Any) -> datetime | None:
+def _as_portal_time(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=PORTAL_TZ)
+    return value.astimezone(PORTAL_TZ)
 
+
+def parse_time(value: Any) -> datetime | None:
+    """Parse a portal timestamp into an aware Asia/Shanghai datetime."""
     if isinstance(value, datetime):
-        return value
+        return _as_portal_time(value)
     text = str(value or "").strip()
     if not text:
         return None
     for fmt in _TIME_FORMATS:
         try:
-            return datetime.strptime(text, fmt)
+            return datetime.strptime(text, fmt).replace(tzinfo=PORTAL_TZ)
         except ValueError:
             continue
-    return None
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        return _as_portal_time(datetime.fromisoformat(normalized))
+    except ValueError:
+        return None
 
 
 def local_time(value: Any, *, with_year: bool = False) -> str:
@@ -64,7 +80,7 @@ def live_state(begin: Any, end: Any, *, now: datetime | None = None) -> LiveStat
     end_dt = parse_time(end)
     if begin_dt is None or end_dt is None:
         return LiveState.UNKNOWN
-    current = now or datetime.now()
+    current = _as_portal_time(now) if now is not None else datetime.now(PORTAL_TZ)
     if begin_dt <= current <= end_dt:
         return LiveState.LIVE
     if current < begin_dt:
@@ -85,7 +101,7 @@ def next_boundary(
     schedule instead of waiting for the user to press 刷新.
     """
 
-    current = now or datetime.now()
+    current = _as_portal_time(now) if now is not None else datetime.now(PORTAL_TZ)
     upcoming: list[float] = []
     for live in lives:
         for key in ("begin", "end"):
@@ -292,8 +308,8 @@ def _live_group_child(
                 "course": course_id,
                 "name": course_name,
                 "label": label,
-                "class_begin": begin.strftime("%Y-%m-%d %H:%M:%S"),
-                "class_end": group["end"].strftime("%Y-%m-%d %H:%M:%S"),
+                "class_begin": begin.isoformat(timespec="seconds"),
+                "class_end": group["end"].isoformat(timespec="seconds"),
                 "live_id": live_id,
                 "parts": len(parts),
             },
@@ -311,7 +327,7 @@ def build_tree(
     max_parts: int = DEFAULT_MAX_PARTS,
 ) -> list[dict[str, Any]]:
 
-    now = now or datetime.now()
+    now = _as_portal_time(now) if now is not None else datetime.now(PORTAL_TZ)
     lives = list(lives or [])
 
     groups_by_course: dict[str, list[dict[str, Any]]] = {}
