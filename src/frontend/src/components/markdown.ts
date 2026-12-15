@@ -99,7 +99,7 @@ export function parseMarkdown(source: string, headingPrefix?: string) {
         level: "block",
         start: (src) => src.search(/\$\$|\\\[/),
         tokenizer(src) {
-          const match = /^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])(?:\n|$)/.exec(src);
+          const match = /^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])[ \t]*(?:\r?\n|$)/.exec(src);
           if (match)
             return { type: "displayMath", raw: match[0], text: match[1] ?? match[2] ?? "" };
         },
