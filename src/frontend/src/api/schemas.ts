@@ -104,6 +104,9 @@ export interface PhaseMetadata {
   error?: string;
   visual_only?: boolean;
   visual_only_reason?: string;
+  course_name?: string;
+  start_date?: string | null;
+  end_date?: string | null;
   initialization?: { state: TaskState; stage?: string; progress?: ProgressValue; error?: string };
   progress?: Record<string, ProgressValue>;
 }
@@ -112,6 +115,11 @@ export interface ClassSummary {
   class_id: string;
   title: string;
   course_id?: string;
+}
+
+export interface CourseSummary {
+  course_id: string;
+  name: string;
 }
 
 export interface StepDetail {
@@ -148,6 +156,7 @@ export interface SchedulerState {
 export interface BootstrapResponse {
   plugins: string[];
   classes: ClassSummary[];
+  courses?: CourseSummary[];
   scheduler: SchedulerState;
   user: UserInfo;
   permissions: string[];
@@ -216,6 +225,10 @@ export interface CourseMaterialItem {
   sha256?: string;
   kind?: string;
   pages?: number | null;
+  source?: string;
+  canvas_file_id?: number;
+  canvas_path?: string;
+  canvas_updated_at?: string;
   created_at?: number;
   uploaded_at?: number;
 }
@@ -225,11 +238,30 @@ export interface CourseMaterialsResponse {
   materials: CourseMaterialItem[];
 }
 
+export interface SemesterClassSummary {
+  class_id: string;
+  title: string;
+  date?: string | null;
+}
+
 export interface SemesterReviewStatusResponse {
   course_id: string;
+  course_name?: string;
   has_published: boolean;
   phase: PhaseDetail | null;
   materials: CourseMaterialItem[];
+  classes?: SemesterClassSummary[];
+  canvas_sync_available?: boolean;
+}
+
+export interface CanvasSyncMaterialsResponse {
+  ok: boolean;
+  available?: boolean;
+  imported: number;
+  skipped: number;
+  failed: number;
+  materials: CourseMaterialItem[];
+  errors?: string[];
 }
 
 export interface DocumentVideoRange {

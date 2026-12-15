@@ -1,5 +1,5 @@
 import type { AgentLogSession } from "../../api/schemas";
-import type { OpenPage } from "../../stores/app";
+import { scopeDisplayName, type OpenPage } from "../../stores/app";
 
 // Keep a mounted detail view when its member (and thus its navigation ID) changes.
 const viewKeys = new WeakMap<OpenPage, symbol>();
@@ -21,9 +21,10 @@ export function agentLogPage(session: AgentLogSession, agentId: string): OpenPag
       : agentId.startsWith(prefix)
         ? agentId.slice(prefix.length)
         : agentId;
+  const scopeLabel = scopeDisplayName(session.scope_kind ?? "class", session.class_id);
   return {
     id: `agent:${sessionId}:${agentId}`,
-    title: `${session.class_id} / ${session.phase} / ${session.step_id} / ${address}`,
+    title: `${scopeLabel} / ${session.phase} / ${session.step_id} / ${address}`,
     kind: "agent-log",
     props: { sessionId, agentId },
   };

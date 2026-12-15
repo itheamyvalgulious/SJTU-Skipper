@@ -5,6 +5,7 @@ import type {
   AuthSessionResponse,
   BootstrapResponse,
   ClassSummary,
+  CourseSummary,
   CreditBalances,
   EmailCodeResponse,
   PhaseKey,
@@ -54,6 +55,7 @@ const state = reactive({
   selectedClassId: "",
   selectedCourseId: "",
   classes: [] as ClassSummary[],
+  courses: [] as CourseSummary[],
   recentClasses: [] as RecentClassItem[],
   openPages: [] as OpenPage[],
   activePageId: "",
@@ -158,6 +160,32 @@ export function phaseKind(key: PhaseKey): ScopeInfo["kind"] {
 
 export function phaseId(key: PhaseKey): string {
   return key.scope.id;
+}
+
+export function courseName(courseId: string): string {
+  const cid = String(courseId || "").trim();
+  if (!cid) return "";
+  const found = state.courses.find((item) => item.course_id === cid);
+  return found?.name || cid;
+}
+
+export function scopeDisplayName(
+  kind: ScopeInfo["kind"],
+  id: string,
+  fallbackTitle?: string,
+): string {
+  if (kind === "course") return courseName(id);
+  const knownTitle = state.classes.find((item) => item.class_id === id)?.title;
+  if (knownTitle) return knownTitle;
+  if (fallbackTitle && fallbackTitle !== id) return fallbackTitle;
+  const match = /^(.+)-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/.exec(id);
+  if (match) {
+    const [, cid, , month, day, hour, minute] = match;
+    if (cid && month && day && hour && minute) {
+      return `${courseName(cid)} ${month}-${day} ${hour}:${minute}`;
+    }
+  }
+  return fallbackTitle || id;
 }
 
 export function matchesPhase(phase: PhaseKey, key: PhaseKey): boolean {
@@ -378,6 +406,7 @@ export const appStore = {
       state.permissions = new Set(data.permissions);
       state.plugins = data.plugins;
       state.classes = can("input.course.read") ? data.classes : [];
+      state.courses = can("input.course.read") ? (data.courses ?? []) : [];
       defaultClassId = state.classes[0]?.class_id ?? "";
       agentEnabled = data.plugins.includes("agent") && can("agent.log.read");
       state.schedulerState = can("scheduler.state.read") ? data.scheduler : emptyScheduler();
@@ -437,6 +466,7 @@ export const appStore = {
     ++schedulerRequest;
     indexRequest = undefined;
     indexChanged = false;
+    state.courses = [];
     state.paletteOpen = false;
     state.toasts = [];
     state.agentLogSessions = [];
@@ -462,6 +492,7 @@ export const appStore = {
     state.plugins = [];
     agentEnabled = false;
     state.classes = [];
+    state.courses = [];
     state.recentClasses = [];
     defaultClassId = "";
     state.credits = null;
@@ -583,6 +614,24 @@ export const appStore = {
   removeRecentClasses,
   selectCourse(courseId: string): void {
     state.selectedCourseId = courseId;
+  },
+  registerCourses(items: readonly CourseSummary[]): void {
+    const next = [...state.courses];
+    for (const item of items) {
+      const cid = String(item.course_id || "").trim();
+      if (!cid) continue;
+      const name = String(item.name || "").trim() || cid;
+      const idx = next.findIndex((existing) => existing.course_id === cid);
+      if (idx < 0) {
+        next.push({ course_id: cid, name });
+      } else {
+        const current = next[idx];
+        if (current && (!current.name || current.name === cid) && name !== cid) {
+          next[idx] = { course_id: cid, name };
+        }
+      }
+    }
+    state.courses = next;
   },
   openPage(input: OpenPage): void {
     const page = navigationPage(input);

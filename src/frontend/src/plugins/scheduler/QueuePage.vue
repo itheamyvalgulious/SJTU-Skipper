@@ -17,7 +17,7 @@ import AgentLogButton from "../../components/AgentLogButton.vue";
 import AppButton from "../../components/AppButton.vue";
 import AppProgress from "../../components/AppProgress.vue";
 import { useViewUpdates } from "../../core/viewUpdates";
-import { appStore, matchesPhase, phaseId, phaseKind } from "../../stores/app";
+import { appStore, matchesPhase, phaseId, phaseKind, scopeDisplayName } from "../../stores/app";
 
 const state = computed(() => appStore.state.schedulerState);
 const error = ref("");
@@ -32,6 +32,15 @@ const stateLabels: Record<string, string> = {
   running: "进行中",
   completed: "已完成",
 };
+
+function phaseScopeLabel(phase: PhaseDetail): string {
+  const kind = phaseKind(phase);
+  const id = phaseId(phase);
+  if (kind === "course") {
+    return String(phase.meta.course_name || "") || scopeDisplayName("course", id);
+  }
+  return scopeDisplayName("class", id, String(phase.meta.title || ""));
+}
 
 type BucketId = "download" | "audio" | "stt" | "video" | "vlm" | "chunk_note";
 
@@ -324,7 +333,7 @@ useViewUpdates(
           <div>
             <strong>{{ phase.meta.title || phase.phase }}</strong
             ><small
-              >{{ phaseKind(phase) === "course" ? "课程" : "课次" }}：{{ phaseId(phase) }}，状态：{{
+              >{{ phaseKind(phase) === "course" ? "课程" : "课次" }}：{{ phaseScopeLabel(phase) }}，状态：{{
                 phase.meta.cancelled ? "已取消" : stateLabels[phase.state] || phase.state
               }}</small
             >

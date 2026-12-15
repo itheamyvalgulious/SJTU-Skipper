@@ -10,7 +10,7 @@ import MarkdownView from "../../components/MarkdownView.vue";
 import QaThread from "../../components/QaThread.vue";
 import { selectionActions } from "../../core/pluginRegistry";
 import { useLatestRequest, useViewUpdates } from "../../core/viewUpdates";
-import { appStore } from "../../stores/app";
+import { appStore, courseName } from "../../stores/app";
 import {
   categoryTitle,
   documentCategory,
@@ -71,6 +71,7 @@ function emptyContent(): DocumentContentResponse {
 }
 const content = ref<DocumentContentResponse>(emptyContent());
 const loading = ref(false);
+const loadingDocuments = ref(false);
 const error = ref("");
 const selectedText = ref("");
 const selectedBefore = ref("");
@@ -98,7 +99,10 @@ function syncNavigation(): void {
   const page = appStore.state.openPages.find((item) => item.id === props.pageId);
   if (!doc || !page || page.kind !== "reader" || !isActive.value) return;
   page.props.activeKey = doc.key;
-  page.title = documentTitle(doc);
+  page.title =
+    effectiveScopeKind.value === "course"
+      ? `${courseName(classId.value)} · ${documentTitle(doc)}`
+      : documentTitle(doc);
 }
 const beginRefresh = useLatestRequest(classId, effectiveScopeKind, selectedPath, asking, isActive);
 const beginContent = useLatestRequest(classId, effectiveScopeKind, selectedPath, asking);
@@ -111,8 +115,10 @@ async function loadDocuments(current: () => boolean): Promise<void> {
   if (!requestedClassId) {
     documents.value = [];
     content.value = emptyContent();
+    loadingDocuments.value = false;
     return;
   }
+  if (!documents.value.length) loadingDocuments.value = true;
   try {
     const result = await fetchDocuments(requestedClassId, requestedScope);
     if (!current()) return;
@@ -127,6 +133,8 @@ async function loadDocuments(current: () => boolean): Promise<void> {
     syncNavigation();
   } catch (cause) {
     if (current()) error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    if (current()) loadingDocuments.value = false;
   }
 }
 async function loadContent(): Promise<void> {
@@ -328,6 +336,7 @@ watch(
 watch([classId, effectiveScopeKind], () => {
   documents.value = [];
   visualOnly.value = false;
+  loadingDocuments.value = Boolean(classId.value);
 });
 watch([selectedPath, classId, effectiveScopeKind], () => {
   loading.value = false;
@@ -415,7 +424,7 @@ onUnmounted(() => {
       </AppButton>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="loading && !markdown">正在加载…</p>
+    <p v-if="(loadingDocuments || loading) && !markdown">正在加载…</p>
     <template v-if="selectedDoc">
       <section ref="documentRoot" class="document">
         <MarkdownView
@@ -489,7 +498,7 @@ onUnmounted(() => {
         </form>
       </Teleport>
     </template>
-    <p v-else>暂无可读文档．请选择课次并生成笔记．</p>
+    <p v-else-if="!loadingDocuments">暂无可读文档．请选择课次并生成笔记．</p>
   </main>
 </template>
 

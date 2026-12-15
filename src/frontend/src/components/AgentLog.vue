@@ -4,7 +4,7 @@ import { computed, ref, useId, watch } from "vue";
 import { ApiError, requestJson } from "../api/client";
 import type { AgentLogResponse, AgentMessageRequest, ExecutionMetrics } from "../api/schemas";
 import { useViewUpdates } from "../core/viewUpdates";
-import { appStore } from "../stores/app";
+import { appStore, scopeDisplayName } from "../stores/app";
 import AppButton from "./AppButton.vue";
 import AppFormField from "./AppFormField.vue";
 import AppSelect from "./AppSelect.vue";
@@ -27,7 +27,8 @@ const sessionOptions = computed(() => {
   const labels = new Set<string>();
   const duplicates = new Set<string>();
   const options = appStore.state.agentLogSessions.map((session) => {
-    const label = `${session.class_id} / ${session.phase} / ${session.step_id}`;
+    const scopeLabel = scopeDisplayName(session.scope_kind ?? "class", session.class_id);
+    const label = `${scopeLabel} / ${session.phase} / ${session.step_id}`;
     if (labels.has(label)) duplicates.add(label);
     labels.add(label);
     return { value: session.session_id, label };

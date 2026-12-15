@@ -59,6 +59,11 @@ function report(errors: string[]): void {
   if (!disposed && errors.length) appStore.toast([...new Set(errors)].join("\n"), "error");
 }
 function applyDirectory(result: CourseTreeResponse): void {
+  appStore.registerCourses(
+    result.tree
+      .filter((course) => Boolean(course.course_id))
+      .map((course) => ({ course_id: course.course_id, name: course.label })),
+  );
   const known = new Set(result.tree.flatMap((course) => course.children.map((item) => item.id)));
   const saved = result.classes
     .filter((item) => !known.has(item.class_id))
