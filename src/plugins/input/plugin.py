@@ -4,6 +4,7 @@ import json
 import math
 import shutil
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -98,6 +99,30 @@ class InputService:
 
     def delete_course(self, course_id: str):
         return self._plugin.delete_course(course_id)
+
+    def list_courses(self) -> list[dict[str, str]]:
+        return self._plugin.list_courses()
+
+    def get_course_name(self, course_id: str) -> str:
+        return self._plugin.get_course_name(course_id)
+
+    def has_canvas_token(self) -> bool:
+        return self._plugin.has_canvas_token()
+
+    def list_course_files(self, course_id: str) -> list[dict[str, Any]]:
+        return self._plugin.list_course_files(course_id)
+
+    def download_course_files(
+        self,
+        course_id: str,
+        output_dir: Path | str,
+        *,
+        force: bool = False,
+        file_ids: Sequence[int] | None = None,
+    ) -> dict[str, Any]:
+        return self._plugin.download_course_files(
+            course_id, output_dir, force=force, file_ids=file_ids
+        )
 
 
 class InputPlugin(Plugin):
@@ -317,6 +342,83 @@ class InputPlugin(Plugin):
             for class_id, item in classes.items()
         ]
 
+    def _collect_course_names(self, uid: str) -> dict[str, str]:
+        courses_by_id: dict[str, str] = {}
+
+        def upsert(cid: Any, name: Any) -> None:
+            key = str(cid or "").strip()
+            if not key:
+                return
+            label = str(name or "").strip()
+            prev = courses_by_id.get(key)
+            if prev is None or ((prev == "" or prev == key) and label and label != key):
+                courses_by_id[key] = label or key
+
+        st = self._state(uid)
+        with st.lock:
+            for cid, course in st.courses.items():
+                upsert(cid, course.get("name"))
+            for node in st.tree:
+                upsert(node.get("course_id"), node.get("label"))
+
+        default_node = self._build_default_course_node(uid)
+        if default_node is not None:
+            upsert(default_node.get("course_id"), default_node.get("label"))
+
+        db = self._ctx.service("central_db")
+        if db is not None:
+            for scope in db.list_scopes(uid, scope_kind="course"):
+                meta = scope.get("meta") if isinstance(scope.get("meta"), dict) else {}
+                upsert(scope.get("scope_id"), meta.get("name"))
+
+        classes_root = user_classes_dir(self._ctx.data_dir, uid)
+        if classes_root.is_dir():
+            for path in sorted(classes_root.glob("*/meta.json")):
+                try:
+                    item = json.loads(path.read_text("utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(item, dict) and item.get("course_id"):
+                    upsert(item.get("course_id"), item.get("name"))
+
+        for cls in self.get_classes():
+            if cls.get("course_id"):
+                upsert(cls["course_id"], "")
+
+        return courses_by_id
+
+    def list_courses(self) -> list[dict[str, str]]:
+        uid = require_user_id()
+        return [
+            {"course_id": cid, "name": name}
+            for cid, name in self._collect_course_names(uid).items()
+        ]
+
+    def get_course_name(self, course_id: str) -> str:
+        uid = require_user_id()
+        cid = str(course_id or "").strip()
+        if not cid:
+            return ""
+        return self._collect_course_names(uid).get(cid, cid)
+
+    def has_canvas_token(self) -> bool:
+        return self._state().catalog.has_token()
+
+    def list_course_files(self, course_id: str) -> list[dict[str, Any]]:
+        return self._state().catalog.list_course_files(course_id)
+
+    def download_course_files(
+        self,
+        course_id: str,
+        output_dir: Path | str,
+        *,
+        force: bool = False,
+        file_ids: Sequence[int] | None = None,
+    ) -> dict[str, Any]:
+        return self._state().catalog.download_course_files(
+            course_id, output_dir, force=force, file_ids=file_ids
+        )
+
     def refresh_tree(self):
         self._load_directory(refresh=True)
         return self._tree_response()
@@ -397,7 +499,7 @@ class InputPlugin(Plugin):
                             "id": f"course:{course_id}",
                             "course_id": course_id,
                             "loaded": True,
-                            "label": f"课程 {course_id}",
+                            "label": self.get_course_name(course_id),
                             "children": synthetic_children,
                         }
                     ],

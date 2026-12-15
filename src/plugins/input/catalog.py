@@ -8,8 +8,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, TypeVar
 
 from integrations.sjtu_canvas import InputError, SJTUCatalog
@@ -20,6 +21,7 @@ T = TypeVar("T")
 
 class CatalogOperation(StrEnum):
     COURSES = "courses"
+    COURSE_FILES = "course_files"
     RECORDINGS = "recordings"
     RECORDING_URL = "recording_url"
     RECORDING_STREAMS = "recording_streams"
@@ -39,16 +41,10 @@ class Catalog:
         self._retired: set[SJTUCatalog] = set()
         self._closed = False
 
-    def _cached(
-        self, key: tuple[Any, ...], ttl: float, loader: Callable[[SJTUCatalog], T]
-    ) -> T:
-        now = time.monotonic()
+    def _with_catalog(self, loader: Callable[[SJTUCatalog], T]) -> tuple[SJTUCatalog, T]:
         with self._lock:
             if self._closed:
                 raise InputError("The catalog is closed.")
-            hit = self._cache.get(key)
-            if hit is not None and now - hit[0] < ttl:
-                return hit[1]
             if self._sjt_cat is None:
                 credentials = self._credentials()
                 if not credentials:
@@ -59,10 +55,7 @@ class Catalog:
             self._users[cat] = self._users.get(cat, 0) + 1
         try:
             value = loader(cat)
-            with self._lock:
-                if self._sjt_cat is cat:
-                    self._cache[key] = (time.monotonic(), value)
-            return value
+            return cat, value
         finally:
             with self._lock:
                 remaining = self._users[cat] - 1
@@ -76,6 +69,20 @@ class Catalog:
             if close:
                 cat.close()
 
+    def _cached(
+        self, key: tuple[Any, ...], ttl: float, loader: Callable[[SJTUCatalog], T]
+    ) -> T:
+        now = time.monotonic()
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit is not None and now - hit[0] < ttl:
+                return hit[1]
+        cat, value = self._with_catalog(loader)
+        with self._lock:
+            if self._sjt_cat is cat:
+                self._cache[key] = (time.monotonic(), value)
+        return value
+
     def has_token(self) -> bool:
         return self._credentials() is not None
 
@@ -83,6 +90,28 @@ class Catalog:
         return self._cached(
             (CatalogOperation.COURSES,), 60.0, lambda cat: cat.list_courses()
         )
+
+    def list_course_files(self, course_id: str) -> list[dict[str, Any]]:
+        return self._cached(
+            (CatalogOperation.COURSE_FILES, str(course_id)),
+            60.0,
+            lambda cat: cat.list_course_files(course_id),
+        )
+
+    def download_course_files(
+        self,
+        course_id: str,
+        output_dir: Path | str,
+        *,
+        force: bool = False,
+        file_ids: Sequence[int] | None = None,
+    ) -> dict[str, Any]:
+        _cat, result = self._with_catalog(
+            lambda cat: cat.download_course_files(
+                course_id, output_dir, force=force, file_ids=file_ids
+            )
+        )
+        return result
 
     def list_recordings(self, course_id: str, limit: int = 50) -> list[dict[str, Any]]:
         return self._cached(

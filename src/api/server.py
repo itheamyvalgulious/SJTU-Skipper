@@ -66,6 +66,7 @@ from .schemas import (
     AuthLoginRequest,
     AuthSessionResponse,
     BootstrapResponse,
+    CanvasSyncMaterialsRequest,
     ClassDocumentsResponse,
     CollapseRequest,
     CourseTreeResponse,
@@ -792,9 +793,15 @@ def create_app(runtime: Runtime) -> FastAPI:
             if inp and "input.course.read" in request.state.permissions
             else []
         )
+        courses = (
+            _call(inp, "list_courses")
+            if inp and "input.course.read" in request.state.permissions
+            else []
+        )
         return {
             "plugins": list(runtime.plugins.loaded),
             "classes": classes,
+            "courses": courses,
             "scheduler": _scheduler_state(
                 runtime.scheduler.user_snapshot(uid), request.state.permissions
             )
@@ -1247,12 +1254,15 @@ def create_app(runtime: Runtime) -> FastAPI:
     ) -> Any:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
-        instruction = req.instruction if req is not None else None
         return _call(
             _service(runtime, "semester"),
             "generate",
             course_id,
-            instruction=instruction,
+            instruction=req.instruction if req is not None else None,
+            class_ids=req.class_ids if req is not None else None,
+            start_date=req.start_date if req is not None else None,
+            end_date=req.end_date if req is not None else None,
+            auto_sync_canvas=req.auto_sync_canvas if req is not None else True,
         )
 
     @app.get(
@@ -1272,6 +1282,23 @@ def create_app(runtime: Runtime) -> FastAPI:
         _safe_component(course_id)
         _assert_scope(runtime, "course", course_id)
         return _call(_service(runtime, "semester"), "list_materials", course_id)
+
+    @app.post(
+        "/api/courses/{course_id}/materials/sync-canvas",
+        dependencies=[Depends(require_permissions("semester.material.upload"))],
+    )
+    def sync_canvas_course_materials(
+        course_id: str, req: CanvasSyncMaterialsRequest | None = None
+    ) -> Any:
+        _safe_component(course_id)
+        _assert_scope(runtime, "course", course_id)
+        file_ids = req.file_ids if req is not None else None
+        return _call(
+            _service(runtime, "semester"),
+            "sync_canvas_materials",
+            course_id,
+            file_ids=file_ids,
+        )
 
     @app.post(
         "/api/courses/{course_id}/materials",

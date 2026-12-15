@@ -101,6 +101,11 @@ class ClassSummary(APIModel):
     course_id: str | None = ""
 
 
+class CourseSummary(APIModel):
+    course_id: str
+    name: str = ""
+
+
 class PoolStatus(PoolInfo):
     pass
 
@@ -114,6 +119,7 @@ class SchedulerState(APIModel):
 class BootstrapResponse(APIModel):
     plugins: list[str] = Field(default_factory=list)
     classes: list[ClassSummary] = Field(default_factory=list)
+    courses: list[CourseSummary] = Field(default_factory=list)
     scheduler: SchedulerState = Field(default_factory=SchedulerState)
     user: UserInfo
     permissions: list[str]
@@ -177,6 +183,14 @@ class ManualSourceRequest(APIModel):
 
 class SemesterReviewRequest(APIModel):
     instruction: str | None = None
+    class_ids: list[str] | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    auto_sync_canvas: bool = True
+
+
+class CanvasSyncMaterialsRequest(APIModel):
+    file_ids: list[int] | None = None
 
 
 class DocumentVideoRange(APIModel):

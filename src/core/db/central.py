@@ -506,11 +506,25 @@ class CentralDB:
         scope_id: str,
         meta: dict[str, Any] | None = None,
     ) -> None:
+        existing_meta = session.scalar(
+            select(_UserScope.meta_json).where(
+                _UserScope.user_id == str(user_id),
+                _UserScope.scope_kind == scope_kind,
+                _UserScope.scope_id == str(scope_id),
+            )
+        )
+        merged: dict[str, Any] = (
+            dict(existing_meta) if isinstance(existing_meta, dict) else {}
+        )
+        if meta:
+            for key, value in meta.items():
+                if (value is not None and value != "") or key not in merged:
+                    merged[key] = value
         stmt = insert(_UserScope).values(
             user_id=str(user_id),
             scope_kind=scope_kind,
             scope_id=str(scope_id),
-            meta_json=meta or {},
+            meta_json=merged,
             created_at=time.time(),
         )
         session.execute(
