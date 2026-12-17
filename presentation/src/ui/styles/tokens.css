@@ -1,0 +1,195 @@
+/* ==========================================================================
+   SJTU-Skipper 演示版 · 设计 token
+   --------------------------------------------------------------------------
+   浅色主题（ui-spec §1），并在真实界面基础上放大为大屏尺寸：
+   正文 30px，标题 34–96px，控件高 68px，全胶囊圆角。
+   只允许使用这里定义的变量，禁止在组件里写裸色值（渐变/阴影形状除外）。
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* --- 表面 / 层 ------------------------------------------------------- */
+  --surface: #ffffff;
+  --surface-subtle: #f0f4f9;
+  --surface-raised: #ffffff;
+  --layer: #f0f4f9;
+  --layer-2: #e9eef6;
+  --layer-3: #dfe7f2;
+  --layer-deep: #d5dfec;
+
+  /* --- 文字 ------------------------------------------------------------ */
+  --fg: #1f1f1f;
+  --muted: #5f6368;
+  --muted-2: #80868b;
+  --on-accent: #ffffff;
+
+  /* --- 线框 ------------------------------------------------------------ */
+  --border: #d3dbe5;
+  --border-subtle: #e4eaf2;
+  --border-strong: #c3cedd;
+
+  /* --- 主色 / 交互 ------------------------------------------------------ */
+  --accent: #0b57d0;
+  --accent-hover: #0a4fbb;
+  --accent-press: #0847a6;
+  --accent-soft: #d3e3fd;
+  --accent-soft-2: #e8f0fe;
+  --accent-soft-3: #f3f7ff;
+  --selected-text: #041e49;
+  --hover: rgb(11 87 208 / 6%);
+  --hover-strong: rgb(11 87 208 / 10%);
+  --focus-ring: rgb(11 87 208 / 28%);
+
+  /* --- 语义色 ---------------------------------------------------------- */
+  --success: #146c2e;
+  --success-strong: #0f7b34;
+  --success-soft: #d9f2e0;
+  --success-line: #9fd9b0;
+  --warning: #9a5300;
+  --warning-soft: #fdefd2;
+  --warning-line: #f0cf96;
+  --error: #b3261e;
+  --error-strong: #c5221f;
+  --error-soft: #fce8e6;
+  --error-line: #efb4af;
+  --live: #d93025;
+  --live-soft: #fce8e6;
+
+  /* --- 阴影 ------------------------------------------------------------ */
+  --shadow: rgb(15 23 42 / 12%);
+  --shadow-sm: 0 1px 3px rgb(15 23 42 / 10%);
+  --shadow-md: 0 6px 18px rgb(15 23 42 / 8%);
+  --shadow-lg: 0 12px 32px rgb(15 23 42 / 12%);
+  --shadow-xl: 0 28px 70px rgb(15 23 42 / 20%);
+  --shadow-accent: 0 10px 26px rgb(11 87 208 / 24%);
+
+  /* --- 品牌渐变 -------------------------------------------------------- */
+  --brand-gradient: linear-gradient(135deg, #0b57d0 0%, #1a73e8 52%, #4285f4 100%);
+  --brand-gradient-h: linear-gradient(90deg, #0b57d0 0%, #1a73e8 48%, #4285f4 100%);
+  --brand-gradient-soft: linear-gradient(135deg, rgb(11 87 208 / 12%), rgb(66 133 244 / 6%));
+  --brand-text-gradient: linear-gradient(115deg, #0b57d0, #1a73e8 50%, #4b8bf5);
+  --brand-sheen: linear-gradient(100deg, transparent 18%, rgb(255 255 255 / 38%) 48%, transparent 78%);
+  --surface-glow: radial-gradient(
+    ellipse 65% 42% at 50% -10%,
+    color-mix(in srgb, var(--accent) 8%, transparent),
+    transparent 72%
+  );
+  --panel-glow: radial-gradient(
+    ellipse 90% 60% at 18% -20%,
+    color-mix(in srgb, var(--accent) 9%, transparent),
+    transparent 68%
+  );
+
+  /* --- 圆角 ------------------------------------------------------------ */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-xl: 32px;
+  --radius-2xl: 40px;
+  --radius-pill: 999px;
+
+  /* --- 字体 ------------------------------------------------------------ */
+  --font-sans:
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC",
+    "Source Han Sans SC", "WenQuanYi Micro Hei", system-ui, -apple-system,
+    sans-serif;
+  --font-mono:
+    "SFMono-Regular", "Cascadia Code", "JetBrains Mono", Menlo, Consolas,
+    "Liberation Mono", ui-monospace, monospace;
+
+  /* --- 大屏字号阶梯（正文 ≥ 28px） ------------------------------------ */
+  --fs-caption: 22px;   /* 最小可读：徽章 / 脚注 */
+  --fs-sm: 24px;        /* 次要说明 / 副标题 */
+  --fs-label: 26px;     /* 控件标签 / 日志 */
+  --fs-body: 30px;      /* 正文 / 日志主体 */
+  --fs-menu: 30px;      /* 顶栏菜单 */
+  --fs-progress: 30px;  /* 进度卡标签与数值 */
+  --fs-tab: 32px;       /* 页签 */
+  --fs-title: 34px;     /* 卡片标题 h2 */
+  --fs-h3: 44px;
+  --fs-h2: 56px;
+  --fs-h1: 64px;        /* 页面大标题（大屏） */
+  --fs-display: 88px;   /* 演讲大标题 */
+  --fs-brand: 40px;     /* 顶栏 wordmark */
+  --fs-mono: 26px;
+
+  --lh-tight: 1.25;
+  --lh-snug: 1.45;
+  --lh-body: 1.68;
+
+  /* --- 间距（8 的倍数阶） ---------------------------------------------- */
+  --space-1: 8px;
+  --space-2: 16px;
+  --space-3: 24px;
+  --space-4: 32px;
+  --space-5: 48px;
+  --space-6: 64px;
+  --space-7: 96px;
+
+  /* --- 布局尺寸 -------------------------------------------------------- */
+  --topbar-h: 96px;
+  --statusbar-h: 48px;
+  --left-w: 320px;
+  --right-w: 388px;
+  --resizer-w: 8px;
+  --control-h: 68px;
+  --control-h-sm: 52px;
+  --control-h-lg: 76px;
+  --content-max: 1280px;
+
+  /* --- 缓动 ------------------------------------------------------------ */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-fast: 150ms;
+  --dur-base: 260ms;
+  --dur-slow: 460ms;
+
+  /* --- 层级（ui-spec §4.8 固定阶梯） ---------------------------------- */
+  --z-content: 0;
+  --z-drawer: 100;
+  --z-popover: 200;
+  --z-toast: 300;
+  --z-fullscreen: 1000;
+
+  /* --- 滚动条 ---------------------------------------------------------- */
+  --scrollbar: #c7d2e2;
+  --scrollbar-hover: #aebdd2;
+}
+
+/* 通用工具类（少量、稳定，供所有 UI 模块使用） */
+.sk-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.sk-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.sk-muted {
+  color: var(--muted);
+}
+
+.sk-grad-text {
+  background: var(--brand-text-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.sk-hairline {
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+  }
+}

@@ -1,0 +1,58 @@
+[
+  {
+    "item_id": "sup_01",
+    "block_id": "b02",
+    "mode": "block",
+    "anchor": "其依据是范数的反方向三角不等式",
+    "rendered": "::: fill\n该不等式可由范数的三角不等式直接推出。对任意 $x,y\\in X$，由三角不等式得\n$$\n\\|x\\|=\\|(x-y)+y\\|\\le\\|x-y\\|+\\|y\\|,\n$$\n移项即得 $\\|x\\|-\\|y\\|\\le\\|x-y\\|$。同理，交换 $x$ 与 $y$ 的位置，又有\n$$\n\\|y\\|-\\|x\\|\\le\\|x-y\\|.\n$$\n合并以上两个不等式，即得\n$$\n\\bigl|\\|x\\|-\\|y\\|\\bigr|\\le\\|x-y\\|.\n$$\n:::",
+    "empty": false
+  },
+  {
+    "item_id": "sup_02",
+    "block_id": "b03",
+    "mode": "block",
+    "anchor": "（本课中欧氏范数的三角不等式作为已知结论直接使用，不重复验证。）",
+    "rendered": "::: fill\n为验证三角不等式 $\\|x+y\\|\\le\\|x\\|+\\|y\\|$，可利用 Cauchy-Schwarz 不等式 $|\\sum_{i=1}^n x_i y_i|\\le\\|x\\|\\|y\\|$。计算\n$$\n\\|x+y\\|^2=\\sum_{i=1}^n (x_i+y_i)^2=\\|x\\|^2+2\\sum_{i=1}^n x_i y_i+\\|y\\|^2 .\n$$\n由 Cauchy-Schwarz 不等式，$\\sum_{i=1}^n x_i y_i\\le\\|x\\|\\|y\\|$，故\n$$\n\\|x+y\\|^2\\le\\|x\\|^2+2\\|x\\|\\|y\\|+\\|y\\|^2=(\\|x\\|+\\|y\\|)^2 .\n$$\n两边开平方（因范数非负）即得 $\\|x+y\\|\\le\\|x\\|+\\|y\\|$。\n:::",
+    "empty": false
+  },
+  {
+    "item_id": "sup_03",
+    "block_id": "b05",
+    "mode": "block",
+    "anchor": "即：$T$ 为单射 $\\iff$ $\\mathrm{Ran}(T)=\\mathbb{R}^m$（矩阵列满秩 / 量纲等于维数）。",
+    "rendered": "::: fill\n设 $T$ 对应的矩阵为 $A$（$n\\times m$ 阶），则 $T(x)=Ax$。\n\n**（$\\Rightarrow$）若 $T$ 为单射**：\n\n若 $Ax=0$，则 $T(x)=0=T(0)$，由单射性得 $x=0$。因此齐次方程 $Ax=0$ 只有零解，这等价于 $A$ 的列向量线性无关，即 $\\mathrm{rank}(A)=n$（列满秩）。\n\n**（$\\Leftarrow$）若 $A$ 列满秩**：\n\n设 $T(x_1)=T(x_2)$，则 $A(x_1-x_2)=0$。由于 $Ax=0$ 只有零解，故 $x_1-x_2=0$，即 $x_1=x_2$，所以 $T$ 为单射。\n\n**值域维数与秩的关系**：\n\n线性映射的值域 $\\mathrm{Ran}(T)$ 是 $\\mathbb{R}^m$ 的子空间，且\n$$\n\\dim\\mathrm{Ran}(T)=\\mathrm{rank}(A).\n$$\n因此 $\\mathrm{Ran}(T)=\\mathbb{R}^m$ 当且仅当 $\\mathrm{rank}(A)=m$。结合上述证明，当 $m=n$ 时，单射等价于 $\\mathrm{rank}(A)=n=m$，即 $\\mathrm{Ran}(T)=\\mathbb{R}^m$。更一般地，单射等价于 $\\mathrm{rank}(A)=n$（定义域维数）。\n:::",
+    "empty": false
+  },
+  {
+    "item_id": "sup_04",
+    "block_id": "b08",
+    "mode": "block",
+    "anchor": "例题结构小结（求算子范数的两步法）：",
+    "rendered": "::: fill\n**为何取 $x(t)\\equiv 1$？** 下界步骤的目标是证明 $\\|T\\|\\ge b-a$。由算子范数的定义，$\\|T\\|=\\sup_{\\|x\\|_\\infty=1}\\|Tx\\|_\\infty$，因此只需找到一个单位范数的函数 $x$，使得 $\\|Tx\\|_\\infty$ 恰好等于 $b-a$，即可说明上确界不小于 $b-a$。\n\n取 $x(t)\\equiv 1$，则 $\\|x\\|_\\infty=1$，且\n$$\nTx(t)=\\int_a^t 1\\,ds=t-a,\n$$\n其最大值在 $t=b$ 处取得，为 $b-a$。因此该特殊函数使比值 $\\|Tx\\|_\\infty/\\|x\\|_\\infty$ 精确达到上界估计中的常数 $b-a$，从而说明上确界无法更小。\n\n**关于严格不等式的情形**：若上界估计中的不等式是严格的（即对一切 $x$ 都有 $\\|Tx\\|_\\infty < M\\|x\\|_\\infty$），则需构造一列单位范数的函数 $\\{x_n\\}$ 使得 $\\|Tx_n\\|_\\infty\\to M$，以说明 $\\|T\\|\\ge M$。但此处常数函数已能达到上界，故无需构造逼近列。\n:::",
+    "empty": false
+  },
+  {
+    "item_id": "sup_05",
+    "block_id": "b09",
+    "mode": "block",
+    "anchor": "**【下界（取特殊 $x$）】**：取 $x(t)\\equiv 1$",
+    "rendered": "::: fill\n代入 $x(t)\\equiv 1$ 验证比值：\n\n1. 先计算 $Tx$：\n$$\nTx=\\int_a^t 1\\,ds=t-a.\n$$\n\n2. 再计算 $\\|Tx\\|_1$：\n$$\n\\|Tx\\|_1=\\int_a^b |t-a|\\,dt=\\int_a^b (t-a)\\,dt=\\frac{(b-a)^2}{2}.\n$$\n\n3. 同时 $\\|x\\|_\\infty=1$，故比值恰为\n$$\n\\frac{\\|Tx\\|_1}{\\|x\\|_\\infty}=\\frac{(b-a)^2}{2}.\n$$\n\n因此 $\\|T\\|\\ge \\frac{(b-a)^2}{2}$，下界成立。\n:::",
+    "empty": false
+  },
+  {
+    "item_id": "sup_06",
+    "block_id": "b11",
+    "mode": "block",
+    "anchor": "**第 3 步（$T$ 有界）**：因 $\\{T_n\\}$ 基本列，故有界：存在 $N_0$ 使对一切 $n$，$\\|T_n\\|\\le M$",
+    "rendered": "::: fill\n由 Cauchy 列定义，取 $\\varepsilon=1$，则存在 $N\\in\\mathbb{N}_+$，使得对所有 $n,m>N$ 有 $\\|T_n-T_m\\|<1$。固定 $m=N+1$，则对任意 $n>N$，由三角不等式\n$$\n\\|T_n\\|=\\|T_n-T_{N+1}+T_{N+1}\\|\\le \\|T_n-T_{N+1}\\|+\\|T_{N+1}\\|<1+\\|T_{N+1}\\|.\n$$\n令\n$$\nM=\\max\\{\\|T_1\\|,\\dots,\\|T_N\\|,\\ \\|T_{N+1}\\|+1\\},\n$$\n则对所有 $n\\in\\mathbb{N}_+$ 均有 $\\|T_n\\|\\le M$。\n:::",
+    "empty": false
+  },
+  {
+    "item_id": "sup_07",
+    "block_id": "b13",
+    "mode": "block",
+    "anchor": "（否则若对所有 $x$ 都有 $\\|Tx\\|_Y<n\\|x\\|_X$，则 $T$ 就有界。）",
+    "rendered": "::: fill\n首先，由“$T$ 不是有界算子”可推出存在 $x_n\\neq 0$ 使得 $\\|Tx_n\\|_Y \\ge n\\|x_n\\|_X$。否则，若对所有 $x$ 都有 $\\|Tx\\|_Y<n\\|x\\|_X$，则 $\\|T\\|=\\sup_{x\\neq 0}\\frac{\\|Tx\\|_Y}{\\|x\\|_X}\\le n$，与 $T$ 无界矛盾。\n\n其次，利用范数的齐次性（$\\|\\alpha z\\|_Y=|\\alpha|\\,\\|z\\|_Y$），将 $\\frac{1}{n\\|x_n\\|_X}$ 从 $T$ 中提出（$T$ 是线性的）：\n$$\n\\left\\|T\\left(\\frac{x_n}{n\\|x_n\\|_X}\\right)\\right\\|_Y\n=\\frac{1}{n\\|x_n\\|_X}\\|Tx_n\\|_Y\n=\\frac{\\|Tx_n\\|_Y}{n\\|x_n\\|_X}\\ge 1.\n$$\n\n最后，令 $y_n := \\frac{x_n}{n\\|x_n\\|_X}$，则 $\\|y_n\\|_X = \\frac{1}{n}\\to 0$，即 $y_n\\to 0$。由 $T$ 在 $0$ 处连续（线性算子连续等价于在一点连续，故由 $T$ 连续可得 $T$ 在 $0$ 处连续），应推出 $Ty_n\\to T(0)=0$。但上面已证 $\\|Ty_n\\|_Y\\ge 1$，与 $Ty_n\\to 0$ 矛盾。\n:::",
+    "empty": false
+  }
+]

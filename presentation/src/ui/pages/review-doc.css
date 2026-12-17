@@ -1,0 +1,405 @@
+/* ==========================================================================
+   学期总复习文稿（阅读器）样式：左栏正文 + 右栏目录，填满内容区 ≈1772×624
+   ========================================================================== */
+.pg-rdoc {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 40px 48px 72px;
+  container-type: inline-size;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 27%);
+  gap: 36px;
+  overflow: hidden;
+  color: var(--fg);
+  font-family: var(--font-sans);
+}
+
+.pg-rdoc__reader {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* --- 头部 ---------------------------------------------------------------- */
+.pg-rdoc__head {
+  flex: 0 0 auto;
+}
+.pg-rdoc__crumb {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.pg-rdoc__path {
+  color: var(--muted-2);
+  font-size: 25px;
+}
+.pg-rdoc__titlerow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-top: 12px;
+}
+.pg-rdoc__titles {
+  min-width: 0;
+}
+.pg-rdoc__title {
+  margin: 0;
+  font-size: 50px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: #17233a;
+}
+.pg-rdoc__sub {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 27px;
+}
+.pg-rdoc__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+/* --- 阅读进度 ------------------------------------------------------------ */
+.pg-rdoc__progress {
+  flex: 0 0 auto;
+  height: 5px;
+  margin-top: 16px;
+  border-radius: 3px;
+  background: var(--layer-2);
+  overflow: hidden;
+}
+.pg-rdoc__progress-fill {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: 3px;
+  background: var(--brand-gradient-h);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+/* --- 滚动区 -------------------------------------------------------------- */
+.pg-rdoc__scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 16px;
+  padding: 30px 52px 64px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background:
+    var(--surface-glow),
+    var(--surface);
+  background-repeat: no-repeat;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.pg-rdoc__doc {
+  max-width: 1120px;
+  margin: 0 auto;
+  color: #1f2733;
+  font-size: 30px;
+  line-height: 1.72;
+}
+
+/* 标题 */
+.pg-rdoc__doc .pg-rdoc__h3 {
+  margin: 8px 0 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 44px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: #17233a;
+}
+.pg-rdoc__doc .pg-rdoc__h2 {
+  margin: 30px 0 18px;
+  font-size: 46px;
+  font-weight: 650;
+  color: #17233a;
+}
+.pg-rdoc__doc .pg-rdoc__h3:not(:first-child) {
+  margin-top: 40px;
+}
+
+/* 普通段落 */
+.pg-rdoc__doc p {
+  margin: 13px 0;
+}
+.pg-rdoc__doc ul,
+.pg-rdoc__doc ol {
+  margin: 14px 0;
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pg-rdoc__doc li {
+  position: relative;
+  padding-left: 36px;
+  line-height: 1.7;
+}
+.pg-rdoc__doc li::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 0.72em;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* 公式 */
+.pg-rdoc__doc .md-math-block {
+  margin: 14px 0 18px;
+  padding: 2px 0;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.pg-rdoc__doc .katex-display {
+  margin: 0;
+}
+.pg-rdoc__doc .katex {
+  font-size: 1.06em;
+}
+
+/* 定理 / 证明 / 例 块 */
+.pg-rdoc__block {
+  position: relative;
+  margin: 22px 0;
+  padding: 20px 26px 20px 30px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.pg-rdoc__block::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+  background: var(--accent);
+  opacity: 0.9;
+}
+.pg-rdoc__block--proof {
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.pg-rdoc__block--proof::before {
+  background: var(--border-strong);
+}
+.pg-rdoc__block--eg {
+  background: linear-gradient(180deg, #fffdf7, #fffaf0);
+  border-color: color-mix(in srgb, var(--warning) 22%, var(--border-subtle));
+}
+.pg-rdoc__block--eg::before {
+  background: var(--warning);
+}
+.pg-rdoc__block--note::before,
+.pg-rdoc__block--ask::before {
+  background: var(--muted-2);
+}
+
+.pg-rdoc__block-label {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  margin-bottom: 10px;
+}
+.pg-rdoc__label {
+  display: inline-flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 20px;
+  border-radius: var(--radius-pill);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  background: var(--accent-soft);
+  color: var(--selected-text);
+}
+.pg-rdoc__label--proof {
+  background: var(--layer-2);
+  color: var(--muted);
+}
+.pg-rdoc__label--eg {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.pg-rdoc__label--note,
+.pg-rdoc__label--ask {
+  background: var(--layer-2);
+  color: var(--muted);
+}
+.pg-rdoc__label-sub {
+  color: var(--muted);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.pg-rdoc__block-body > p:first-child {
+  margin-top: 0;
+}
+.pg-rdoc__block-body > p:last-child,
+.pg-rdoc__block-body > .md-math-block:last-child {
+  margin-bottom: 0;
+}
+
+/* --- 右栏：目录 + 信息 ---------------------------------------------------- */
+.pg-rdoc__side {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 18px;
+  min-height: 0;
+}
+.pg-rdoc__card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  padding: 24px 26px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.pg-rdoc__card--soft {
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.pg-rdoc__card-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.pg-rdoc__card-title {
+  font-size: 28px;
+  font-weight: 650;
+  color: #17233a;
+}
+.pg-rdoc__card-note {
+  color: var(--muted-2);
+  font-size: 22px;
+}
+
+.pg-rdoc__toc-list,
+.pg-rdoc__toc-sub {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pg-rdoc__toc-list {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+.pg-rdoc__toc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pg-rdoc__toc-link {
+  display: block;
+  font-size: 27px;
+  font-weight: 650;
+  color: #22304a;
+  transition: color var(--dur-fast) var(--ease);
+}
+.pg-rdoc__toc-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 20px;
+}
+.pg-rdoc__toc-item {
+  position: relative;
+  color: var(--muted);
+  font-size: 24px;
+  line-height: 1.4;
+  transition: color var(--dur-fast) var(--ease);
+}
+.pg-rdoc__toc-item::before {
+  content: "";
+  position: absolute;
+  left: -20px;
+  top: 0.62em;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border);
+  transition: background var(--dur-fast) var(--ease);
+}
+.pg-rdoc__toc-item.is-active {
+  color: var(--accent);
+  font-weight: 600;
+}
+.pg-rdoc__toc-item.is-active::before {
+  background: var(--accent);
+}
+.pg-rdoc__toc-link.is-active {
+  color: var(--accent);
+}
+
+.pg-rdoc__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.pg-rdoc__meta-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 23px;
+  font-weight: 550;
+}
+.pg-rdoc__hint {
+  margin-top: 12px;
+  color: var(--muted-2);
+  font-size: 23px;
+  line-height: 1.45;
+}
+
+/* --------------------------------------------------------------------------
+   窄容器（center+right，内容区约 1064 宽）：目录折到下方
+   -------------------------------------------------------------------------- */
+@container (max-width: 1320px) {
+  .pg-rdoc {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pg-rdoc__side {
+    display: none;
+  }
+  .pg-rdoc__title {
+    font-size: 40px;
+  }
+  .pg-rdoc__doc {
+    font-size: 28px;
+  }
+}

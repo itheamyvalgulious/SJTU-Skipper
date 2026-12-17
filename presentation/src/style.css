@@ -1,0 +1,323 @@
+/* ============================================================
+   SJTU-Skipper 演示 · 全局样式与图层
+   逻辑分辨率 1920×1080，#stage 等比缩放 + 黑边居中。
+   图层顺序：#gl < #ui(20) < #overlay(30) < #cursor(40) < #boot(80)
+   ============================================================ */
+
+:root {
+  --skipper-blue: #1f6feb;
+  --skipper-blue-bright: #3b82f6;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  font-family:
+    "Inter", "SF Pro Text", system-ui, -apple-system, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+
+#stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1920px;
+  height: 1080px;
+  transform: translate(-50%, -50%) scale(1);
+  transform-origin: center center;
+  overflow: hidden;
+  background: #05070a;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 演示态隐藏真实鼠标指针（按 H 切换，见 core/director.ts） */
+#stage.no-os-cursor {
+  cursor: none;
+}
+
+#stage .layer {
+  position: absolute;
+  inset: 0;
+}
+
+#gl {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+#ui {
+  z-index: 20;
+  pointer-events: none;
+}
+
+#overlay {
+  z-index: 30;
+  pointer-events: none;
+}
+
+#cursor {
+  z-index: 40;
+  pointer-events: none;
+}
+
+/* 暗角：只压在 3D 世界层上（比后处理廉价，核显友好） */
+#stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  background: radial-gradient(
+    120% 95% at 50% 46%,
+    rgba(0, 0, 0, 0) 54%,
+    rgba(0, 0, 0, 0.32) 100%
+  );
+}
+
+/* ---------- 启动画面 ---------- */
+
+#boot {
+  position: absolute;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  background: #05070a;
+  transition: opacity 0.5s ease;
+}
+
+#boot.gone {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#boot .boot-logo {
+  font-size: 64px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #edeff2;
+}
+
+#boot .boot-hint {
+  font-size: 26px;
+  letter-spacing: 0.18em;
+  color: #9aa1a9;
+}
+
+/* ---------- 虚拟鼠标（core/cursor.ts） ---------- */
+
+.vcur-effects {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.vcur {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  will-change: transform;
+}
+
+.vcur-inner {
+  transform-origin: 1px 1px;
+  will-change: transform;
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.42));
+}
+
+.vcur-inner svg {
+  display: block;
+  margin: -2.2px 0 0 -4.5px;
+}
+
+.vcur-ripple {
+  position: absolute;
+  width: 46px;
+  height: 46px;
+  margin: -23px 0 0 -23px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.3) 0%,
+    rgba(255, 255, 255, 0) 68%
+  );
+  will-change: transform, opacity;
+}
+
+.vcur-select {
+  position: absolute;
+  background: rgba(31, 111, 235, 0.22);
+  border: 1.5px solid rgba(31, 111, 235, 0.92);
+  border-radius: 3px;
+  will-change: opacity;
+}
+
+/* ---------- 步骤跳转菜单（G） ---------- */
+
+#jump-menu {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+  z-index: 200;
+  width: 380px;
+  max-height: calc(100vh - 36px);
+  overflow: auto;
+  padding: 10px 12px 14px;
+  border-radius: 14px;
+  background: rgba(12, 14, 18, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+  color: #edeff2;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+#jump-menu[hidden] {
+  display: none;
+}
+
+#jump-menu .jm-head {
+  padding: 4px 6px 8px;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  opacity: 0.75;
+}
+
+#jump-menu .jm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#jump-menu .jm-item {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+#jump-menu .jm-item:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+#jump-menu .jm-item.current {
+  background: rgba(31, 111, 235, 0.25);
+  outline: 1px solid rgba(31, 111, 235, 0.65);
+}
+
+#jump-menu .jm-num {
+  width: 2.2em;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+#jump-menu .jm-title {
+  flex: 1;
+}
+
+#jump-menu .jm-id {
+  opacity: 0.55;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* ---------- 调试面板（D） ---------- */
+
+#debug-overlay {
+  position: fixed;
+  left: 14px;
+  bottom: 12px;
+  z-index: 200;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #d8ffe3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  pointer-events: none;
+}
+
+#debug-overlay[hidden] {
+  display: none;
+}
+
+/* ---------- 占位步骤（src/steps/index.ts，后续将被真实步骤替换） ---------- */
+
+#overlay .ph {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+  color: #eef1f5;
+}
+
+#overlay .ph-index {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.5em;
+  opacity: 0.6;
+}
+
+#overlay .ph-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 30px;
+  letter-spacing: 0.08em;
+  color: #6ea8fe;
+}
+
+#overlay .ph-title {
+  font-size: 84px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-shadow: 0 8px 40px rgba(0, 0, 0, 0.45);
+}
+
+#overlay .ph-hint {
+  margin-top: 28px;
+  font-size: 24px;
+  letter-spacing: 0.08em;
+  opacity: 0.5;
+}
+
+/* ---------- 崩溃提示 ---------- */
+
+.fatal-error {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px;
+  background: #05070a;
+  color: #e8eaed;
+  font: 28px/1.6 system-ui, sans-serif;
+  text-align: center;
+}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>SJTU-Skipper · steps-ui 自测</title>
+  </head>
+  <body>
+    <!--
+      临时入口（steps-ui worker 自测用）：只装配 uiStepsA + uiStepsB，
+      结构与 index.html 一致，底层复用 core 的 Director / Stage / Cursor。
+    -->
+    <div id="stage" data-step="">
+      <canvas id="gl"></canvas>
+      <div id="ui" class="layer"></div>
+      <div id="overlay" class="layer"></div>
+      <div id="cursor" class="layer"></div>
+      <div id="boot">
+        <div class="boot-logo">SJTU-Skipper</div>
+        <div class="boot-hint">steps-ui 自测加载中…</div>
+      </div>
+    </div>
+    <script type="module" src="/dev/steps-ui.ts"></script>
+  </body>
+</html>

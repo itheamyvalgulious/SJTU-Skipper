@@ -1,0 +1,993 @@
+/* ==========================================================================
+   SJTU-Skipper 演示版 · 共享组件
+   --------------------------------------------------------------------------
+   约定：所有类名以 sk- 开头；尺寸一律使用 tokens.css 的变量；
+   交互按钮统一为全胶囊；状态胶囊只此一种实现。
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   按钮
+   -------------------------------------------------------------------------- */
+.sk-btn {
+  --btn-bg: var(--surface);
+  --btn-fg: var(--fg);
+  --btn-border: transparent;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: var(--control-h);
+  padding: 0 32px;
+  border: 2px solid var(--btn-border);
+  border-radius: var(--radius-pill);
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  font-family: var(--font-sans);
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transform: translateZ(0);
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-base) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.sk-btn:hover {
+  transform: translateY(-1px);
+}
+
+.sk-btn:active,
+.sk-btn.is-pressed {
+  transform: translateY(0) scale(0.965);
+}
+
+.sk-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 6px var(--focus-ring);
+}
+
+.sk-btn:disabled,
+.sk-btn.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.sk-btn__icon {
+  display: inline-flex;
+  width: 1.12em;
+  height: 1.12em;
+  flex: 0 0 auto;
+}
+.sk-btn__icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* 主按钮：品牌蓝，白字 */
+.sk-btn--primary {
+  --btn-bg: linear-gradient(180deg, #1a6fe4 0%, #0b57d0 100%);
+  --btn-fg: var(--on-accent);
+  box-shadow: 0 8px 22px rgb(11 87 208 / 26%);
+}
+.sk-btn--primary:hover {
+  --btn-bg: linear-gradient(180deg, #1f7aef 0%, #0a4fbb 100%);
+  box-shadow: 0 12px 28px rgb(11 87 208 / 32%);
+}
+
+/* 次按钮：浅灰底，深色字 */
+.sk-btn--secondary {
+  --btn-bg: var(--layer-2);
+  --btn-fg: var(--selected-text);
+}
+.sk-btn--secondary:hover {
+  --btn-bg: var(--layer-3);
+}
+
+/* 描边按钮：白底蓝边蓝字（真实界面“打开课次”） */
+.sk-btn--outline {
+  --btn-bg: var(--surface);
+  --btn-fg: var(--accent);
+  --btn-border: var(--accent);
+}
+.sk-btn--outline:hover {
+  --btn-bg: var(--accent-soft-3);
+  box-shadow: 0 6px 16px rgb(11 87 208 / 12%);
+}
+
+/* 危险按钮：白底红边红字 */
+.sk-btn--danger {
+  --btn-bg: var(--surface);
+  --btn-fg: var(--error);
+  --btn-border: var(--error-line);
+}
+.sk-btn--danger:hover {
+  --btn-bg: var(--error-soft);
+  --btn-border: var(--error);
+}
+
+/* 实心危险（删除笔记）：红底白字 */
+.sk-btn--danger-solid {
+  --btn-bg: linear-gradient(180deg, #d93830 0%, #b3261e 100%);
+  --btn-fg: #fff;
+  box-shadow: 0 8px 20px rgb(179 38 30 / 24%);
+}
+.sk-btn--danger-solid:hover {
+  --btn-bg: linear-gradient(180deg, #e0463d 0%, #c5221f 100%);
+}
+
+/* 文本按钮 */
+.sk-btn--text {
+  height: auto;
+  padding: 4px 8px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+  font-size: 27px;
+}
+.sk-btn--text:hover {
+  background: var(--hover);
+  transform: none;
+}
+
+/* 尺寸 */
+.sk-btn--sm {
+  height: var(--control-h-sm);
+  padding: 0 22px;
+  font-size: 24px;
+  gap: 8px;
+}
+.sk-btn--lg {
+  height: var(--control-h-lg);
+  padding: 0 40px;
+  font-size: 30px;
+  gap: 14px;
+}
+.sk-btn--icon {
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 0;
+}
+.sk-btn--icon.sk-btn--sm {
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+}
+
+/* 忙碌转圈 */
+.sk-btn.is-busy .sk-btn__icon svg {
+  animation: sk-spin 1s linear infinite;
+}
+.sk-btn.is-busy {
+  pointer-events: none;
+}
+
+/* 纯图标圆钮（顶栏 / 卡头） */
+.sk-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.sk-icon-btn svg {
+  width: 30px;
+  height: 30px;
+}
+.sk-icon-btn:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+.sk-icon-btn:active,
+.sk-icon-btn.is-pressed {
+  transform: scale(0.9);
+}
+.sk-icon-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 5px var(--focus-ring);
+}
+.sk-icon-btn--sm {
+  width: 44px;
+  height: 44px;
+}
+.sk-icon-btn--sm svg {
+  width: 24px;
+  height: 24px;
+}
+
+/* --------------------------------------------------------------------------
+   状态胶囊
+   -------------------------------------------------------------------------- */
+.sk-status {
+  --st-fg: var(--muted);
+  --st-bg: var(--layer-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 20px;
+  border-radius: var(--radius-pill);
+  background: var(--st-bg);
+  color: var(--st-fg);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.sk-status__dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+.sk-status--running {
+  --st-fg: var(--accent);
+  --st-bg: var(--accent-soft);
+}
+.sk-status--running .sk-status__dot {
+  animation: sk-pulse 1.6s var(--ease-in-out) infinite;
+}
+
+.sk-status--done {
+  --st-fg: var(--success);
+  --st-bg: var(--success-soft);
+}
+.sk-status--warn {
+  --st-fg: var(--warning);
+  --st-bg: var(--warning-soft);
+}
+.sk-status--error {
+  --st-fg: var(--error);
+  --st-bg: var(--error-soft);
+}
+.sk-status--idle {
+  --st-fg: var(--muted);
+  --st-bg: var(--layer-2);
+}
+.sk-status--live {
+  --st-fg: var(--live);
+  --st-bg: var(--live-soft);
+}
+.sk-status--live .sk-status__dot {
+  animation: sk-pulse 1.2s var(--ease-in-out) infinite;
+}
+.sk-status--plain {
+  height: auto;
+  padding: 0;
+  background: transparent;
+  font-size: 24px;
+}
+
+/* 小徽章 */
+.sk-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--selected-text);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.sk-badge--muted {
+  background: var(--layer-2);
+  color: var(--muted);
+}
+.sk-badge--success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.sk-badge--warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.sk-badge--outline {
+  background: transparent;
+  border: 1.5px solid var(--border);
+  color: var(--muted);
+}
+
+/* --------------------------------------------------------------------------
+   页签
+   -------------------------------------------------------------------------- */
+.sk-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 36px;
+  min-height: 68px;
+}
+
+.sk-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: var(--fs-tab);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease);
+}
+.sk-tab::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  border-radius: 4px 4px 0 0;
+  background: var(--accent);
+  transform: scaleX(0);
+  transform-origin: center bottom;
+  transition: transform var(--dur-base) var(--ease);
+}
+.sk-tab:hover {
+  color: var(--accent);
+}
+.sk-tab.is-active {
+  color: var(--accent);
+}
+.sk-tab.is-active::after {
+  transform: scaleX(1);
+}
+.sk-tab__close {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.sk-tab__close svg {
+  width: 20px;
+  height: 20px;
+}
+.sk-tab:hover .sk-tab__close,
+.sk-tab.is-active .sk-tab__close {
+  opacity: 1;
+}
+.sk-tab__close:hover {
+  background: var(--hover-strong);
+}
+
+/* 胶囊页签（右面板“课次 / 笔记”） */
+.sk-tabs--pill {
+  gap: 12px;
+  min-height: 0;
+}
+.sk-tabs--pill .sk-tab {
+  height: 58px;
+  padding: 0 26px;
+  border-radius: var(--radius-pill);
+  font-size: 27px;
+}
+.sk-tabs--pill .sk-tab::after {
+  display: none;
+}
+.sk-tabs--pill .sk-tab.is-active {
+  background: var(--accent-soft);
+  color: var(--selected-text);
+}
+.sk-tabs--pill .sk-tab:hover {
+  background: var(--hover);
+}
+
+/* --------------------------------------------------------------------------
+   卡片 / 面板
+   -------------------------------------------------------------------------- */
+.sk-card {
+  position: relative;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  padding: 28px;
+}
+.sk-card--flush {
+  padding: 0;
+  overflow: hidden;
+}
+.sk-card--soft {
+  background: var(--surface-subtle);
+  box-shadow: none;
+}
+.sk-card--raised {
+  box-shadow: var(--shadow-lg);
+}
+.sk-card--accent {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--border-subtle));
+  box-shadow:
+    0 1px 3px rgb(15 23 42 / 8%),
+    0 12px 34px rgb(11 87 208 / 10%);
+}
+
+.sk-card__head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 52px;
+}
+.sk-card__title {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--fs-title);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+.sk-card__sub {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.35;
+}
+.sk-card__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+}
+.sk-card__body {
+  margin-top: 20px;
+}
+.sk-card__footer {
+  margin-top: 24px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sk-card__divider {
+  height: 1px;
+  margin: 24px 0;
+  background: var(--border-subtle);
+}
+
+/* 卡片上的装饰性渐变描边（顶部 3px） */
+.sk-card--brandline::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--brand-gradient-h);
+  opacity: 0.9;
+}
+
+/* --------------------------------------------------------------------------
+   进度条（品牌渐变 + 流光）
+   -------------------------------------------------------------------------- */
+.sk-progress {
+  --pg-h: 14px;
+  width: 100%;
+}
+.sk-progress--lg {
+  --pg-h: 20px;
+}
+.sk-progress--sm {
+  --pg-h: 10px;
+}
+.sk-progress__track {
+  position: relative;
+  height: var(--pg-h);
+  border-radius: var(--radius-pill);
+  background: var(--layer-2);
+  overflow: hidden;
+}
+.sk-progress__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0%;
+  border-radius: var(--radius-pill);
+  background: var(--brand-gradient-h);
+  box-shadow: 0 0 12px rgb(26 115 232 / 30%);
+  transition: width var(--dur-base) var(--ease);
+  will-change: width;
+}
+.sk-progress__fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--brand-sheen);
+  background-size: 220% 100%;
+  animation: sk-sheen 2.8s var(--ease-in-out) infinite;
+  opacity: 0.9;
+}
+.sk-progress--still .sk-progress__fill::after,
+.sk-progress--done .sk-progress__fill::after {
+  animation: none;
+  opacity: 0;
+}
+.sk-progress--idle .sk-progress__fill {
+  background: var(--muted-2);
+  box-shadow: none;
+}
+.sk-progress--slim .sk-progress__track {
+  background: var(--layer-2);
+}
+
+/* 行：标签 ————————— 数值 */
+.sk-progress-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 8px 24px;
+}
+.sk-progress-row__label {
+  color: var(--fg);
+  font-size: var(--fs-progress);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.sk-progress-row__value {
+  color: var(--muted);
+  font-size: var(--fs-progress);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  text-align: right;
+  white-space: nowrap;
+}
+.sk-progress-row__value b {
+  color: var(--fg);
+  font-weight: 600;
+}
+.sk-progress-row__bar {
+  grid-column: 1 / -1;
+  margin-top: 10px;
+}
+
+/* 不确定进度 */
+.sk-progress--indeterminate .sk-progress__fill {
+  width: 34% !important;
+  animation: sk-indeterminate 1.6s var(--ease-in-out) infinite;
+}
+
+/* --------------------------------------------------------------------------
+   开关
+   -------------------------------------------------------------------------- */
+.sk-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 104px;
+  height: 56px;
+  padding: 5px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--layer-3);
+  cursor: pointer;
+  transition: background var(--dur-base) var(--ease);
+}
+.sk-switch__thumb {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(15 23 42 / 22%);
+  transform: translateX(0);
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    width var(--dur-fast) var(--ease);
+}
+.sk-switch.is-on {
+  background: var(--accent);
+}
+.sk-switch.is-on .sk-switch__thumb {
+  transform: translateX(48px);
+}
+.sk-switch:active .sk-switch__thumb {
+  width: 54px;
+}
+.sk-switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 6px var(--focus-ring);
+}
+
+/* --------------------------------------------------------------------------
+   下拉 / 输入框
+   -------------------------------------------------------------------------- */
+.sk-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  height: 64px;
+  min-width: 200px;
+  padding: 0 52px 0 26px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 26px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+.sk-select:hover {
+  border-color: var(--border-strong);
+  background: var(--accent-soft-3);
+}
+.sk-select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 5px var(--focus-ring);
+}
+.sk-select::after {
+  content: "";
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-right: 2.6px solid var(--muted);
+  border-bottom: 2.6px solid var(--muted);
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+.sk-select--block {
+  display: flex;
+  width: 100%;
+}
+.sk-select--sm {
+  height: 52px;
+  font-size: 23px;
+  padding-left: 20px;
+}
+.sk-select--open::after {
+  transform: translateY(-30%) rotate(-135deg);
+}
+
+.sk-input {
+  width: 100%;
+  height: 64px;
+  padding: 0 26px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 27px;
+  line-height: 1.4;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.sk-input::placeholder,
+.sk-textarea::placeholder {
+  color: var(--muted-2);
+}
+.sk-input:focus,
+.sk-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 5px var(--focus-ring);
+}
+.sk-textarea {
+  width: 100%;
+  min-height: 148px;
+  padding: 20px 26px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 26px;
+  line-height: 1.6;
+  resize: none;
+}
+
+/* 下拉菜单浮层（可选，用于演示展开态） */
+.sk-menu {
+  min-width: 300px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+}
+.sk-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 62px;
+  padding: 0 18px;
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  font-size: 26px;
+  cursor: pointer;
+}
+.sk-menu__item:hover {
+  background: var(--hover);
+}
+.sk-menu__item.is-selected {
+  background: var(--accent-soft);
+  color: var(--selected-text);
+  font-weight: 600;
+}
+.sk-menu__item svg {
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+}
+.sk-menu__divider {
+  height: 1px;
+  margin: 10px 8px;
+  background: var(--border-subtle);
+}
+
+/* --------------------------------------------------------------------------
+   键值行 / 列表
+   -------------------------------------------------------------------------- */
+.sk-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 46px;
+  font-size: 26px;
+}
+.sk-kv__k {
+  color: var(--muted);
+}
+.sk-kv__v {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: right;
+}
+
+.sk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sk-list-item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 60px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  font-size: 26px;
+  color: var(--fg);
+}
+.sk-list-item:hover {
+  background: var(--hover);
+}
+.sk-list-item.is-active {
+  background: var(--accent-soft);
+  color: var(--selected-text);
+  font-weight: 600;
+}
+
+/* --------------------------------------------------------------------------
+   空态
+   -------------------------------------------------------------------------- */
+.sk-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 64px 32px;
+  color: var(--muted);
+  text-align: center;
+}
+.sk-empty__icon {
+  display: flex;
+  width: 96px;
+  height: 96px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--accent-soft-2);
+  color: var(--accent);
+}
+.sk-empty__icon svg {
+  width: 48px;
+  height: 48px;
+}
+.sk-empty__title {
+  color: var(--fg);
+  font-size: var(--fs-title);
+  font-weight: 600;
+}
+.sk-empty__desc {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+/* --------------------------------------------------------------------------
+   头像 / 圆点 / 分隔 / 滚动条 / 加载
+   -------------------------------------------------------------------------- */
+.sk-avatar {
+  display: inline-flex;
+  width: 56px;
+  height: 56px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--brand-gradient);
+  color: #fff;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0;
+  flex: 0 0 auto;
+}
+.sk-avatar--sm {
+  width: 40px;
+  height: 40px;
+  font-size: 18px;
+}
+
+.sk-dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted-2);
+  flex: 0 0 auto;
+}
+.sk-dot--live {
+  background: var(--success);
+  box-shadow: 0 0 0 4px rgb(20 108 46 / 14%);
+}
+.sk-dot--running {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgb(11 87 208 / 14%);
+}
+.sk-dot--warn {
+  background: var(--warning);
+}
+.sk-dot--error {
+  background: var(--error);
+}
+
+.sk-divider {
+  height: 1px;
+  border: 0;
+  margin: 0;
+  background: var(--border-subtle);
+}
+.sk-vdivider {
+  width: 1px;
+  align-self: stretch;
+  margin: 14px 0;
+  background: var(--border-subtle);
+}
+
+.sk-spinner {
+  width: 30px;
+  height: 30px;
+  border: 3px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: sk-spin 0.9s linear infinite;
+}
+
+/* 自定义滚动条（WebKit） */
+.sk-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+.sk-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.sk-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sk-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--scrollbar);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.sk-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-hover);
+  background-clip: content-box;
+}
+
+/* 焦点可见性（全局兜底） */
+.sk-focusable:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 6px var(--focus-ring);
+}
+
+/* --------------------------------------------------------------------------
+   动画关键帧
+   -------------------------------------------------------------------------- */
+@keyframes sk-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sk-sheen {
+  0% {
+    background-position: 180% 0;
+  }
+  60%,
+  100% {
+    background-position: -60% 0;
+  }
+}
+
+@keyframes sk-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+@keyframes sk-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(330%);
+  }
+}
+
+@keyframes sk-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sk-progress__fill::after,
+  .sk-status__dot,
+  .sk-spinner,
+  .sk-btn.is-busy .sk-btn__icon svg {
+    animation: none !important;
+  }
+}

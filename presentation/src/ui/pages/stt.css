@@ -1,0 +1,378 @@
+/* ==========================================================================
+   本地算力 / STT 页：无底框电影感 HUD（悬浮在 3D 主板画面上）
+   - 透明底、无卡片边框/玻璃弹窗
+   - 大数字 + 极细冰蓝分割线 + 克制 text-shadow
+   ========================================================================== */
+.pg-stt {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 64px 110px;
+  font-family: var(--font-sans);
+}
+
+/* --- 主题变量 ------------------------------------------------------------ */
+.pg-stt[data-theme="dark"] {
+  --st-fg: #f4f8ff;
+  --st-value: #f7fbff;
+  --st-fg-dim: #c4d4ea;
+  --st-fg-faint: #90a5c0;
+  --st-line: rgb(138 180 255 / 36%);
+  --st-line-soft: rgb(138 180 255 / 16%);
+  --st-accent: #8ab4ff;
+  --st-accent-strong: #5c95ff;
+  --st-bar-track: rgb(170 205 255 / 15%);
+  --st-ref: rgb(208 228 255 / 70%);
+  --st-shadow: 0 2px 14px rgb(0 4 10 / 82%), 0 0 28px rgb(4 12 26 / 62%);
+  --st-glow: 0 0 32px rgb(79 141 251 / 52%), 0 2px 20px rgb(0 0 0 / 72%);
+  color: var(--st-fg);
+  text-shadow: var(--st-shadow);
+}
+
+.pg-stt[data-theme="light"] {
+  --st-fg: var(--fg);
+  --st-value: var(--fg);
+  --st-fg-dim: var(--muted);
+  --st-fg-faint: var(--muted-2);
+  --st-line: color-mix(in srgb, var(--accent) 26%, var(--border));
+  --st-line-soft: var(--border-subtle);
+  --st-accent: var(--accent);
+  --st-accent-strong: var(--accent);
+  --st-bar-track: var(--layer-2);
+  --st-ref: var(--muted-2);
+  --st-shadow: none;
+  --st-glow: none;
+  color: var(--st-fg);
+  text-shadow: none;
+}
+
+/* --- 透明容器 ------------------------------------------------------------ */
+.pg-stt__card {
+  position: relative;
+  width: 100%;
+  max-width: 1560px;
+  display: flex;
+  flex-direction: column;
+  gap: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  overflow: visible;
+}
+
+/* --- 头部 ---------------------------------------------------------------- */
+.pg-stt__head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pg-stt__headline {
+  display: flex;
+  align-items: baseline;
+  gap: 22px;
+}
+.pg-stt__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--st-accent);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.pg-stt__title {
+  margin: 0;
+  font-size: 60px;
+  font-weight: 650;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  color: var(--st-fg);
+}
+.pg-stt__lead {
+  margin: 4px 0 0;
+  max-width: 1120px;
+  color: var(--st-fg-dim);
+  font-size: 27px;
+  line-height: 1.45;
+}
+.pg-stt__leadnote {
+  margin: 0;
+  color: var(--st-fg-faint);
+  font-size: 20px;
+  letter-spacing: 0.01em;
+}
+
+/* --- 核心大数字 ---------------------------------------------------------- */
+.pg-stt__hero {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+}
+.pg-stt__stat {
+  position: relative;
+  padding: 4px 36px 6px;
+  border-left: 1px solid var(--st-line);
+}
+.pg-stt__stat:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.pg-stt__stat-value {
+  font-size: 86px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.035em;
+  color: var(--st-value);
+  text-shadow: var(--st-glow);
+}
+.pg-stt__stat-value--accent {
+  color: var(--st-accent);
+  text-shadow: 0 0 34px rgb(92 149 255 / 68%), 0 2px 20px rgb(0 0 0 / 70%);
+}
+.pg-stt[data-theme="light"] .pg-stt__stat-value--accent {
+  color: var(--accent);
+  text-shadow: none;
+}
+.pg-stt__stat-label {
+  margin-top: 10px;
+  color: var(--st-fg-dim);
+  font-size: 23px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+/* --- 下半区：三次测量全宽放大（上）+ 双栏 GPU 对比条（下） ---------------- */
+.pg-stt__body {
+  display: flex;
+  flex-direction: column;
+  gap: 34px;
+}
+
+/* 三次测量：放大字号、纯白表头、仅在数据表格下方加半透明深色底板 */
+.pg-stt__table {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.pg-stt__table-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 0 0 12px;
+}
+.pg-stt__table-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 34px;
+  font-weight: 700;
+  color: #ffffff;
+}
+.pg-stt__table-title svg {
+  color: var(--st-accent);
+}
+.pg-stt__table-grid {
+  padding: 8px 26px 10px;
+  border-radius: 16px;
+  border: 1px solid rgb(138 180 255 / 22%);
+  background: rgb(5 11 22 / 58%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.pg-stt[data-theme="light"] .pg-stt__table-grid {
+  background: var(--surface);
+  border-color: var(--border-subtle);
+  backdrop-filter: none;
+}
+.pg-stt__thead,
+.pg-stt__tr {
+  display: grid;
+  grid-template-columns: 0.85fr 1.05fr 1.15fr 1.15fr 1.1fr;
+  gap: 16px;
+  align-items: center;
+  padding: 0 4px;
+}
+.pg-stt__thead {
+  height: 54px;
+  border-bottom: 1px solid var(--st-line);
+  color: #ffffff;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+}
+.pg-stt[data-theme="light"] .pg-stt__thead {
+  color: var(--fg);
+}
+.pg-stt__tr {
+  height: 60px;
+  border-bottom: 1px solid var(--st-line-soft);
+  font-size: 28px;
+  color: #e6f0ff;
+}
+.pg-stt[data-theme="light"] .pg-stt__tr {
+  color: var(--fg);
+}
+.pg-stt__tr:last-child {
+  border-bottom: 0;
+}
+.pg-stt__td--name {
+  color: #ffffff;
+  font-weight: 650;
+}
+.pg-stt[data-theme="light"] .pg-stt__td--name {
+  color: var(--fg);
+}
+.pg-stt__td--strong {
+  color: var(--st-accent);
+  font-weight: 700;
+}
+
+/* GPU 对比条：挪到表格下方，左 GTX 1650、右 RTX 4080 SUPER */
+.pg-stt__gpus {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pg-stt__gpu-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 18px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--st-line);
+}
+.pg-stt__gpu-title {
+  font-size: 32px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--st-fg);
+}
+.pg-stt__gpu-head-note {
+  color: var(--st-fg-dim);
+  font-size: 20px;
+  letter-spacing: 0.08em;
+}
+.pg-stt__gpu-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 64px;
+  align-items: start;
+}
+.pg-stt__gpu {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.pg-stt__gpu-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pg-stt__gpu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--st-accent);
+}
+.pg-stt__gpu-name {
+  font-size: 30px;
+  font-weight: 650;
+  color: var(--st-fg);
+}
+.pg-stt__gpu-multiple {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-left: auto;
+}
+.pg-stt__gpu-value {
+  font-size: 52px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--st-value);
+  text-shadow: var(--st-glow);
+}
+.pg-stt__gpu--fast .pg-stt__gpu-value {
+  color: var(--st-accent);
+  text-shadow: 0 0 24px rgb(92 149 255 / 55%), 0 2px 18px rgb(0 0 0 / 68%);
+}
+.pg-stt[data-theme="light"] .pg-stt__gpu--fast .pg-stt__gpu-value {
+  color: var(--accent);
+  text-shadow: none;
+}
+.pg-stt__gpu-unit {
+  color: var(--st-fg-dim);
+  font-size: 22px;
+}
+.pg-stt__gpu-caption {
+  color: var(--st-fg-dim);
+  font-size: 22px;
+}
+.pg-stt__gpu-bar {
+  position: relative;
+  height: 14px;
+  margin: 6px 0 0;
+  border-radius: var(--radius-pill);
+  background: var(--st-bar-track);
+  overflow: hidden;
+}
+.pg-stt__gpu-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, #2f6fd0, #8ab4ff);
+  box-shadow: 0 0 18px rgb(79 141 251 / 62%);
+}
+.pg-stt__gpu-fill--slow {
+  background: linear-gradient(90deg, #7e8ea6, #c5cfde);
+  box-shadow: none;
+}
+.pg-stt__gpu-ref {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 1px;
+  background: var(--st-ref);
+  opacity: 0.85;
+}
+.pg-stt__gpu-ref-label {
+  position: absolute;
+  left: 8px;
+  bottom: -23px;
+  color: var(--st-fg-faint);
+  font-size: 17px;
+  white-space: nowrap;
+  text-shadow: var(--st-shadow);
+}
+.pg-stt__gpu-note {
+  color: var(--st-fg-faint);
+  font-size: 19px;
+}
+
+/* 兼容旧结构（若外部仍查询脚注类名，不渲染新内容） */
+.pg-stt__foot,
+.pg-stt__conclusion,
+.pg-stt__vramnote {
+  display: none;
+}

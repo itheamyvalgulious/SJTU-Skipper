@@ -1,0 +1,50 @@
+{
+  "class_id": "93331-20261209-0755",
+  "course": "数学分析（荣誉）III",
+  "label": "12-09 07:55-09:45",
+  "duration_seconds": 6593.522,
+  "chunks": [
+    {
+      "index": 0,
+      "start": 0.0,
+      "end": 600.0,
+      "context_start": 0,
+      "start_hms": "0:00:00",
+      "end_hms": "0:10:00"
+    },
+    {
+      "index": 1,
+      "start": 600.0,
+      "end": 1200.0,
+      "context_start": 540.0,
+      "start_hms": "0:10:00",
+      "end_hms": "0:20:00"
+    },
+    {
+      "index": 2,
+      "start": 1200.0,
+      "end": 1800.0,
+      "context_start": 1140.0,
+      "start_hms": "0:20:00",
+      "end_hms": "0:30:00"
+    }
+  ],
+  "files": {
+    "note_knowledge.md": "完整笔记·知识（终稿，27.2 KB）",
+    "note_gossip.md": "完整笔记·闲话与分享（2.3 KB）",
+    "note_notice.md": "完整笔记·通知（0.4 KB）",
+    "draft_knowledge.md": "第二阶段初稿（14.1 KB）",
+    "outline.md / outline.json": "四分类大纲：15 个知识块，每块带来源时间范围",
+    "supplements.json": "主动补充说明 7 项（锚定正文段落的 fill 块）",
+    "assessments.json": "自测/变式题（missing_step 等分类）",
+    "review_report.json": "独立审阅报告：passed=false，P1 缺陷 1 处、P2 1 处",
+    "chunks/0000..0002/": "前 3 段分段笔记（knowledge/gossip/notice），600s 一段",
+    "chunk_note_knowledge.md": "第一阶段全部分段笔记合并稿（70.4 KB，未审阅）",
+    "qa-substitute-teaching-98447-20261207.jsonl": "替代品：另一门课（初等数论 12-07）的交互式教学对话；本项目未找到 ask/qa.json 划词问答落盘记录"
+  },
+  "missing": [
+    "划词问答记录（phases/ask/qa.json）在 data/ 中不存在",
+    "概要版 note_summary 未单独落盘，最接近的是 outline.md"
+  ],
+  "tikz_graphs": "phases/note/tikz-graphs 目录为空（无导出 SVG）"
+}

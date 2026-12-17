@@ -1,0 +1,669 @@
+/* ==========================================================================
+   任务队列 + 执行日志
+   ========================================================================== */
+
+.ql {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--fg);
+}
+
+.ql__head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+.ql__titlewrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ql__title {
+  margin: 0;
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.022em;
+}
+.ql__sub {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 21px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ql__headright {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+.ql__headright .sk-status {
+  height: 42px;
+  font-size: 21px;
+  padding: 0 16px;
+}
+
+/* 资源池 */
+.ql__pool {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-areas:
+    "label value meta"
+    "bar bar bar";
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 16px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.ql__pool__label {
+  grid-area: label;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 20px;
+  white-space: nowrap;
+}
+.ql__pool__label svg {
+  width: 22px;
+  height: 22px;
+  color: var(--accent);
+}
+.ql__pool__value {
+  grid-area: value;
+  min-width: 0;
+  color: var(--fg);
+  font-size: 20px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ql__pool__bar {
+  grid-area: bar;
+  width: 100%;
+  max-width: 640px;
+  min-width: 0;
+  justify-self: start;
+}
+.ql__pool__meta {
+  grid-area: meta;
+  min-width: 0;
+  justify-self: end;
+  overflow: hidden;
+  color: var(--muted-2);
+  font-size: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 主体：队列 + 日志 */
+.ql__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ql__queue {
+  flex: 1.18 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 3px;
+}
+
+/* Phase */
+.ql-phase {
+  flex: 0 0 auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+  overflow: hidden;
+}
+.ql-phase__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 18px;
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcff 100%);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ql-phase__dot {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.ql-phase[data-status='running'] .ql-phase__dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgb(11 87 208 / 12%);
+  animation: sk-pulse 1.7s var(--ease-in-out) infinite;
+}
+.ql-phase[data-status='done'] .ql-phase__dot {
+  background: var(--success);
+}
+.ql-phase[data-status='error'] .ql-phase__dot {
+  background: var(--error);
+}
+.ql-phase__title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.ql-phase__sub {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 18px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ql-phase__state {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ql-phase[data-status='running'] .ql-phase__state {
+  color: var(--accent);
+}
+.ql-phase[data-status='done'] .ql-phase__state {
+  color: var(--success);
+}
+.ql-phase[data-status='error'] .ql-phase__state {
+  color: var(--error);
+}
+.ql-phase__groups {
+  padding: 4px 8px 8px;
+}
+.ql-phase.is-collapsed .ql-phase__groups {
+  display: none;
+}
+.ql-phase.is-collapsed .ql-phase__head {
+  border-bottom: 0;
+}
+
+/* StepGroup */
+.ql-group {
+  border-radius: 14px;
+  margin-top: 2px;
+}
+.ql-group__head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.ql-group__head:hover {
+  background: var(--hover);
+}
+.ql-group__caret {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--muted);
+  transition: transform 240ms var(--ease);
+}
+.ql-group.is-open .ql-group__caret {
+  transform: rotate(90deg);
+}
+.ql-group__title {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.ql-group__meta {
+  color: var(--muted);
+  font-size: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ql-group__pct {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ql-group[data-status='running'] .ql-group__pct {
+  color: var(--accent);
+}
+.ql-group[data-status='done'] .ql-group__pct {
+  color: var(--success);
+}
+.ql-group[data-status='error'] .ql-group__pct {
+  color: var(--error);
+}
+.ql-group__track {
+  height: 6px;
+  margin: 0 10px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--layer-2);
+  overflow: hidden;
+}
+.ql-group__fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--brand-gradient-h);
+  transition: width 380ms var(--ease);
+}
+.ql-group[data-status='done'] .ql-group__fill {
+  background: var(--brand-gradient-h);
+  opacity: 0.55;
+}
+.ql-group[data-status='idle'] .ql-group__fill {
+  background: var(--muted-2);
+}
+
+.ql-steps {
+  display: none;
+  padding: 2px 0 5px;
+}
+.ql-group.is-open .ql-steps {
+  display: block;
+}
+
+/* Step */
+.ql-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 20px;
+  transition: background var(--dur-fast) var(--ease);
+}
+.ql-step:hover {
+  background: var(--hover);
+}
+.ql-step__dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.ql-step[data-status='done'] .ql-step__dot {
+  background: var(--success);
+}
+.ql-step[data-status='running'] .ql-step__dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px rgb(11 87 208 / 12%);
+  animation: sk-pulse 1.6s var(--ease-in-out) infinite;
+}
+.ql-step[data-status='queued'] .ql-step__dot {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.ql-step[data-status='warn'] .ql-step__dot {
+  background: var(--warning);
+}
+.ql-step[data-status='error'] .ql-step__dot {
+  background: var(--error);
+}
+.ql-step__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--fg);
+  font-size: 20px;
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ql-step__range {
+  flex: 0 0 auto;
+  color: var(--muted-2);
+  font-size: 17px;
+  white-space: nowrap;
+}
+.ql-step__bar {
+  width: 116px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-pill);
+  background: var(--layer-2);
+  overflow: hidden;
+}
+.ql-step__bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--brand-gradient-h);
+  transition: width 380ms var(--ease);
+}
+.ql-step[data-status='done'] .ql-step__bar i {
+  background: var(--success);
+}
+.ql-step[data-status='idle'] .ql-step__bar i {
+  background: var(--muted-2);
+}
+.ql-step__duration {
+  width: 58px;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 18px;
+  text-align: right;
+  white-space: nowrap;
+}
+.ql-step__status {
+  width: 72px;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 17px;
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+.ql-step[data-status='running'] .ql-step__status {
+  color: var(--accent);
+}
+.ql-step[data-status='done'] .ql-step__status {
+  color: var(--success);
+}
+.ql-step[data-status='warn'] .ql-step__status {
+  color: var(--warning);
+}
+.ql-step[data-status='error'] .ql-step__status {
+  color: var(--error);
+}
+
+/* 日志 */
+.ql__logwrap {
+  flex: 0.82 1 0;
+  min-width: 0;
+  min-height: 190px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+}
+.ql__loghead {
+  flex: 0 0 auto;
+  height: 50px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--muted);
+  font-size: 18px;
+}
+.ql__logtitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg);
+  font-size: 21px;
+  font-weight: 600;
+}
+.ql__logtitle svg {
+  width: 21px;
+  height: 21px;
+  color: var(--accent);
+}
+.ql__loglive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--success);
+  font-size: 17px;
+}
+.ql__loglive i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  animation: sk-pulse 1.5s var(--ease-in-out) infinite;
+}
+.ql--done .ql__loglive {
+  color: var(--muted);
+}
+.ql--done .ql__loglive i {
+  background: var(--muted-2);
+  animation: none;
+}
+.ql__logcount {
+  margin-left: auto;
+  color: var(--muted-2);
+  font-size: 17px;
+  white-space: nowrap;
+}
+
+.ql-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 16px 16px;
+  background: #f8fafd;
+}
+.ql-line {
+  display: grid;
+  grid-template-columns: 88px 54px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 6px 2px;
+  border-bottom: 1px solid rgb(15 23 42 / 4%);
+}
+.ql-line:last-child {
+  border-bottom: 0;
+}
+.ql-line__time {
+  color: var(--muted-2);
+  font-size: 17px;
+  line-height: 1.65;
+  padding-top: 1px;
+  white-space: nowrap;
+}
+.ql-line__level {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  margin-top: 2px;
+  border-radius: 7px;
+  background: var(--layer-2);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+.ql-line[data-level='ok'] .ql-line__level {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.ql-line[data-level='warn'] .ql-line__level {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.ql-line[data-level='error'] .ql-line__level {
+  background: var(--error-soft);
+  color: var(--error);
+}
+.ql-line[data-level='debug'] .ql-line__level {
+  background: var(--layer-2);
+  color: var(--muted-2);
+}
+.ql-line__text {
+  min-width: 0;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 18px;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+.ql-line[data-level='warn'] .ql-line__text {
+  color: var(--warning);
+}
+.ql-line[data-level='error'] .ql-line__text {
+  color: var(--error);
+}
+.ql-line.is-new {
+  animation: ql-line-in 220ms var(--ease-out) both;
+}
+
+/* 紧凑模式（进度演示右栏） */
+.ql--compact {
+  gap: 10px;
+}
+.ql--compact .ql__queue {
+  flex: 1.3 1 0;
+}
+.ql--compact .ql__logwrap {
+  flex: 0.9 1 0;
+  min-height: 220px;
+}
+.ql--compact .ql__title {
+  font-size: 32px;
+}
+.ql--compact .ql__sub {
+  font-size: 18px;
+}
+.ql--compact .ql__headright .sk-status {
+  height: 38px;
+  font-size: 19px;
+}
+.ql--compact .ql__pool {
+  min-height: 48px;
+  padding: 8px 14px;
+  border-radius: 14px;
+}
+.ql--compact .ql-phase__head {
+  min-height: 42px;
+  padding: 5px 14px;
+}
+.ql--compact .ql-phase__groups {
+  padding: 2px 6px 4px;
+}
+.ql--compact .ql-phase__title {
+  font-size: 22px;
+}
+.ql--compact .ql-phase__sub {
+  display: none;
+}
+.ql--compact .ql-group__head {
+  min-height: 36px;
+  padding: 4px 10px;
+}
+.ql--compact .ql-group__title {
+  font-size: 20px;
+}
+.ql--compact .ql-group__meta {
+  font-size: 16px;
+}
+.ql--compact .ql-step {
+  min-height: 32px;
+  padding: 2px 10px;
+  font-size: 18px;
+}
+.ql--compact .ql-step__name {
+  font-size: 18px;
+}
+.ql--compact .ql-step__range {
+  display: none;
+}
+.ql--compact .ql-step__bar {
+  width: 88px;
+}
+.ql--compact .ql-group__track {
+  height: 5px;
+  margin: 0 10px 4px;
+}
+.ql--compact .ql-step__duration {
+  width: 50px;
+  font-size: 16px;
+}
+.ql--compact .ql-step__status {
+  width: 62px;
+  font-size: 15px;
+}
+.ql--compact .ql__loghead {
+  height: 44px;
+}
+.ql--compact .ql__logtitle {
+  font-size: 19px;
+}
+.ql--compact .ql-line {
+  grid-template-columns: 76px 48px minmax(0, 1fr);
+  gap: 8px;
+  padding: 5px 2px;
+}
+.ql--compact .ql-line__time {
+  font-size: 15px;
+}
+.ql--compact .ql-line__text {
+  font-size: 16px;
+}
+.ql--compact .ql-line__level {
+  height: 21px;
+  font-size: 11px;
+}
+
+@keyframes ql-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ql-line.is-new {
+    animation: none;
+  }
+  .ql-phase__dot,
+  .ql-step__dot,
+  .ql__loglive i {
+    animation: none !important;
+  }
+  .ql-group__fill,
+  .ql-step__bar i {
+    transition: none;
+  }
+}

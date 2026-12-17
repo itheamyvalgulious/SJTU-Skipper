@@ -355,6 +355,8 @@ output_*/
 weights/
 *.mp4
 !docs/assets/*.mp4
+!presentation/public/assets/video/clips/*.mp4
+presentation/assets-raw/
 *.mkv
 *.avi
 *.mov

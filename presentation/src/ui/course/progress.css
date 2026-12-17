@@ -1,0 +1,271 @@
+/* ==========================================================================
+   进度演示：课次页 + 队列日志同屏
+   ========================================================================== */
+
+.pg {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 28px 44px 36px;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 62% 46% at 24% -14%, rgb(11 87 208 / 8%), transparent 70%),
+    radial-gradient(ellipse 46% 40% at 100% -8%, rgb(66 133 244 / 7%), transparent 72%),
+    var(--layer);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  container-type: inline-size;
+}
+
+.pg--flush {
+  padding: 0;
+  background: transparent;
+}
+
+/* 顶部状态条 */
+.pg__topline {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  min-height: 44px;
+}
+
+.pg__live {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+}
+.pg__pulse {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 6px rgb(11 87 208 / 12%);
+  animation: sk-pulse 1.6s var(--ease-in-out) infinite;
+}
+.pg.is-done .pg__pulse {
+  background: var(--success);
+  box-shadow: 0 0 0 6px rgb(20 108 46 / 12%);
+  animation: none;
+}
+.pg__label {
+  color: var(--fg);
+  font-size: 23px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.pg__phase {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pg__phase--done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* 12 段刻度 */
+.pg__ticks {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 10px;
+}
+.pg__tick {
+  width: 26px;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--layer-3);
+  transition:
+    background 320ms var(--ease),
+    box-shadow 320ms var(--ease),
+    transform 320ms var(--ease);
+}
+.pg__tick.is-done {
+  background: var(--brand-gradient-h);
+}
+.pg__tick.is-current {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  animation: pg-tick 1.4s var(--ease-in-out) infinite;
+}
+
+.pg__right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: 0 0 auto;
+}
+.pg__overall {
+  color: var(--muted);
+  font-size: 20px;
+  white-space: nowrap;
+}
+.pg__overall b {
+  margin-left: 5px;
+  color: var(--fg);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.pg.is-done .pg__overall b {
+  color: var(--success);
+}
+.pg__clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 15px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--muted);
+  font-size: 19px;
+  white-space: nowrap;
+}
+.pg__clock b {
+  color: var(--fg);
+  font-size: 20px;
+  font-weight: 600;
+}
+.pg__clockdot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.pg.is-done .pg__clockdot {
+  background: var(--muted-2);
+}
+
+/* 两栏 */
+.pg__grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+  gap: 0;
+  align-items: stretch;
+}
+.pg__left {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-right: 32px;
+}
+.pg__rightcol {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-left: 32px;
+  border-left: 1px solid rgb(15 23 42 / 8%);
+}
+
+/* 左栏课程页微调 */
+.pg__left .cp {
+  gap: 18px;
+}
+.pg__left .cp-kicker {
+  display: none;
+}
+.pg__left .cp-title {
+  font-size: 38px;
+  line-height: 1.2;
+}
+.pg__left .cp-meta {
+  margin-top: 9px;
+  font-size: 21px;
+}
+.pg__left .cp-head__actions {
+  padding-top: 0;
+}
+.pg__left .cp-row {
+  padding: 14px 20px 16px;
+}
+.pg__left .cp-row__label {
+  font-size: 26px;
+}
+.pg__left .cp-row__value {
+  font-size: 22px;
+}
+.pg__left .cp-row__percent {
+  min-width: 70px;
+  font-size: 26px;
+}
+.pg__left .cp-row__icon {
+  width: 34px;
+  height: 34px;
+}
+.pg__left .cp-foot {
+  padding-top: 0;
+}
+
+/* 右栏队列微调 */
+.pg__rightcol .ql {
+  height: 100%;
+}
+
+/* 完成态 */
+.pg.is-done .pg__tick.is-current {
+  animation: none;
+}
+
+@keyframes pg-tick {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@container (max-width: 1560px) {
+  .pg__left .cp-title {
+    font-size: 34px;
+  }
+  .pg__left .cp-row__label {
+    font-size: 24px;
+  }
+  .pg__left .cp-row__value {
+    font-size: 20px;
+  }
+  .pg__tick {
+    width: 20px;
+  }
+  .pg__rightcol {
+    padding-left: 24px;
+  }
+  .pg__left {
+    padding-right: 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg__pulse,
+  .pg__tick.is-current {
+    animation: none;
+  }
+  .pg__tick {
+    transition: none;
+  }
+}

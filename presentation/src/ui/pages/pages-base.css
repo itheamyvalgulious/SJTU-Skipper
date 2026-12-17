@@ -1,0 +1,87 @@
+/* ==========================================================================
+   ui-pages 共用基础样式：图标壳、逐字动画、通用排版工具
+   ========================================================================== */
+
+.pg-ico {
+  display: inline-flex;
+  width: 1em;
+  height: 1em;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  color: currentColor;
+}
+
+.pg-ico svg {
+  width: 100%;
+  height: 100%;
+}
+
+.pg-chars {
+  display: inline-block;
+  white-space: pre;
+}
+
+.pg-chars .pg-ch {
+  display: inline-block;
+  will-change: transform, opacity;
+}
+
+/* 细横线 */
+.pg-hair {
+  height: 1px;
+  border: 0;
+  margin: 0;
+  background: var(--border-subtle);
+}
+
+/* 说明文字 */
+.pg-note {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+.pg-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.pg-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* 品牌渐变文字 */
+.pg-grad {
+  background: var(--brand-text-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.pg-grad--light {
+  background: linear-gradient(115deg, #ffffff, #dbe7ff 45%, #a8c7fa);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* 参考线（图表） */
+.pg-ref-line {
+  position: relative;
+}
+
+.pg-ref-line::before {
+  content: "";
+  position: absolute;
+  inset: -6px auto -6px 0;
+  width: 2px;
+  background: var(--muted-2);
+  opacity: 0.7;
+}

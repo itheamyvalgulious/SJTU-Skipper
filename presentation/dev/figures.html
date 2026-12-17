@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>world/figures — debug</title>
+		<style>
+			html,
+			body {
+				margin: 0;
+				height: 100%;
+				background: #101316;
+				color: #cfd6df;
+				font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+				overflow: hidden;
+			}
+			#app {
+				position: fixed;
+				inset: 0;
+			}
+			canvas {
+				display: block;
+			}
+			#panel {
+				position: fixed;
+				left: 12px;
+				top: 12px;
+				width: 268px;
+				background: rgba(16, 19, 22, 0.86);
+				border: 1px solid #2a2f35;
+				border-radius: 8px;
+				padding: 10px 12px;
+				backdrop-filter: blur(4px);
+			}
+			#panel h1 {
+				font-size: 12px;
+				margin: 0 0 8px;
+				color: #e8ebee;
+				font-weight: 600;
+				letter-spacing: 0.04em;
+			}
+			.row {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 4px;
+				margin-bottom: 6px;
+				align-items: center;
+			}
+			.label {
+				width: 100%;
+				color: #7d8791;
+				font-size: 11px;
+				margin-top: 2px;
+			}
+			button {
+				background: #1c2126;
+				color: #cfd6df;
+				border: 1px solid #333a41;
+				border-radius: 5px;
+				padding: 3px 7px;
+				font: inherit;
+				cursor: pointer;
+			}
+			button:hover {
+				border-color: #4b8bf5;
+			}
+			button.on {
+				background: #0b57d0;
+				border-color: #1a73e8;
+				color: #fff;
+			}
+			input[type='range'] {
+				width: 100%;
+			}
+			#stats {
+				position: fixed;
+				right: 12px;
+				top: 12px;
+				background: rgba(16, 19, 22, 0.86);
+				border: 1px solid #2a2f35;
+				border-radius: 8px;
+				padding: 8px 10px;
+				white-space: pre;
+				color: #9aa1a9;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="app"></div>
+		<div id="panel">
+			<h1>world/figures</h1>
+			<div class="row" id="row-mode"></div>
+			<div class="row" id="row-state"></div>
+			<div class="row" id="row-view"></div>
+			<div class="row" id="row-lod"></div>
+			<div class="label">audio level (voice)</div>
+			<input type="range" id="audio" min="0" max="100" value="0" />
+			<div class="row">
+				<button id="btn-mic">mic</button>
+				<button id="btn-wire">wireframe</button>
+				<button id="btn-grid" class="on">grid</button>
+			</div>
+			<div class="label" id="gen"></div>
+		</div>
+		<div id="stats">loading…</div>
+		<script type="module" src="./figures.ts"></script>
+	</body>
+</html>

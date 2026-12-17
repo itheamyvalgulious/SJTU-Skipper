@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>laptop-internals · dev</title>
+		<link rel="icon" href="/assets/brand/favicon.svg" />
+		<style>
+			html,
+			body {
+				margin: 0;
+				padding: 0;
+				height: 100%;
+				background: #07090c;
+				overflow: hidden;
+				font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+				color: #c8d0d8;
+			}
+			canvas {
+				display: block;
+				width: 100vw;
+				height: 100vh;
+			}
+			#hud {
+				position: fixed;
+				top: 10px;
+				left: 12px;
+				white-space: pre;
+				color: #8fa0b0;
+				letter-spacing: 0.02em;
+				text-shadow: 0 1px 2px #000;
+				pointer-events: none;
+			}
+			#panel {
+				position: fixed;
+				left: 12px;
+				bottom: 12px;
+				display: flex;
+				flex-wrap: wrap;
+				gap: 6px;
+				align-items: center;
+				max-width: 74vw;
+				opacity: 0.6;
+				transition: opacity 0.2s;
+			}
+			#panel:hover {
+				opacity: 1;
+			}
+			#panel button {
+				background: #131a22;
+				color: #9fb0c0;
+				border: 1px solid #263140;
+				border-radius: 4px;
+				padding: 4px 8px;
+				font: inherit;
+				cursor: pointer;
+			}
+			#panel button:hover {
+				background: #0b57d0;
+				border-color: #1a73e8;
+				color: #fff;
+			}
+			#panel .row {
+				display: flex;
+				gap: 6px;
+				align-items: center;
+				width: 100%;
+			}
+			#panel input[type='range'] {
+				width: 200px;
+				accent-color: #1a73e8;
+			}
+		</style>
+	</head>
+	<body>
+		<canvas id="c"></canvas>
+		<div id="hud"></div>
+		<div id="panel"></div>
+		<script type="module" src="./laptop.ts"></script>
+	</body>
+</html>

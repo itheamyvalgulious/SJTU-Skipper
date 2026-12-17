@@ -1,0 +1,28 @@
+/* ui-pages 预览用外框：界面内页面直接挂在真实 ui-shell 里，这里只放全屏页背景 */
+.pv-plain {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #f0f4f9;
+}
+.pv-plain--cover {
+  background: #eef4fc;
+}
+.pv-plain--frame {
+  background:
+    radial-gradient(900px 560px at 50% 0%, rgb(255 255 255 / 70%), transparent 70%),
+    var(--layer);
+}
+.pv-plain--laptop {
+  background:
+    radial-gradient(1200px 700px at 50% 120%, rgb(30 60 110 / 45%), transparent 72%),
+    radial-gradient(900px 520px at 18% -10%, rgb(64 120 220 / 22%), transparent 70%),
+    linear-gradient(168deg, #0a0f18 0%, #101823 46%, #0a0f18 100%);
+}
+.pv-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}

@@ -1,0 +1,534 @@
+/* ==========================================================================
+   课次页 / 进度卡 / 右侧课次·笔记卡
+   ========================================================================== */
+
+.cp {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  color: var(--fg);
+}
+
+/* --------------------------------------------------------------------------
+   页头
+   -------------------------------------------------------------------------- */
+.cp-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+}
+
+.cp-head__main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cp-kicker {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 21px;
+}
+.cp-kicker__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft-3);
+  color: var(--accent);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.cp-kicker__badge svg {
+  width: 19px;
+  height: 19px;
+}
+.cp-kicker__date {
+  letter-spacing: 0.01em;
+}
+
+.cp-title {
+  margin: 0;
+  color: var(--fg);
+  font-size: 42px;
+  font-weight: 600;
+  line-height: 1.22;
+  letter-spacing: -0.022em;
+}
+
+.cp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 23px;
+  line-height: 1.3;
+}
+.cp-meta i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.cp-head__actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  padding-top: 2px;
+}
+.cp-status {
+  height: 46px;
+  padding: 0 18px;
+  font-size: 23px;
+}
+
+/* --------------------------------------------------------------------------
+   进度卡
+   -------------------------------------------------------------------------- */
+.cp-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cp-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 5%);
+}
+
+.cp-row {
+  padding: 16px 22px 18px;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.cp-row:hover {
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.cp-row__head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 38px;
+}
+
+.cp-row__icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--accent-soft-2);
+  color: var(--accent);
+}
+.cp-row__icon svg {
+  width: 22px;
+  height: 22px;
+}
+.cp-row.is-done .cp-row__icon {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.cp-row__label {
+  color: var(--fg);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  white-space: nowrap;
+}
+
+.cp-row__values {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  margin-left: auto;
+  min-width: 0;
+}
+.cp-row__value {
+  color: var(--muted);
+  font-size: 24px;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cp-row__percent {
+  min-width: 78px;
+  color: var(--fg);
+  font-size: 28px;
+  font-weight: 600;
+  text-align: right;
+  letter-spacing: -0.01em;
+}
+
+.cp-row__bar {
+  margin-top: 10px;
+}
+.cp-row__bar .sk-progress__fill {
+  transition: none;
+}
+.cp-row__bar .sk-progress__track {
+  height: 14px;
+}
+
+/* --------------------------------------------------------------------------
+   页脚
+   -------------------------------------------------------------------------- */
+.cp-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-top: 2px;
+}
+.cp-foot__left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cp-foot__hint {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted-2);
+  font-size: 21px;
+  white-space: nowrap;
+}
+.cp-foot__hint svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* --------------------------------------------------------------------------
+   右面板卡片
+   -------------------------------------------------------------------------- */
+.cp-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cp-sidecard__body {
+  padding-top: 14px;
+}
+.cp-sidecard__course {
+  color: var(--fg);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+.cp-sidecard__sub {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1.4;
+}
+.cp-sidecard__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.cp-sidecard__desc {
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1.55;
+}
+.cp-sidecard__divider {
+  height: 1px;
+  margin: 18px 0 12px;
+  background: var(--border-subtle);
+}
+.cp-sidecard__publish {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 21px;
+  line-height: 1.35;
+}
+.cp-sidecard__publish b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.cp-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  color: var(--fg);
+  font-size: 21px;
+  line-height: 1.3;
+  cursor: default;
+}
+.cp-check__box {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1.5px solid var(--border-strong);
+  color: transparent;
+}
+.cp-check__box svg {
+  width: 18px;
+  height: 18px;
+}
+.cp-check__box.is-on {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+/* 处理队列卡 */
+.cp-queue__summary {
+  color: var(--muted);
+  font-size: 17px;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+}
+.cp-sidecard .sk-card__head {
+  flex-wrap: nowrap;
+}
+.cp-sidecard .sk-card__title {
+  white-space: nowrap;
+}
+.cp-queue__item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-left: 14px;
+}
+.cp-queue__bar {
+  position: absolute;
+  left: 0;
+  top: 3px;
+  bottom: 3px;
+  width: 4px;
+  border-radius: 4px;
+  background: var(--brand-gradient);
+}
+.cp-queue__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.cp-queue__main strong {
+  font-size: 23px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cp-queue__sub {
+  color: var(--muted);
+  font-size: 19px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cp-queue__prog {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1.3;
+}
+.cp-queue__main .sk-progress {
+  margin-top: 6px;
+}
+.cp-queue__actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 0;
+  margin-top: -4px;
+  margin-right: -8px;
+}
+.cp-queue__actions .sk-icon-btn {
+  width: 38px;
+  height: 38px;
+}
+.cp-queue__actions svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* --------------------------------------------------------------------------
+   紧凑模式（进度演示左栏）
+   -------------------------------------------------------------------------- */
+.cp--compact {
+  gap: 16px;
+}
+.cp--compact .cp-kicker {
+  display: none;
+}
+.cp--compact .cp-title {
+  font-size: 34px;
+  letter-spacing: -0.02em;
+}
+.cp--compact .cp-meta {
+  margin-top: 8px;
+  font-size: 20px;
+}
+.cp--compact .cp-head__actions {
+  padding-top: 0;
+}
+.cp--compact .cp-status {
+  height: 40px;
+  font-size: 20px;
+  padding: 0 14px;
+}
+.cp--compact .cp-progress {
+  gap: 8px;
+}
+.cp--compact .cp-row {
+  padding: 12px 18px 14px;
+}
+.cp--compact .cp-row__head {
+  min-height: 32px;
+  gap: 12px;
+}
+.cp--compact .cp-row__icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+.cp--compact .cp-row__icon svg {
+  width: 19px;
+  height: 19px;
+}
+.cp--compact .cp-row__label {
+  font-size: 24px;
+}
+.cp--compact .cp-row__value {
+  font-size: 21px;
+}
+.cp--compact .cp-row__percent {
+  min-width: 64px;
+  font-size: 24px;
+}
+.cp--compact .cp-row__bar {
+  margin-top: 8px;
+}
+.cp--compact .cp-row__bar .sk-progress__track {
+  height: 11px;
+}
+.cp--compact .cp-foot {
+  padding-top: 0;
+}
+.cp--compact .cp-foot__hint {
+  font-size: 19px;
+}
+.cp--compact .cp-btn,
+.cp--compact .sk-btn {
+  height: 52px;
+  font-size: 22px;
+}
+
+/* 完成态 */
+.cp.is-done .cp-title {
+  color: var(--fg);
+}
+.cp-sidecard[data-side='full-notes'] .sk-status svg {
+  width: 18px;
+  height: 18px;
+}
+
+
+/* --------------------------------------------------------------------------
+   右栏“笔记”面板：笔记生成配置（模式 / 课外补充范围 / 重新生成）
+   -------------------------------------------------------------------------- */
+.cp-gen {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+.cp-gen__field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.cp-gen__label {
+  color: var(--muted);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.cp-gen__selectwrap {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.sk-panel--right .cp-gen__selectwrap .sk-select {
+  width: 100%;
+  min-width: 0;
+  height: 52px;
+  padding: 0 44px 0 18px;
+  font-size: 22px;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.sk-panel--right .cp-gen__selectwrap .sk-select::after {
+  display: none;
+}
+.cp-gen__arrow {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.cp-gen__arrow svg {
+  width: 100%;
+  height: 100%;
+}
+.cp-gen__submit {
+  width: 100%;
+  height: 54px;
+  margin-top: 2px;
+  font-size: 23px;
+  gap: 8px;
+}
+.cp-gen__submit .sk-btn__icon {
+  width: 21px;
+  height: 21px;
+}
+.cp-sidecard__actions--notes {
+  margin-top: 14px;
+}

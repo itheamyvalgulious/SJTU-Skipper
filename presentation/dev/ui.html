@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>UI preview · SJTU-Skipper</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; }
+      body {
+        background: #0c1118;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      body[data-bg="light"] { background: #e7ecf4; }
+      body[data-bg="paper"] { background: #cfd8e6; }
+      #viewport {
+        position: fixed; inset: 0;
+        display: flex; align-items: center; justify-content: center;
+      }
+      #stage {
+        position: relative;
+        width: 1920px; height: 1080px;
+        flex: 0 0 auto;
+        overflow: hidden;
+        transform-origin: center center;
+        background: #f0f4f9;
+        box-shadow: 0 40px 120px rgba(0, 0, 0, 0.55);
+      }
+      #hud {
+        position: fixed; left: 12px; bottom: 12px; z-index: 50;
+        display: none; align-items: center; gap: 10px;
+        padding: 8px 12px; border-radius: 10px;
+        background: rgba(9, 14, 22, 0.82);
+        border: 1px solid rgba(143, 179, 255, 0.16);
+        color: #cfd9e8; font-size: 12px; line-height: 1;
+        backdrop-filter: blur(8px);
+      }
+      body[data-hud="1"] #hud { display: flex; }
+      #hud b { color: #8fb3ff; font-weight: 600; }
+      #hud button {
+        border: 0; border-radius: 7px; padding: 6px 10px;
+        background: rgba(143, 179, 255, 0.14); color: #cfd9e8;
+        font: inherit; cursor: pointer;
+      }
+      #hud button:hover { background: rgba(143, 179, 255, 0.24); }
+      #error {
+        position: absolute; inset: 40px auto auto 40px; z-index: 60;
+        max-width: 1200px; display: none; padding: 24px 28px;
+        border-radius: 16px; border: 1px solid #b3261e;
+        background: #fce8e6; color: #7a1712;
+        font-size: 18px; line-height: 1.6; white-space: pre-wrap;
+      }
+      #error.show { display: block; }
+    </style>
+  </head>
+  <body data-bg="dark">
+    <div id="viewport"><div id="stage"></div></div>
+    <div id="hud">
+      <span>view <b id="hud-view">—</b></span>
+      <span>state <b id="hud-state">—</b></span>
+      <button id="hud-replay" type="button">重播</button>
+    </div>
+    <div id="error"></div>
+    <script type="module" src="./ui.ts"></script>
+  </body>
+</html>

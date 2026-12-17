@@ -1,0 +1,163 @@
+/* ==========================================================================
+   老师的 PPT（1920×1080）：白纸、交大深蓝细条、衬线标题、三栏内容
+   所有坐标与 teacher-slide.ts 的 CANVAS_DESIGN 一致（DOM/Canvas 两版对齐）
+   ========================================================================== */
+.pg-tsl {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #fdfdfb;
+  color: #10233f;
+  font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", Roboto, Helvetica, Arial, sans-serif;
+}
+
+.pg-tsl__bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 12px;
+  background: #0b2a5b;
+}
+.pg-tsl__bar-accent {
+  position: absolute;
+  left: 0;
+  top: 12px;
+  width: 100%;
+  height: 4px;
+  background: #2f6fd0;
+}
+
+.pg-tsl__head {
+  position: absolute;
+  left: 112px;
+  right: 112px;
+  top: 118px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 26px;
+}
+.pg-tsl__kicker {
+  color: #1c3f7a;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.pg-tsl__pageno {
+  color: #5f6b7c;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.pg-tsl__title {
+  position: absolute;
+  left: 110px;
+  top: 180px;
+  margin: 0;
+  font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun, Georgia, serif;
+  font-size: 84px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  color: #10233f;
+}
+
+.pg-tsl__rule {
+  position: absolute;
+  left: 112px;
+  right: 112px;
+  top: 322px;
+  height: 4px;
+  background: rgb(16 35 63 / 14%);
+}
+.pg-tsl__rule-mark {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 168px;
+  height: 4px;
+  background: #0b2a5b;
+}
+
+.pg-tsl__items {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+}
+.pg-tsl__item {
+  position: absolute;
+  top: 440px;
+  width: 496px;
+}
+.pg-tsl__item:nth-child(1) {
+  left: 112px;
+}
+.pg-tsl__item:nth-child(2) {
+  left: 720px;
+}
+.pg-tsl__item:nth-child(3) {
+  left: 1328px;
+}
+.pg-tsl__item:nth-child(2)::before,
+.pg-tsl__item:nth-child(3)::before {
+  content: "";
+  position: absolute;
+  left: -60px;
+  top: 24px;
+  width: 1px;
+  height: 320px;
+  background: rgb(16 35 63 / 10%);
+}
+.pg-tsl__item-no {
+  font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun, Georgia, serif;
+  font-size: 46px;
+  font-weight: 700;
+  line-height: 1;
+  color: #2f6fd0;
+}
+.pg-tsl__item-no::after {
+  content: "";
+  display: block;
+  width: 56px;
+  height: 3px;
+  margin-top: 6px;
+  background: rgb(47 111 208 / 55%);
+}
+.pg-tsl__item-title {
+  margin-top: 26px;
+  font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun, Georgia, serif;
+  font-size: 42px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #10233f;
+}
+.pg-tsl__item-body {
+  margin-top: 20px;
+  color: #5f6b7c;
+  font-size: 27px;
+  line-height: 1.6;
+}
+
+.pg-tsl__foot {
+  position: absolute;
+  left: 112px;
+  right: 112px;
+  bottom: 92px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-top: 22px;
+  border-top: 1px solid rgb(16 35 63 / 12%);
+}
+.pg-tsl__foot-text {
+  color: #5f6b7c;
+  font-size: 24px;
+}
+.pg-tsl__foot-no {
+  font-family: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun, Georgia, serif;
+  font-size: 34px;
+  font-weight: 600;
+  color: #10233f;
+}

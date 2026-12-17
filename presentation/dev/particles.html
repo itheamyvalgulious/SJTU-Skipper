@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>fx-particles · dev</title>
+    <link rel="icon" href="data:," />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root { color-scheme: dark; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #07090c; }
+      #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+      .hud {
+        position: fixed; left: 14px; top: 12px; z-index: 3;
+        font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #9fb0c8; white-space: pre; pointer-events: none;
+        text-shadow: 0 1px 2px rgba(0,0,0,.8);
+      }
+      .bar {
+        position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 3;
+        display: flex; align-items: center; gap: 14px;
+        padding: 10px 16px; border-radius: 12px;
+        background: rgba(12, 18, 28, 0.72); border: 1px solid rgba(143, 179, 255, 0.14);
+        backdrop-filter: blur(8px);
+        font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cfd9e8;
+      }
+      .bar input[type="range"] { width: 320px; accent-color: #1a73e8; }
+      .bar button {
+        background: #0b57d0; color: #fff; border: 0; border-radius: 8px;
+        padding: 8px 14px; font: inherit; cursor: pointer;
+      }
+      .bar button:hover { background: #1a73e8; }
+      .bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+      #pval { min-width: 44px; text-align: right; color: #8fb3ff; }
+    </style>
+  </head>
+  <body>
+    <canvas id="gl"></canvas>
+    <div class="hud" id="hud">loading…</div>
+    <div class="bar">
+      <button id="play" type="button">▶ 播放 3.5s</button>
+      <input id="progress" type="range" min="0" max="1000" step="1" value="0" />
+      <span id="pval">0.000</span>
+      <label><input id="show-classroom" type="checkbox" checked /> 教室</label>
+      <label><input id="real-classroom" type="checkbox" /> 真实教室</label>
+      <label><input id="orbit" type="checkbox" checked /> 轨道</label>
+    </div>
+    <script type="module" src="./particles.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,217 @@
+{
+  "source_class": {
+    "class_id": "98447-20261209-0955",
+    "course": "初等数论",
+    "label": "12-09 09:55-11:50",
+    "mode": "fast",
+    "media_seconds": 6891.5,
+    "chunks": 12
+  },
+  "note": "真实时间戳序列（仅重采样，未编造时间）：chunk 输入就绪取 context.md mtime，chunk 完成取 note_knowledge.md mtime，第 1 阶段合并与发布取 notes/ 文件 mtime；第 2 阶段 9 条子事件按真实步骤顺序在两锚点之间等距插值。t 归一化到 [0,1]，progress 为“已连续完成的媒体秒数 / 总时长”。",
+  "wall_clock": {
+    "start": "2026-12-09T16:08:55",
+    "end": "2026-12-09T16:51:10",
+    "real_span_seconds": 2535
+  },
+  "animation_seconds": 5.0,
+  "events": [
+    {
+      "t": 0.0,
+      "progress": 0.0,
+      "level": "info",
+      "line": "chunk_note_0000 输入就绪 · 冻结区间 0:00:00–0:10:00 · 前文重叠 60s · 并发池 llm 8/32"
+    },
+    {
+      "t": 0.0,
+      "progress": 0.0,
+      "level": "info",
+      "line": "chunk_note_0001 输入就绪 · 冻结区间 0:10:00–0:20:00 · 前文重叠 60s · 并发池 llm 9/32"
+    },
+    {
+      "t": 0.0,
+      "progress": 0.0,
+      "level": "info",
+      "line": "chunk_note_0002 输入就绪 · 冻结区间 0:20:00–0:30:00 · 前文重叠 60s · 并发池 llm 10/32"
+    },
+    {
+      "t": 0.0,
+      "progress": 0.0,
+      "level": "info",
+      "line": "chunk_note_0003 输入就绪 · 冻结区间 0:30:00–0:40:00 · 前文重叠 60s · 并发池 llm 11/32"
+    },
+    {
+      "t": 0.0,
+      "progress": 0.0,
+      "level": "info",
+      "line": "chunk_note_0004 输入就绪 · 冻结区间 0:40:00–0:50:00 · 前文重叠 60s · 并发池 llm 12/32"
+    },
+    {
+      "t": 0.0256,
+      "progress": 0.0,
+      "level": "ok",
+      "line": "chunk_note_0001 完成 · 知识 6.2 KB / 闲话 1.9 KB / 通知 0.0 KB · 分段进度 1/12"
+    },
+    {
+      "t": 0.0337,
+      "progress": 0.0,
+      "level": "info",
+      "line": "chunk_note_0005 输入就绪 · 冻结区间 0:50:00–1:00:00 · 前文重叠 60s · 并发池 llm 13/32"
+    },
+    {
+      "t": 0.0543,
+      "progress": 0.1741,
+      "level": "ok",
+      "line": "chunk_note_0000 完成 · 知识 3.0 KB / 闲话 1.7 KB / 通知 0.0 KB · 分段进度 2/12"
+    },
+    {
+      "t": 0.0641,
+      "progress": 0.1741,
+      "level": "info",
+      "line": "chunk_note_0006 输入就绪 · 冻结区间 1:00:00–1:10:00 · 前文重叠 60s · 并发池 llm 8/32"
+    },
+    {
+      "t": 0.0641,
+      "progress": 0.1741,
+      "level": "info",
+      "line": "chunk_note_0007 输入就绪 · 冻结区间 1:10:00–1:20:00 · 前文重叠 60s · 并发池 llm 9/32"
+    },
+    {
+      "t": 0.0642,
+      "progress": 0.1741,
+      "level": "info",
+      "line": "chunk_note_0008 输入就绪 · 冻结区间 1:20:00–1:30:00 · 前文重叠 60s · 并发池 llm 10/32"
+    },
+    {
+      "t": 0.0796,
+      "progress": 0.1741,
+      "level": "info",
+      "line": "chunk_note_0009 输入就绪 · 冻结区间 1:30:00–1:40:00 · 前文重叠 60s · 并发池 llm 11/32"
+    },
+    {
+      "t": 0.0856,
+      "progress": 0.1741,
+      "level": "info",
+      "line": "chunk_note_0010 输入就绪 · 冻结区间 1:40:00–1:50:00 · 前文重叠 60s · 并发池 llm 12/32"
+    },
+    {
+      "t": 0.1016,
+      "progress": 0.1741,
+      "level": "ok",
+      "line": "chunk_note_0004 完成 · 知识 5.3 KB / 闲话 0.0 KB / 通知 0.0 KB · 分段进度 3/12"
+    },
+    {
+      "t": 0.1022,
+      "progress": 0.1741,
+      "level": "info",
+      "line": "chunk_note_0011 输入就绪 · 冻结区间 1:50:00–1:54:51 · 前文重叠 60s · 并发池 llm 13/32"
+    },
+    {
+      "t": 0.1184,
+      "progress": 0.2612,
+      "level": "ok",
+      "line": "chunk_note_0002 完成 · 知识 6.4 KB / 闲话 0.2 KB / 通知 0.0 KB · 分段进度 4/12"
+    },
+    {
+      "t": 0.1299,
+      "progress": 0.2612,
+      "level": "ok",
+      "line": "chunk_note_0010 完成 · 知识 3.4 KB / 闲话 0.6 KB / 通知 1.2 KB · 分段进度 5/12"
+    },
+    {
+      "t": 0.1382,
+      "progress": 0.2612,
+      "level": "ok",
+      "line": "chunk_note_0005 完成 · 知识 5.3 KB / 闲话 0.4 KB / 通知 0.2 KB · 分段进度 6/12"
+    },
+    {
+      "t": 0.1686,
+      "progress": 0.2612,
+      "level": "ok",
+      "line": "chunk_note_0007 完成 · 知识 5.6 KB / 闲话 1.9 KB / 通知 0.0 KB · 分段进度 7/12"
+    },
+    {
+      "t": 0.1853,
+      "progress": 0.5224,
+      "level": "ok",
+      "line": "chunk_note_0003 完成 · 知识 5.9 KB / 闲话 0.9 KB / 通知 0.0 KB · 分段进度 8/12"
+    },
+    {
+      "t": 0.1875,
+      "progress": 0.6965,
+      "level": "ok",
+      "line": "chunk_note_0006 完成 · 知识 3.4 KB / 闲话 2.4 KB / 通知 0.0 KB · 分段进度 9/12"
+    },
+    {
+      "t": 0.2079,
+      "progress": 0.6965,
+      "level": "ok",
+      "line": "chunk_note_0009 完成 · 知识 4.5 KB / 闲话 1.5 KB / 通知 2.2 KB · 分段进度 10/12"
+    },
+    {
+      "t": 0.3591,
+      "progress": 0.6965,
+      "level": "ok",
+      "line": "chunk_note_0011 完成 · 知识 18.0 KB / 闲话 1.4 KB / 通知 2.3 KB · 分段进度 11/12"
+    },
+    {
+      "t": 0.387,
+      "progress": 1.0,
+      "level": "ok",
+      "line": "chunk_note_0008 完成 · 知识 7.8 KB / 闲话 0.0 KB / 通知 0.0 KB · 分段进度 12/12"
+    },
+    {
+      "t": 0.4909,
+      "progress": 1.0,
+      "level": "ok",
+      "line": "第 1 阶段完成：12 段分段笔记合并为 chunk_note_{knowledge,gossip,notice}.md（未审阅）"
+    },
+    {
+      "t": 0.5545,
+      "progress": 1.0,
+      "level": "info",
+      "line": "第 2 阶段启动：载入完整课堂来源 lecture_source.md 与全部参考底稿"
+    },
+    {
+      "t": 0.6182,
+      "progress": 1.0,
+      "level": "ok",
+      "line": "生成四分类大纲 outline.json · 15 个知识块，逐块标注来源时间范围"
+    },
+    {
+      "t": 0.6818,
+      "progress": 1.0,
+      "level": "info",
+      "line": "全局整合写作：打破时间片顺序，按知识逻辑重组章节并统一符号 → draft_knowledge.md"
+    },
+    {
+      "t": 0.7455,
+      "progress": 1.0,
+      "level": "ok",
+      "line": "补充说明与自测题生成：supplements.json 7 项 / assessments.json"
+    },
+    {
+      "t": 0.8091,
+      "progress": 1.0,
+      "level": "info",
+      "line": "独立只读审阅：覆盖完整性、分类归属、数学严谨性、中文技术写作规范"
+    },
+    {
+      "t": 0.8727,
+      "progress": 1.0,
+      "level": "warn",
+      "line": "审阅报告 review_report.json 已产出 · 缺陷按 P0/P1/P2 分级，附定位与修改建议"
+    },
+    {
+      "t": 0.9364,
+      "progress": 1.0,
+      "level": "ok",
+      "line": "按审阅意见定点修订，复审通过；审阅结论与冻结文稿摘要绑定"
+    },
+    {
+      "t": 1.0,
+      "progress": 1.0,
+      "level": "ok",
+      "line": "发布锁保护下发布三类完整笔记 · 耗时 0:42:14"
+    }
+  ]
+}

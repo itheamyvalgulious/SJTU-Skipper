@@ -1,0 +1,475 @@
+/* ==========================================================================
+   Manim 视频页样式（填满应用壳内容区 ≈1772×624）
+   ========================================================================== */
+.pg-manim {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 40px 48px 72px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  overflow: hidden;
+  color: var(--fg);
+  font-family: var(--font-sans);
+}
+
+.pg-manim__head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 32px;
+}
+.pg-manim__title {
+  margin: 0;
+  font-size: 64px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  color: #17233a;
+}
+.pg-manim__lead {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 30px;
+}
+.pg-manim__actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  flex: 0 0 auto;
+}
+.pg-manim__selectfield {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pg-manim__select-label {
+  color: var(--muted-2);
+  font-size: 22px;
+  letter-spacing: 0.06em;
+}
+.pg-manim__select {
+  min-width: 380px;
+  max-width: 460px;
+  height: 68px;
+  font-size: 26px;
+}
+.pg-manim__select-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pg-manim__refresh {
+  margin-bottom: 6px;
+}
+
+/* 预览态：头部压缩成一行、少留底部空白，把高度让给播放器（16:9 → 宽 ≈1050） */
+.pg-manim[data-state="preview"] {
+  gap: 16px;
+  padding-bottom: 22px;
+}
+.pg-manim[data-state="preview"] .pg-manim__title {
+  font-size: 44px;
+}
+.pg-manim[data-state="preview"] .pg-manim__lead {
+  display: none;
+}
+.pg-manim[data-state="preview"] .pg-manim__selectfield {
+  display: none;
+}
+
+.pg-manim__stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* --- idle ---------------------------------------------------------------- */
+.pg-manim__idle {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.pg-manim__cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+.pg-manim__lecture {
+  position: relative;
+  padding: 30px 32px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-base) var(--ease);
+}
+.pg-manim__lecture.is-active {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border-subtle));
+  box-shadow: 0 1px 3px rgb(15 23 42 / 8%), 0 16px 38px rgb(11 87 208 / 10%);
+}
+.pg-manim__lecture-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pg-manim__lecture-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft-2);
+  color: var(--accent);
+  font-size: 34px;
+}
+.pg-manim__lecture-status {
+  height: 44px;
+  font-size: 24px;
+}
+.pg-manim__lecture-name {
+  margin-top: 20px;
+  font-size: 38px;
+  font-weight: 650;
+  color: #17233a;
+}
+.pg-manim__lecture-note {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 28px;
+}
+.pg-manim__lecture-meta {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-top: 20px;
+  color: var(--muted-2);
+  font-size: 24px;
+}
+.pg-manim__lecture-dur {
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  background: var(--layer-2);
+  color: var(--muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pg-manim__lecture-src {
+  font-family: var(--font-mono);
+  font-size: 22px;
+}
+.pg-manim__idle-hint {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: auto;
+  padding: 22px 26px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  font-size: 28px;
+}
+.pg-manim__idle-step--on {
+  color: var(--accent);
+  font-weight: 650;
+}
+.pg-manim__idle-arrow {
+  color: var(--muted-2);
+}
+
+/* --- generating ---------------------------------------------------------- */
+.pg-manim__gen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.pg-manim__gen-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.pg-manim__status {
+  height: 48px;
+  font-size: 26px;
+}
+.pg-manim__elapsed {
+  color: var(--muted);
+  font-size: 28px;
+}
+.pg-manim__progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.pg-manim__progress-label {
+  font-size: 30px;
+  font-weight: 600;
+  color: #17233a;
+}
+.pg-manim__progress-value {
+  color: var(--muted);
+  font-size: 28px;
+}
+.pg-manim__progress-bar .sk-progress__fill {
+  transition: none;
+}
+.pg-manim__log {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.pg-manim__log-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 26px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+.pg-manim__log-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: #17233a;
+  font-size: 28px;
+  font-weight: 650;
+}
+.pg-manim__log-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 14px 26px 22px;
+  -webkit-mask-image: linear-gradient(180deg, #000 86%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 86%, transparent 100%);
+}
+.pg-manim__log-inner {
+  display: flex;
+  flex-direction: column;
+}
+.pg-manim__logline {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+  height: 58px;
+  line-height: 58px;
+  font-size: 28px;
+  white-space: nowrap;
+}
+.pg-manim__logtime {
+  flex: 0 0 auto;
+  width: 88px;
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 24px;
+}
+.pg-manim__logstage {
+  flex: 0 0 auto;
+  width: 148px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.pg-manim__logtext {
+  color: #3d4a5c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- preview ------------------------------------------------------------- */
+.pg-manim__preview {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 24px;
+  min-height: 0;
+}
+.pg-manim__preview-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pg-manim__side-note {
+  flex: 0 0 auto;
+  color: var(--muted-2);
+  font-size: 23px;
+  line-height: 1.45;
+}
+.pg-manim__player {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  aspect-ratio: 16 / 9;
+  width: auto;
+  max-width: 100%;
+  align-self: flex-start;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: #0b0f16;
+  box-shadow: 0 18px 46px rgb(15 23 42 / 26%);
+}
+.pg-manim__video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: #0b0f16;
+}
+.pg-manim__video-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 52px 26px 20px;
+  background: linear-gradient(180deg, rgb(4 8 14 / 0%), rgb(4 8 14 / 84%));
+  pointer-events: none;
+}
+.pg-manim__video-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.pg-manim__video-title {
+  color: #f4f8ff;
+  font-size: 32px;
+  font-weight: 600;
+}
+.pg-manim__video-range {
+  color: rgb(203 219 245 / 78%);
+  font-family: var(--font-mono);
+  font-size: 24px;
+}
+/* 右栏：讲义切换 + 片段缩略图（2×2）+ 徽章 */
+.pg-manim__side {
+  flex: 0 0 460px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+.pg-manim__lecture-switch {
+  display: flex;
+  gap: 10px;
+}
+.pg-manim__lecture-pill {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 58px;
+  padding: 0 30px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 24px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.pg-manim__lecture-pill:hover {
+  background: var(--accent-soft-3);
+}
+.pg-manim__lecture-pill.is-active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+  color: var(--selected-text);
+  font-weight: 650;
+}
+.pg-manim__strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.pg-manim__thumb {
+  position: relative;
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  padding: 6px;
+  border: 2px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-base) var(--ease);
+}
+.pg-manim__thumb:hover {
+  border-color: var(--border-strong);
+}
+.pg-manim__thumb.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 8px 20px rgb(11 87 208 / 18%);
+}
+.pg-manim__thumb-img {
+  width: 150px;
+  height: 84px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: #0b0f16;
+  display: block;
+}
+.pg-manim__thumb-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding-right: 8px;
+}
+.pg-manim__thumb-title {
+  color: #22304a;
+  font-size: 22px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pg-manim__thumb-range {
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 19px;
+}
+.pg-manim__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 0 0 auto;
+}

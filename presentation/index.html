@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="./assets/brand/favicon.svg" />
+    <title>SJTU-Skipper · 演示</title>
+  </head>
+  <body>
+    <!--
+      图层自下而上：#gl（唯一 WebGL canvas）→ #ui（DOM 界面）→ #overlay（字幕/标题）→ #cursor（虚拟鼠标）。
+      逻辑分辨率 1920×1080，由 core/scaling.ts 等比缩放 + 黑边居中。
+    -->
+    <div id="stage" data-step="">
+      <canvas id="gl"></canvas>
+      <div id="ui" class="layer"></div>
+      <div id="overlay" class="layer"></div>
+      <div id="cursor" class="layer"></div>
+      <div id="boot">
+        <div class="boot-logo">SJTU-Skipper</div>
+        <div class="boot-hint">演示加载中…</div>
+      </div>
+    </div>
+    <noscript>此页面需要启用 JavaScript。</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

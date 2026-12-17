@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>space · dev</title>
+    <link rel="icon" href="data:," />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root { color-scheme: dark; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #02040a; }
+      #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+      .hud {
+        position: fixed; left: 14px; top: 12px; z-index: 8;
+        font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #93a4bd; white-space: pre; pointer-events: none;
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+      }
+      .bar {
+        position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 9;
+        display: flex; align-items: center; gap: 10px;
+        padding: 10px 14px; border-radius: 12px;
+        background: rgba(8, 13, 22, 0.78); border: 1px solid rgba(143, 179, 255, 0.14);
+        backdrop-filter: blur(8px);
+        font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cfd9e8;
+      }
+      .bar button {
+        background: rgba(11, 87, 208, 0.9); color: #fff; border: 0; border-radius: 8px;
+        padding: 8px 13px; font: inherit; cursor: pointer; white-space: nowrap;
+      }
+      .bar button:hover { background: #1a73e8; }
+      .bar button:disabled { opacity: 0.45; cursor: default; }
+      .bar button.ghost { background: rgba(143, 179, 255, 0.12); color: #cfd9e8; }
+      .bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+    </style>
+  </head>
+  <body>
+    <canvas id="gl"></canvas>
+    <div class="hud" id="hud">loading…</div>
+    <div class="bar">
+      <button id="flyin" type="button" disabled>▶ flyIn 拉远</button>
+      <button id="wide" type="button" class="ghost">wide</button>
+      <button id="close" type="button" class="ghost">上海近景</button>
+      <button id="replay" type="button" class="ghost">重播计数</button>
+      <label><input id="labels" type="checkbox" checked /> 数字卡片</label>
+      <label><input id="spin" type="checkbox" /> 自转</label>
+    </div>
+    <script type="module" src="./space.ts"></script>
+  </body>
+</html>
