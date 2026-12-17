@@ -356,6 +356,8 @@ weights/
 *.mp4
 !docs/assets/*.mp4
 !presentation/public/assets/video/clips/*.mp4
+!presentation/src/**/build/
+!presentation/src/**/build/**
 presentation/assets-raw/
 *.mkv
 *.avi
