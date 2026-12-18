@@ -59,6 +59,9 @@ export function isPreparePhaseComplete(phase: PhaseDetail): boolean {
   if (meta.failed || meta.cancelled || meta.error || meta.initialization?.error) {
     return false;
   }
+  if (typeof meta.prepared === "boolean") {
+    return meta.prepared;
+  }
   if (allSteps(phase).some((step) => step.error)) return false;
   return serviceStepsRan(phase, meta);
 }

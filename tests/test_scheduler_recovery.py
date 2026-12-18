@@ -103,11 +103,15 @@ def test_group_failure_stops_consumers_without_retry_and_can_rerun(tmp_path: Pat
         tmp_path,
         on_state_change=lambda state: (
             persisted.set()
-            if any(
-                step.error
-                for phase in state.phases
-                for group in phase.groups
-                for step in group.steps
+            if state.phases
+            and (
+                state.phases[0].meta.get("error")
+                or any(
+                    step.error
+                    for phase in state.phases
+                    for group in phase.groups
+                    for step in group.steps
+                )
             )
             else None
         ),
@@ -131,7 +135,9 @@ def test_group_failure_stops_consumers_without_retry_and_can_rerun(tmp_path: Pat
     phase = engine.snapshot().phases[0]
     assert phase.state == TaskState.COMPLETED
     assert phase.meta["cancelled"] is True
-    assert phase.groups[0].steps[0].error is not None
+    assert phase.meta["error"] is not None
+    assert "Provider rejected request" in phase.meta["error"]
+    assert phase.groups == []
     engine.create_phase(
         "class",
         "prepare",
@@ -516,10 +522,10 @@ def test_preparation_failure_cleans_group_and_schedules_other_groups(
     finally:
         engine.stop()
     phase = engine.snapshot().phases[0]
-    assert phase.groups[0].steps[0].error is not None
-    assert phase.groups[0].state == TaskState.COMPLETED
+    assert phase.meta["error"] is not None
+    assert phase.meta["failed"] is True
     assert phase.meta["cancelled"] is True
-    assert phase.groups[1].state == TaskState.COMPLETED
+    assert phase.groups == []
     assert not list((tmp_path / "tmp").rglob("media"))
 
 
@@ -530,7 +536,7 @@ def test_initialization_installs_full_dag_before_execution(tmp_path):
         threading.Event(),
         threading.Event(),
     )
-    snapshots, callbacks, ran = [], [], []
+    snapshots, callbacks, ran, observed_progress = [], [], [], []
     engine = SchedulerEngine(
         tmp_path,
         on_state_change=lambda state: (
@@ -556,6 +562,10 @@ def test_initialization_installs_full_dag_before_execution(tmp_path):
             assert callbacks == ["class"]
             ran.append(ctx.step_id)
             ctx.report_progress(1, 1, "seconds")
+            if ctx.step_id == "two":
+                observed_progress.append(
+                    engine.snapshot().phases[0].groups[1].steps[0].meta["progress"]
+                )
 
         return (
             StepGroupSpec("one", (StepSpec("one", run),)),
@@ -581,11 +591,14 @@ def test_initialization_installs_full_dag_before_execution(tmp_path):
         release.set()
         assert completed.wait(2)
         assert ran == ["one", "two"]
-        assert engine.snapshot().phases[0].groups[1].steps[0].meta["progress"] == {
-            "completed": 1,
-            "total": 1,
-            "unit": "seconds",
-        }
+        assert observed_progress == [
+            {
+                "completed": 1,
+                "total": 1,
+                "unit": "seconds",
+            }
+        ]
+        assert engine.snapshot().phases[0].groups == []
     finally:
         release.set()
         engine.stop()
@@ -794,10 +807,89 @@ def test_failure_does_not_record_killed_peer_as_second_error(tmp_path, self_canc
         assert finished.wait(2)
     finally:
         engine.stop()
-    steps = {
-        step.id: step
-        for group in engine.snapshot().phases[0].groups
-        for step in group.steps
-    }
-    assert steps["source"].error is not None
-    assert steps["peer"].error is None
+    phase = engine.snapshot().phases[0]
+    assert phase.groups == []
+    assert "source" in phase.meta["error"]
+    assert "ffmpeg" not in phase.meta["error"]
+
+
+@user_context("u-alice")
+def test_completed_prepare_phase_compacts_groups_and_preserves_prepared_flag(tmp_path):
+    done = threading.Event()
+    engine = SchedulerEngine(
+        tmp_path,
+        on_state_change=lambda state: (
+            done.set()
+            if state.phases and state.phases[0].state == TaskState.COMPLETED
+            else None
+        ),
+    )
+    engine.create_phase(
+        "class",
+        "prepare",
+        (
+            StepGroupSpec(
+                "g1",
+                (
+                    StepSpec("stt_run", lambda ctx: None),
+                    StepSpec("video_dl", lambda ctx: None),
+                ),
+            ),
+        ),
+    )
+    engine.start()
+    try:
+        assert done.wait(2)
+    finally:
+        engine.stop()
+
+    phase = engine.snapshot().phases[0]
+    assert phase.state == TaskState.COMPLETED
+    assert phase.groups == []
+    assert phase.meta["prepared"] is True
+
+
+@user_context("u-alice")
+def test_startup_compacts_legacy_completed_phases_on_disk(tmp_path):
+    state_path = tmp_path / "scheduler_state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "phases": [
+                    {
+                        "user_id": "u-alice",
+                        "class_id": "c-legacy",
+                        "phase": "prepare",
+                        "state": "completed",
+                        "scope": {"kind": "class", "id": "c-legacy"},
+                        "groups": [
+                            {
+                                "id": "g1",
+                                "state": "completed",
+                                "steps": [
+                                    {"id": "stt_run", "state": "completed", "meta": {}},
+                                    {
+                                        "id": "ocr_skip",
+                                        "state": "completed",
+                                        "error": "boom",
+                                        "meta": {},
+                                    },
+                                ],
+                            }
+                        ],
+                        "meta": {},
+                    }
+                ],
+                "phase_order": {},
+            }
+        )
+    )
+    recovered = SchedulerEngine(tmp_path)
+    phase = recovered.snapshot().phases[0]
+    assert phase.groups == []
+    assert phase.meta["prepared"] is False
+    assert phase.meta["error"] == "boom"
+    persisted = json.loads(state_path.read_text())["phases"][0]
+    assert persisted["groups"] == []
+    assert persisted["meta"]["prepared"] is False
+    assert persisted["meta"]["error"] == "boom"

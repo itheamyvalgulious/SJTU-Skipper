@@ -522,9 +522,8 @@ def test_scheduler_first_failure(scheduler, origin):
     assert not snapshot.phase_order and not dependent.is_set()
     assert all(p.meta["cancelled"] for p in snapshot.phases)
     assert snapshot.phases[0].meta["failed"]
-    peer_group, failed_group = snapshot.phases[0].groups
-    assert peer_group.steps[0].error is None
-    assert failed_group.steps[0].error is not None
+    assert snapshot.phases[0].groups == []
+    assert snapshot.phases[0].meta.get("error") is not None
     assert len(capture.operations("phase")) == 2
     (root,) = capture.operations("phase", phase="prepare")
     (downstream,) = capture.operations("phase", phase="note")
@@ -628,7 +627,7 @@ def test_scheduler_cancel(scheduler, explicit):
     assert not snapshot.phase_order
     assert all(p.meta["cancelled"] for p in snapshot.phases)
     assert bool(snapshot.phases[0].meta.get("failed")) == explicit
-    assert snapshot.phases[0].groups[0].steps[0].error is None
+    assert snapshot.phases[0].groups == []
     assert snapshot.pools[0]["used"] == 0
     (root,) = capture.operations("phase", phase="source")
     (child,) = capture.operations("phase", phase="child")

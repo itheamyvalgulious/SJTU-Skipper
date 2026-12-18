@@ -84,4 +84,20 @@ describe("classProcessingState", () => {
     const noStepsForService = phase("prepare", {}, [step("vlm_0000")]);
     expect(isPreparePhaseComplete(noStepsForService)).toBe(false);
   });
+
+  test("compacted prepare phases rely on meta.prepared when groups are empty", () => {
+    const compactedTrue = phase("prepare", {
+      groups: [],
+      meta: { services: ["stt", "vlm"], chunks_enabled: true, prepared: true },
+    });
+    expect(isPreparePhaseComplete(compactedTrue)).toBe(true);
+    expect(classProcessingState([compactedTrue], "cls-1")).toBe("prepared");
+
+    const compactedFalse = phase("prepare", {
+      groups: [],
+      meta: { services: ["stt", "vlm"], chunks_enabled: true, prepared: false },
+    });
+    expect(isPreparePhaseComplete(compactedFalse)).toBe(false);
+    expect(classProcessingState([compactedFalse], "cls-1")).toBe("completed");
+  });
 });

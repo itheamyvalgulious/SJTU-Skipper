@@ -28,6 +28,7 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.encoders import jsonable_encoder
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette._utils import get_route_path
 from starlette.background import BackgroundTask
@@ -176,6 +177,10 @@ def _scheduler_state(snapshot: Any, granted: frozenset[str]) -> dict[str, Any]:
     state = snapshot.model_dump(mode="json")
     for phase in state["phases"]:
         _filter_phase(phase, granted)
+        for group in phase.get("groups") or ():
+            for step in group.get("steps") or ():
+                step["reads"] = []
+                step["writes"] = []
     return state
 
 
@@ -322,8 +327,10 @@ def create_app(runtime: Runtime) -> FastAPI:
                     if event.type == "scheduler.updated":
                         key = (uid, client.revision)
                         if key not in snapshots:
-                            snapshots[key] = _scheduler_state(
-                                runtime.scheduler.user_snapshot(uid), client.granted
+                            snapshots[key] = await asyncio.to_thread(
+                                lambda u=uid, g=client.granted: _scheduler_state(
+                                    runtime.scheduler.user_snapshot(u), g
+                                )
                             )
                         payload = snapshots[key]
                     await ws.send_json({"type": event.type, "payload": payload})
@@ -390,6 +397,12 @@ def create_app(runtime: Runtime) -> FastAPI:
         version="0.2.0",
         lifespan=lifespan,
         dependencies=[Depends(check_declaration)],
+    )
+    app.add_middleware(
+        GZipMiddleware,
+        minimum_size=1024,
+        compresslevel=6,
+        exclude_content_types=("text/event-stream", "video/*", "audio/*"),
     )
 
     @app.exception_handler(ConfigConflict)
@@ -1765,12 +1778,15 @@ def create_app(runtime: Runtime) -> FastAPI:
                 if not await authorized(ws, client):
                     return
                 if "scheduler.state.read" in client.granted:
+                    initial_scheduler = await asyncio.to_thread(
+                        lambda: _scheduler_state(
+                            runtime.scheduler.user_snapshot(uid), client.granted
+                        )
+                    )
                     await ws.send_json(
                         {
                             "type": "scheduler.updated",
-                            "payload": _scheduler_state(
-                                runtime.scheduler.user_snapshot(uid), client.granted
-                            ),
+                            "payload": initial_scheduler,
                         }
                     )
                 if not await authorized(ws, client):

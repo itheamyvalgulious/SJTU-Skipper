@@ -249,9 +249,10 @@ def test_cross_scope_await(tmp_path: Path) -> None:
         assert phases[("class", "c1", "prepare")].meta.get("cancelled") is True
         assert phases[("class", "c1", "note")].meta.get("cancelled") is True
         assert note_ran == []
-        assert any(
-            s.error for g in phases[("class", "c2", "prepare")].groups for s in g.steps
-        )
+        c2_prepare = phases[("class", "c2", "prepare")]
+        assert c2_prepare.meta.get("failed") is True
+        assert c2_prepare.meta.get("error") is not None
+        assert c2_prepare.groups == []
         assert not phases[("course", "math-101", "semester")].meta.get("cancelled")
         assert semester_result == {
             "c1_exists": False,

@@ -114,7 +114,7 @@ def test_progress_uses_isolated_deltas_and_persists_at_completion(
         engine.stop()
     saved = json.loads(state_path.read_text())["phases"][0]
     assert saved["state"] == "completed"
-    assert saved["groups"][0]["steps"][0]["meta"]["progress"]["completed"] == 2
+    assert saved["groups"] == []
     assert saved["meta"]["progress"]["download"]["completed"] == 4
     assert events.index(("progress", updates[-1])) < next(
         index
@@ -219,7 +219,7 @@ def test_cancellation_rejects_late_step_and_download_progress(tmp_path):
     assert saved["state"] == "completed"
     assert saved["meta"]["cancelled"] is True
     assert "progress" not in saved["meta"]
-    assert saved["groups"][0]["steps"][0]["meta"]["progress"]["completed"] == 1
+    assert saved["groups"] == []
 
 
 @user_context("u-alice")

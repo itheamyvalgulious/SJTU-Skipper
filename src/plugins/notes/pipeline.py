@@ -226,6 +226,7 @@ class NotesPipeline:
                 or prepare.meta.get("failed")
             ):
                 prepare = None
+            if prepare is None or not prepare.groups:
                 prepare_root = PhaseWorkspace(self.ctx.data_dir, class_id, "prepare")
                 chunk_paths = {
                     name

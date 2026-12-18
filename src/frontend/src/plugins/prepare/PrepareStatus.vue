@@ -17,6 +17,16 @@ const prepare = computed(() =>
   <section v-if="appStore.can('scheduler.state.read') && prepare">
     <PrepareProgress :phase="prepare" />
     <p
+      v-if="
+        prepare.meta.error &&
+        prepare.meta.error !== prepare.meta.initialization?.error &&
+        !prepare.groups.some((group) => group.steps.some((step) => step.error))
+      "
+      role="alert"
+    >
+      {{ formatMediaError(prepare.meta.error) }}
+    </p>
+    <p
       v-for="step in prepare.groups.flatMap((group) => group.steps).filter((step) => step.error)"
       :key="step.id"
       role="alert"

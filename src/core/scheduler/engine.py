@@ -44,6 +44,82 @@ def _error_text(exc: Exception) -> str:
     return str(exc) or type(exc).__name__
 
 
+def _is_prepare_complete_record(record: PhaseRecord) -> bool:
+    """Compute prepare completion from step outcomes before compacting groups."""
+    if record.phase != "prepare" or record.state != TaskState.COMPLETED:
+        return False
+    meta = record.meta
+    if (
+        meta.get("failed")
+        or meta.get("cancelled")
+        or meta.get("error")
+        or (
+            isinstance(meta.get("initialization"), dict)
+            and meta["initialization"].get("error")
+        )
+    ):
+        return False
+    steps = [step for group in record.groups for step in group.steps]
+    if not steps and isinstance(meta.get("prepared"), bool):
+        return bool(meta["prepared"])
+    if any(step.error for step in steps):
+        return False
+
+    def _ran(step: StepRecord) -> bool:
+        return (
+            step.state == TaskState.COMPLETED
+            and not step.error
+            and not step.meta.get("skipped")
+        )
+
+    services = meta.get("services") or ()
+    for service, matcher in (
+        ("stt", lambda sid: sid == "stt" or sid.startswith("stt_")),
+        (
+            "vlm",
+            lambda sid: sid == "vlm" or sid == "live_vlm" or sid.startswith("vlm_"),
+        ),
+    ):
+        matching = [step for step in steps if matcher(step.id)]
+        if service in services and not matching:
+            return False
+        if any(not _ran(step) for step in matching):
+            return False
+
+    chunk_steps = [
+        step
+        for step in steps
+        if step.id == "live_notes" or step.id.startswith("chunk_note")
+    ]
+    if meta.get("chunks_enabled") and not chunk_steps:
+        return False
+    if any(not _ran(step) for step in chunk_steps):
+        return False
+    return True
+
+
+def _compact_completed_phase(record: PhaseRecord) -> bool:
+    """Drop per-step execution history on finished phases while preserving state."""
+    if record.state != TaskState.COMPLETED or not record.groups:
+        return False
+    if not record.meta.get("error"):
+        first_error = next(
+            (
+                step.error
+                for group in record.groups
+                for step in group.steps
+                if step.error
+            ),
+            None,
+        )
+        if first_error:
+            record.meta["error"] = first_error
+    if record.phase == "prepare" and "prepared" not in record.meta:
+        record.meta["prepared"] = _is_prepare_complete_record(record)
+    record.groups = []
+    return True
+
+
 class SchedulerEngine:
     def __init__(
         self,
@@ -95,6 +171,16 @@ class SchedulerEngine:
             )
             self._phase_order = snapshot.phase_order
             self._phases = {record.key: record for record in snapshot.phases}
+            compacted = False
+            for record in self._phases.values():
+                if record.state == TaskState.COMPLETED:
+                    compacted = _compact_completed_phase(record) or compacted
+            if compacted:
+                temp = self._state_path.with_suffix(".tmp")
+                temp.write_text(
+                    self._snapshot_locked().model_dump_json(), encoding="utf-8"
+                )
+                temp.replace(self._state_path)
 
     def attach_telemetry(self, scope: Any | None) -> None:
         with self._lock:
@@ -357,6 +443,7 @@ class SchedulerEngine:
             self._phase_order = order
             for key, record in self._phases.items():
                 if record.state == TaskState.COMPLETED:
+                    _compact_completed_phase(record)
                     continue
                 if record.meta.get("cancelled"):
                     self._complete_cancelled(record)
@@ -1292,6 +1379,7 @@ class SchedulerEngine:
                 phase.state = TaskState.COMPLETED
                 self._finish(key, "success")
                 self._prune_completed_order_locked()
+                _compact_completed_phase(phase)
             else:
                 phase.state = TaskState.PENDING
             self._persist_locked()
@@ -1309,6 +1397,7 @@ class SchedulerEngine:
             group.state = TaskState.COMPLETED
             for step in group.steps:
                 step.state = TaskState.COMPLETED
+        _compact_completed_phase(record)
 
     def _fail_locked(self, key: PhaseKey, error: str) -> None:
         record = self._phases[key]

@@ -103,6 +103,7 @@ export interface PhaseMetadata {
   mode?: "live" | "recording";
   cancelled?: boolean;
   failed?: boolean;
+  prepared?: boolean;
   error?: string;
   services?: string[];
   chunks_enabled?: boolean;

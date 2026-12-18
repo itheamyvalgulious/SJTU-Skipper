@@ -139,7 +139,8 @@ def test_recovery_finishes_interrupted_cancellation(tmp_path):
         snapshot = recovered.snapshot()
         assert not snapshot.phase_order
         assert snapshot.phases[0].state == TaskState.COMPLETED
-        assert snapshot.phases[0].groups[0].steps[0].state == TaskState.COMPLETED
+        assert snapshot.phases[0].groups == []
+        assert snapshot.phases[0].meta["cancelled"] is True
         recovered.clear_phase_output("c", "p")
         assert not recovered.snapshot().phases
     finally:
