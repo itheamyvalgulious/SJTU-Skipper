@@ -270,6 +270,7 @@ def build_runtime(
         email_code_ttl_seconds=config.email_code_ttl_seconds,
         email_resend_cooldown_seconds=config.email_resend_cooldown_seconds,
         email_max_attempts=config.email_max_attempts,
+        token_key_path=config.session_key_path,
     )
     services.register("auth", auth, plugin_id="<injected>")
 

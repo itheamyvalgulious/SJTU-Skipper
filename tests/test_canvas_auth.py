@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import stat
 import time
 from collections.abc import Generator
 from contextlib import closing, contextmanager
@@ -323,12 +324,14 @@ def test_login_expiry(
         _assert_ws_denied(client)
 
 
-def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
+def test_restart_preserves_logins_until_key_rotated(tmp_path: Path) -> None:
     cfg = AppConfig(
         data_dir=tmp_path,
         initial_stt_credits=100,
     )
     with _devices(cfg) as (runtime, first, second):
+        assert cfg.session_key_path.is_file()
+        assert stat.S_IMODE(cfg.session_key_path.stat().st_mode) == 0o600
         uid = _login(first)["user"]["id"]
         assert _login(second)["user"]["id"] == uid
         cookies = (
@@ -343,7 +346,25 @@ def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
         for client in (first, second):
             assert client.get("/api/auth/me").status_code == 200
 
+    # Normal restart preserves the JWE key and keeps existing cookies logged in.
     with _devices(cfg) as (restarted, first, second):
+        for client, cookie in zip((first, second), cookies, strict=True):
+            client.cookies.set(SESSION_COOKIE_NAME, cookie)
+            me = client.get("/api/auth/me")
+            assert me.status_code == 200
+            body = me.json()
+            assert body["user"]["id"] == uid
+            assert body["credits"] == credits
+            assert body["user"]["roles"] == ["root", "user"]
+            assert client.get("/api/admin/users").status_code == 200
+            _assert_ws_updates(client, credits)
+        assert restarted.central_db.owns_scope(uid, "class", "demo")
+
+    # Deleting the persisted session key rotates it and invalidates old cookies.
+    cfg.session_key_path.unlink()
+    with _devices(cfg) as (rotated, first, second):
+        assert cfg.session_key_path.is_file()
+        assert stat.S_IMODE(cfg.session_key_path.stat().st_mode) == 0o600
         for client, cookie in zip((first, second), cookies, strict=True):
             client.cookies.set(SESSION_COOKIE_NAME, cookie)
             assert client.get("/api/auth/me").status_code == 401
@@ -353,9 +374,19 @@ def test_restart_invalidates_both_logins(tmp_path: Path) -> None:
             assert login["user"]["id"] == uid
             assert login["credits"] == credits
             assert login["user"]["roles"] == ["root", "user"]
-            assert client.get("/api/admin/users").status_code == 200
-            _assert_ws_updates(client, credits)
-        assert restarted.central_db.owns_scope(uid, "class", "demo")
+        rotated_cookies = (
+            first.cookies[SESSION_COOKIE_NAME],
+            second.cookies[SESSION_COOKIE_NAME],
+        )
+
+    # Corrupted key file on disk recovers cleanly by regenerating a valid key.
+    cfg.session_key_path.write_text("not-valid-jwk", encoding="utf-8")
+    with _devices(cfg) as (_recovered, first, _second):
+        assert stat.S_IMODE(cfg.session_key_path.stat().st_mode) == 0o600
+        first.cookies.set(SESSION_COOKIE_NAME, rotated_cookies[0])
+        assert first.get("/api/auth/me").status_code == 401
+        first.cookies.clear()
+        assert _login(first)["user"]["id"] == uid
 
 
 def test_canvas_token_verification() -> None:

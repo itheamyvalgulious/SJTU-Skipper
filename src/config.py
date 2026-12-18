@@ -101,6 +101,10 @@ class AppConfig:
         return self.data_dir / "runtime"
 
     @property
+    def session_key_path(self) -> Path:
+        return self.runtime_dir / "session_key.jwk"
+
+    @property
     def settings_path(self) -> Path:
         from core.context import require_user_id
 

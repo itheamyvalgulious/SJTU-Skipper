@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
+import os
 import re
 import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -142,6 +146,44 @@ def verify_canvas_token_http(
     )
 
 
+def _load_or_create_token_key(path: Path) -> OctKey:
+    """Load the persisted 256-bit JWE session key or generate one with 0o600 permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            key = OctKey.import_key(data)
+            if isinstance(key, OctKey) and len(key.raw_value) == 32:
+                return key
+            raise ValueError("Invalid JWE session key size or type")
+        except (OSError, ValueError, TypeError, JoseError) as exc:
+            logging.getLogger(__name__).warning(
+                "Regenerating unreadable JWE session key at %s: %s", path, exc
+            )
+    key = OctKey.generate_key(256)
+    tmp = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(key.as_dict()))
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return key
+
+
 class AuthService:
     """Coordinates Canvas authentication, sessions, and ownership checks."""
 
@@ -160,13 +202,18 @@ class AuthService:
         email_code_ttl_seconds: float = 600.0,
         email_resend_cooldown_seconds: float = 60.0,
         email_max_attempts: int = 5,
+        token_key_path: Path | None = None,
     ) -> None:
         self.db = db
         self.permissions = permissions
         self._verifier = verifier or (
             lambda token, base_url: verify_canvas_token_http(token, base_url)
         )
-        self._token_key = OctKey.generate_key(256)
+        self._token_key = (
+            _load_or_create_token_key(token_key_path)
+            if token_key_path is not None
+            else OctKey.generate_key(256)
+        )
         self.session_ttl_seconds = max(1, int(session_ttl_seconds))
         self.initial_stt_credits = int(initial_stt_credits)
         self.initial_llm_credits = int(initial_llm_credits)
