@@ -1,8 +1,10 @@
 import { BookOpen } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import ReaderPage from "./ReaderPage.vue";
-import ReaderToc from "./ReaderToc.vue";
+
+const ReaderPage = defineAsyncComponent(() => import("./ReaderPage.vue"));
+const ReaderToc = defineAsyncComponent(() => import("./ReaderToc.vue"));
 
 const plugin: FrontendPlugin = {
   id: "reader",

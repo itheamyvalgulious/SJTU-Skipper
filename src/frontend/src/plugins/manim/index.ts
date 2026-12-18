@@ -1,7 +1,9 @@
 import { Film } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import ManimPage from "./ManimPage.vue";
+
+const ManimPage = defineAsyncComponent(() => import("./ManimPage.vue"));
 
 const plugin: FrontendPlugin = {
   id: "manim-video",

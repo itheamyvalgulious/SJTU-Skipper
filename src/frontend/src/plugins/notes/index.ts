@@ -1,5 +1,7 @@
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
-import NotesTab from "./NotesTab.vue";
+
+const NotesTab = defineAsyncComponent(() => import("./NotesTab.vue"));
 
 const plugin: FrontendPlugin = {
   id: "notes",

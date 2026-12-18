@@ -1,7 +1,9 @@
 import { ScrollText } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import DebugLogPage from "./DebugLogPage.vue";
+
+const DebugLogPage = defineAsyncComponent(() => import("./DebugLogPage.vue"));
 
 const plugin: FrontendPlugin = {
   id: "debug",

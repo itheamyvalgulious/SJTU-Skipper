@@ -1,7 +1,9 @@
 import { SlidersHorizontal } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import PreferencePage from "./PreferencePage.vue";
+
+const PreferencePage = defineAsyncComponent(() => import("./PreferencePage.vue"));
 
 const plugin: FrontendPlugin = {
   id: "preference",

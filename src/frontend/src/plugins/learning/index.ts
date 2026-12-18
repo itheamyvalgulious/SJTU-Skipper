@@ -1,7 +1,9 @@
 import { GraduationCap } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import LearningPage from "./LearningPage.vue";
+
+const LearningPage = defineAsyncComponent(() => import("./LearningPage.vue"));
 
 const plugin: FrontendPlugin = {
   id: "learning",

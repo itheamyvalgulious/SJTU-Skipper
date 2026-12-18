@@ -130,12 +130,15 @@ export async function mountEnabledPlugins(
     registerSettingsSection: register(settingsSections),
   };
   try {
-    for (const id of new Set(enabledIds)) {
-      if (!Object.hasOwn(pluginLoaders, id)) continue;
-      const load = pluginLoaders[id];
-      if (!load) continue;
-      const module = await load();
-      if (current !== generation) return;
+    const loaders = [...new Set(enabledIds)]
+      .filter((id) => Object.hasOwn(pluginLoaders, id) && Boolean(pluginLoaders[id]))
+      .map(async (id) => {
+        const load = pluginLoaders[id]!;
+        return [id, await load()] as const;
+      });
+    const modules = await Promise.all(loaders);
+    if (current !== generation) return;
+    for (const [id, module] of modules) {
       if (module.default.id !== id) throw new Error(`Frontend plugin ID mismatch: ${id}`);
       module.default.setup(context);
     }

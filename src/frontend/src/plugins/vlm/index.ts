@@ -1,7 +1,9 @@
 import { ScanEye } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import VlmDebugPage from "./VlmDebugPage.vue";
+
+const VlmDebugPage = defineAsyncComponent(() => import("./VlmDebugPage.vue"));
 
 const plugin: FrontendPlugin = {
   id: "vlm",

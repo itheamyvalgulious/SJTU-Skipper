@@ -1,7 +1,9 @@
 import { AudioLines } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import SttDebugPage from "./SttDebugPage.vue";
+
+const SttDebugPage = defineAsyncComponent(() => import("./SttDebugPage.vue"));
 
 const plugin: FrontendPlugin = {
   id: "stt",

@@ -1,9 +1,11 @@
 import { Play } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import ClassTab from "./ClassTab.vue";
-import ManualPlayPage from "./ManualPlayPage.vue";
-import PrepareStatus from "./PrepareStatus.vue";
+
+const ClassTab = defineAsyncComponent(() => import("./ClassTab.vue"));
+const ManualPlayPage = defineAsyncComponent(() => import("./ManualPlayPage.vue"));
+const PrepareStatus = defineAsyncComponent(() => import("./PrepareStatus.vue"));
 
 const plugin: FrontendPlugin = {
   id: "prepare",

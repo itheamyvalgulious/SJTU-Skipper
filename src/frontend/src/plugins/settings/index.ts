@@ -1,8 +1,10 @@
 import { Settings, Shield } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import SystemSettingsPage from "../admin/SystemSettingsPage.vue";
-import PersonalSettingsPage from "./PersonalSettingsPage.vue";
+
+const SystemSettingsPage = defineAsyncComponent(() => import("../admin/SystemSettingsPage.vue"));
+const PersonalSettingsPage = defineAsyncComponent(() => import("./PersonalSettingsPage.vue"));
 
 const plugin: FrontendPlugin = {
   id: "settings",

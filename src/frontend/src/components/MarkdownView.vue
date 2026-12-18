@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { headings, parseMarkdown } from "./markdown";
-import "katex/dist/katex.min.css";
 
 const props = defineProps<{
   source: string;
@@ -68,7 +67,16 @@ function placeAnchors(): void {
     return { id: anchor.id, element };
   });
 }
-onMounted(placeAnchors);
+onMounted(() => {
+  if (!document.getElementById("katex-stylesheet")) {
+    const link = document.createElement("link");
+    link.id = "katex-stylesheet";
+    link.rel = "stylesheet";
+    link.href = "/static/katex/katex.min.css";
+    document.head.append(link);
+  }
+  placeAnchors();
+});
 const rendered = computed(() => {
   const document = parseMarkdown(props.source, props.headingPrefix);
   const base = props.baseUrl && new URL(props.baseUrl, location.href);

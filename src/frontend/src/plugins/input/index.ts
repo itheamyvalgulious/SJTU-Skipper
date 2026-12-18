@@ -1,7 +1,9 @@
 import { Play, RefreshCw } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
-import ClassPlayerPage from "./ClassPlayerPage.vue";
-import CoursesTab from "./CoursesTab.vue";
+
+const ClassPlayerPage = defineAsyncComponent(() => import("./ClassPlayerPage.vue"));
+const CoursesTab = defineAsyncComponent(() => import("./CoursesTab.vue"));
 
 const plugin: FrontendPlugin = {
   id: "input",

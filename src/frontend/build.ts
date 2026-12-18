@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir } from "node:fs/promises";
+import { copyFile, cp, mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { compileScript, compileStyle, compileTemplate, parse } from "@vue/compiler-sfc";
 import type { BunPlugin } from "bun";
@@ -67,6 +67,7 @@ const vuePlugin: BunPlugin = {
 };
 
 await mkdir(outdir, { recursive: true });
+await rm(resolve(outdir, "chunks"), { recursive: true, force: true });
 const result = await Bun.build({
   entrypoints: [resolve(import.meta.dir, "src/main.ts")],
   outdir,
@@ -85,4 +86,14 @@ await cp(resolve(import.meta.dir, "public"), outdir, { recursive: true });
 await copyFile(
   resolve(root, "node_modules/hls.js/dist/hls.worker.js"),
   resolve(outdir, "hls.worker.js"),
+);
+await mkdir(resolve(outdir, "katex"), { recursive: true });
+await copyFile(
+  resolve(root, "node_modules/katex/dist/katex.min.css"),
+  resolve(outdir, "katex/katex.min.css"),
+);
+await cp(
+  resolve(root, "node_modules/katex/dist/fonts"),
+  resolve(outdir, "katex/fonts"),
+  { recursive: true },
 );

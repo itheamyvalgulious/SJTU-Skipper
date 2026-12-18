@@ -1,7 +1,9 @@
 import { ListTodo } from "@lucide/vue";
+import { defineAsyncComponent } from "vue";
 import type { FrontendPlugin } from "../../core/pluginRegistry";
 import { appStore } from "../../stores/app";
-import QueuePage from "./QueuePage.vue";
+
+const QueuePage = defineAsyncComponent(() => import("./QueuePage.vue"));
 
 const plugin: FrontendPlugin = {
   id: "scheduler",
