@@ -294,6 +294,7 @@ def test_restart_requires_login(reader_page, tmp_path, account):
         assert original == (_address(link), ["personal-settings", "scheduler"])
         saved = page.url
 
+    (tmp_path / "runtime" / "session_key.jwk").unlink()
     with _serve(_login_runtime(tmp_path), None, port=urlsplit(url).port):
         with page.expect_response("**/api/bootstrap") as probe:
             page.locator(".login-form").wait_for()
