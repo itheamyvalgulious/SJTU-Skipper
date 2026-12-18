@@ -524,8 +524,8 @@ class InputPlugin(Plugin):
                 recordings = st.catalog.list_recordings(course_id)
                 date = datetime.now(ZoneInfo("Asia/Shanghai"))
                 lives = st.catalog.list_lives(
-                    (date - timedelta(days=1)).strftime("%Y-%m-%d"),
-                    (date + timedelta(days=1)).strftime("%Y-%m-%d"),
+                    (date - timedelta(days=1)).strftime("%Y-%m-%d 00:00:00"),
+                    (date + timedelta(days=1)).strftime("%Y-%m-%d 23:59:59"),
                 )
             except InputError as exc:
                 return self._tree_response([node], [str(exc)])

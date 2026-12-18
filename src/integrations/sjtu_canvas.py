@@ -872,9 +872,16 @@ class SJTUCatalog:
 
         _token, headers = self._ensure_live_token()
 
+        start_s = str(start).strip()
+        end_s = str(end).strip()
+        if len(start_s) == 10:
+            start_s = f"{start_s} 00:00:00"
+        if len(end_s) == 10:
+            end_s = f"{end_s} 23:59:59"
+
         params: dict[str, Any] = {
-            "courBeginTime": str(start),
-            "courEndTime": str(end),
+            "courBeginTime": start_s,
+            "courEndTime": end_s,
             "page.pageIndex": 1,
             "page.pageSize": 100,
             "page.orders[0].asc": "true",
