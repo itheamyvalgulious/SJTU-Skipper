@@ -33,8 +33,12 @@ async function refresh() {
 const { invalidate } = useViewUpdates(
   refresh,
   (event) =>
-    event.type === "vlm.updated" &&
-    (!event.payload.class_id || event.payload.class_id === classId.value),
+    (event.type === "vlm.updated" &&
+      (!event.payload.class_id || event.payload.class_id === classId.value)) ||
+    (event.type === "scheduler.updated" &&
+      event.payload.phases.some(
+        (phase) => phase.phase === "prepare" && phase.scope.id === classId.value,
+      )),
 );
 function imageUrl(entry: BoardEntry): string | null {
   const file = entry.image_path;

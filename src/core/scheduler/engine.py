@@ -116,6 +116,17 @@ def _compact_completed_phase(record: PhaseRecord) -> bool:
             record.meta["error"] = first_error
     if record.phase == "prepare" and "prepared" not in record.meta:
         record.meta["prepared"] = _is_prepare_complete_record(record)
+    if record.phase == "prepare" and record.meta.get("prepared"):
+        counts: dict[str, dict[str, int]] = {}
+        for group in record.groups:
+            for step in group.steps:
+                stream = step.id.partition("_")[0]
+                status = step.meta.get("result_status")
+                if stream in ("stt", "vlm") and status:
+                    totals = counts.setdefault(stream, {})
+                    totals[status] = totals.get(status, 0) + 1
+        if counts:
+            record.meta["recognition"] = counts
     record.groups = []
     return True
 
@@ -1300,9 +1311,11 @@ class SchedulerEngine:
             cancelled = phase.meta.get("cancelled", False)
             completed = cancelled or (not any(errors) and not self._stopping)
             group.state = TaskState.COMPLETED if completed else TaskState.PENDING
-            for step, error in zip(group.steps, errors, strict=True):
+            for step, error, ctx in zip(group.steps, errors, contexts, strict=True):
                 step.state = group.state
                 step.error = None if cancelled else error
+                if completed and not cancelled and ctx.result_status:
+                    step.meta["result_status"] = ctx.result_status
             for pool_id, amount in quotas.items():
                 self._pool_usage[pool_id] -= amount
                 if not self._pool_usage[pool_id]:

@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from core.agent_types import FinishReason, GenerationErrorCode, IPCMethod
-from core.class_material import read_log
+from core.class_material import read_log, recognition_feed
 from core.media import FrameSampler
 from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
@@ -310,6 +310,7 @@ class VLMPlugin(Plugin):
         name = f"vlm/{ctx.step_id}/image.jpg"
         records = []
         image_path = ctx.workspace.path(name)
+        ctx.result_status = "skipped"
         if image_path.is_file() and self.enabled() and not ctx.is_cancelled():
             features = np.load(
                 ctx.workspace.path(f"vlm/{ctx.step_id}/features.npy"),
@@ -319,6 +320,7 @@ class VLMPlugin(Plugin):
             board = BoardStore()
             result = self._request(ctx, start, end, prepared, board)
             records = self._commit(start, end, result, board)
+            ctx.result_status = "failed" if result is None else "text" if records else "empty"
         if not ctx.is_cancelled():
             ctx.report_progress(end - start, end - start, "seconds")
             self._write(ctx, f"vlm/{ctx.step_id}.jsonl", records)
@@ -391,15 +393,7 @@ class VLMPlugin(Plugin):
             )
 
     def get_feed(self, class_id: str) -> dict[str, Any]:
-        workspace = PhaseWorkspace(self._ctx.data_dir, class_id, "prepare")
-        visual = workspace.resolve("visual.jsonl")
-        records = read_log(visual)
-        if not visual.is_file():
-            for name in workspace.list_files():
-                if name.startswith("vlm/") and name.endswith(".jsonl"):
-                    records.extend(read_log(workspace.resolve(name)))
-        records.sort(key=lambda item: float(item.get("start") or 0))
-        return {"class_id": class_id, "entries": records, "items": records}
+        return recognition_feed(self._ctx, class_id, "vlm")
 
 
 _VLM_SETTINGS = (

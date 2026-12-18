@@ -43,7 +43,13 @@ const rows = computed(() => {
       if (step.id === "ingest") received = Math.max(received, step.meta.progress?.completed ?? 0);
     }
   }
-  const result: { id: string; label: string; value: ProgressValue }[] = [];
+  const result: {
+    id: string;
+    label: string;
+    value: ProgressValue;
+    summary?: string;
+    warning?: boolean;
+  }[] = [];
   for (const [id, label, prefix] of [
     ["video", "视频处理进度", "video_"],
     ["audio", "音频处理进度", "audio_"],
@@ -57,9 +63,35 @@ const rows = computed(() => {
         (id === "vlm" && step.id === "live_vlm") ||
         (id === "note" && step.id === "live_notes"),
     );
-    if (!selected.length) continue;
-    const value = measure(selected, received);
-    result.push({ id, label, value });
+    const saved = id === "stt" || id === "vlm" ? props.phase.meta.recognition?.[id] : undefined;
+    if (!selected.length && !saved) continue;
+    const value: ProgressValue = selected.length
+      ? measure(selected, received)
+      : { completed: 100, total: 100, unit: "percent" };
+    if ((id === "stt" || id === "vlm") && received === undefined) {
+      const counts = { text: 0, empty: 0, failed: 0, skipped: 0, ...(!selected.length && saved) };
+      let done = counts.text + counts.empty + counts.failed + counts.skipped;
+      for (const step of selected) {
+        if (step.state !== "completed") continue;
+        done++;
+        if (step.meta.result_status) counts[step.meta.result_status]++;
+      }
+      const parts = [`已处理 ${done}/${selected.length || done} 段`, `有文字 ${counts.text}`];
+      if (counts.empty) parts.push(`无内容 ${counts.empty}`);
+      if (counts.failed) parts.push(`失败 ${counts.failed}`);
+      if (counts.skipped) parts.push(`跳过 ${counts.skipped}`);
+      const unknown = done - counts.text - counts.empty - counts.failed - counts.skipped;
+      if (unknown) parts.push(`未统计 ${unknown}`);
+      result.push({
+        id,
+        label: `${id.toUpperCase()} 执行进度`,
+        value,
+        summary: parts.join(" · "),
+        warning: counts.failed > 0,
+      });
+    } else {
+      result.push({ id, label, value });
+    }
   }
   const download = props.phase.meta.progress?.download;
   if (download) result.unshift({ id: "download", label: "下载进度", value: download });
@@ -141,6 +173,9 @@ function amount(value: number, unit?: string): string {
         :value="row.value.total ? row.value.completed : undefined"
         :max="row.value.total ?? 1"
       />
+      <small v-if="row.summary" class="summary" :class="{ warning: row.warning }">
+        {{ row.summary }}
+      </small>
     </article>
   </section>
 </template>
@@ -163,6 +198,11 @@ small {
 .prepare-progress :deep(.app-progress) {
   margin-top: 8px;
 }
+.summary {
+  display: block;
+  margin-top: 4px;
+}
+.warning,
 [role="alert"] {
   color: var(--error);
   overflow-wrap: anywhere;

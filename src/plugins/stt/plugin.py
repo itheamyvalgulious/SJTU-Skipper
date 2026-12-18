@@ -11,11 +11,11 @@ from typing import Any
 
 from websockets.exceptions import WebSocketException
 
-from core.class_material import read_log
+from core.class_material import recognition_feed
 from core.context import user_context
 from core.permissions import Decision, PermissionSpec
 from core.plugin import Plugin, PluginContext
-from core.scheduler import EOF, PhaseWorkspace, StepContext, StepOutcome
+from core.scheduler import EOF, StepContext, StepOutcome
 from core.settings_spec import SettingsSpec, SettingType
 
 from . import providers
@@ -597,6 +597,7 @@ class STTPlugin(Plugin):
             user_id=ctx.user_id, is_byok=byok, min_seconds=1
         ):
             # Pure-visual degradation: skip STT cleanly without failing the phase
+            ctx.result_status = "skipped"
             self._write_status(ctx, degraded=True, reason="stt_quota_exhausted")
             self._write(ctx, f"stt/{ctx.step_id}.jsonl", [])
             ctx.report_progress(duration, duration, "seconds")
@@ -604,6 +605,7 @@ class STTPlugin(Plugin):
 
         pcm_path = ctx.workspace.path(f"audio/{ctx.step_id}.pcm")
         if not pcm_path.is_file() or pcm_path.stat().st_size == 0:
+            ctx.result_status = "skipped"
             self._write_status(ctx, degraded=True, reason="no_audio_stream")
             self._write(ctx, f"stt/{ctx.step_id}.jsonl", [])
             ctx.report_progress(duration, duration, "seconds")
@@ -664,6 +666,10 @@ class STTPlugin(Plugin):
         self._write_status(
             ctx, degraded=not succeeded, reason="" if succeeded else "stt_unavailable"
         )
+        has_text = any(str(r.get("text") or "").strip() for r in records)
+        ctx.result_status = "text" if has_text else "empty"
+        if not succeeded:
+            ctx.result_status = "failed"
         self._write(ctx, f"stt/{ctx.step_id}.jsonl", records)
 
     def _write(
@@ -816,15 +822,7 @@ class STTPlugin(Plugin):
             )
 
     def get_feed(self, class_id: str) -> dict[str, Any]:
-        workspace = PhaseWorkspace(self._ctx.data_dir, class_id, "prepare")
-        transcript = workspace.resolve("transcript.jsonl")
-        records = read_log(transcript)
-        if not transcript.is_file():
-            for name in workspace.list_files():
-                if name.startswith("stt/") and name.endswith(".jsonl"):
-                    records.extend(read_log(workspace.resolve(name)))
-        records.sort(key=lambda item: float(item.get("start") or 0))
-        return {"class_id": class_id, "entries": records, "items": records}
+        return recognition_feed(self._ctx, class_id, "stt")
 
 
 __all__ = ["STTPlugin"]

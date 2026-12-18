@@ -9,6 +9,42 @@ from core.scheduler import PhaseWorkspace
 logger = logging.getLogger(__name__)
 
 
+def recognition_feed(ctx, class_id: str, stream: str) -> dict:
+    """Only expose committed windows from this run until the recording merges."""
+    workspace = PhaseWorkspace(ctx.data_dir, class_id, "prepare")
+    summary = workspace.resolve("transcript.jsonl" if stream == "stt" else "visual.jsonl")
+    phase = next(
+        (
+            p for p in ctx.scheduler.snapshot().phases
+            if p.class_id == class_id and p.phase == "prepare"
+        ),
+        None,
+    )
+    if (
+        phase is not None
+        and phase.state != "completed"
+        and phase.meta.get("mode") != "live"
+        and not any(g.id == "merge" and g.state == "completed" for g in phase.groups)
+    ):
+        files = [
+            workspace.resolve(f"{stream}/{step.id}.jsonl")
+            for group in phase.groups
+            for step in group.steps
+            if step.id.startswith(f"{stream}_") and step.state == "completed" and not step.error
+        ]
+    elif summary.is_file():
+        files = [summary]
+    else:
+        files = [
+            workspace.resolve(name)
+            for name in workspace.list_files()
+            if name.startswith(f"{stream}/") and name.endswith(".jsonl")
+        ]
+    records = [row for path in files for row in read_log(path)]
+    records.sort(key=lambda row: float(row.get("start") or 0))
+    return {"class_id": class_id, "entries": records, "items": records}
+
+
 def read_log(path: Path) -> list[dict]:
     """Read an append-only JSONL log. Ignore an incomplete last line."""
 

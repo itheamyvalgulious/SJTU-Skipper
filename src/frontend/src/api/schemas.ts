@@ -87,7 +87,10 @@ export type SchedulerProgress = PhaseKey & {
     | { target: "initialization" }
   );
 
+type RecognitionResult = "text" | "empty" | "failed" | "skipped";
+
 export interface StepMetadata {
+  result_status?: RecognitionResult;
   skipped?: boolean;
   start?: number;
   end?: number | null;
@@ -99,6 +102,7 @@ export interface StepMetadata {
 }
 
 export interface PhaseMetadata {
+  recognition?: Partial<Record<"stt" | "vlm", Partial<Record<RecognitionResult, number>>>>;
   title?: string;
   mode?: "live" | "recording";
   cancelled?: boolean;

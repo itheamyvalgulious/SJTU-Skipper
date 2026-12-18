@@ -322,6 +322,8 @@ class StepContext(ProgressContext):
     progress_reporter: Callable | None = None
     quota: Mapping[str, int] = field(default_factory=dict)
     observer: SchedulerTelemetry | None = None
+    # Informational only. A completed step may legitimately produce no text.
+    result_status: str | None = None
 
     def report_outcome(self, outcome: StepOutcome, *, reason: str) -> None:
         if self.observer is not None:

@@ -33,8 +33,12 @@ async function refresh() {
 const { invalidate } = useViewUpdates(
   refresh,
   (event) =>
-    event.type === "stt.updated" &&
-    (!event.payload.class_id || event.payload.class_id === classId.value),
+    (event.type === "stt.updated" &&
+      (!event.payload.class_id || event.payload.class_id === classId.value)) ||
+    (event.type === "scheduler.updated" &&
+      event.payload.phases.some(
+        (phase) => phase.phase === "prepare" && phase.scope.id === classId.value,
+      )),
 );
 watch(classId, () => {
   feed.value = { class_id: "", entries: [], items: [] };
