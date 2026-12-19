@@ -106,6 +106,13 @@ DIAGRAM_WRITER = r"""## 示意图
 参照原图时，按来源中的视频编号和视频内毫秒调用 get_video_frame(video_number, timestamp_ms)．先看识别窗口末段，再向后查找．若已擦除或切页，在前后两帧之间缩小范围，优先选画完的图．正文不写查图时间．取不到视频原帧时仍可依据课堂内容绘图．
 在 tikz-graphs 顶层为每幅图写一份 .tex 图源，用简短、表意的 kebab-case 名称．只写一个 tikzpicture 环境和必要的 \usetikzlibrary 声明．系统提供 amsmath、amssymb、tikz 和 xeCJK．用 render_tikz(name) 预览，修正遮挡和裁切．正文按此格式引用：![tikz-graphs/name.svg](tikz-graphs/name.svg)．"""
 
+DIAGRAMS_DISABLED_WRITER = """## 示意图
+本次生成禁用示意图．不得创建 .tex 图源或以任何形式引用示意图，全部内容用文字与公式表达．"""
+
+DIAGRAMS_DISABLED_REVIEW = """## 示意图审阅
+本次生成禁用示意图．正文不包含、也不应包含示意图引用；缺少配图不属于缺陷，不得因此拒绝通过．
+tikz-graphs 下可能残留此前生成的 .tex 图源，不属本轮审阅范围，不得调用 render_tikz，不得因其存在或渲染结果判级．"""
+
 DIAGRAM_REVIEW = """## 示意图审阅
 必须对本轮每份待查图源调用 render_tikz(name)，包括正文未引用的图源．依据课堂来源、图源、正文和渲染结果核对．不因未配图、自行简化或与板书不同扣分．
 编译或渲染失败一律判 P0，优先于其他分级规则．上轮未修复的硬错误仍判 P0．渲染成功但因文字重叠、裁切或布局混乱而不可读，判 P1．图内问题定位到 .tex 的对应行，引用错误定位到 Markdown．

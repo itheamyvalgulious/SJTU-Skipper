@@ -27,6 +27,8 @@ from .prompts import (
     CHUNK_SYSTEM,
     DIAGRAM_REVIEW,
     DIAGRAM_WRITER,
+    DIAGRAMS_DISABLED_REVIEW,
+    DIAGRAMS_DISABLED_WRITER,
     LABELS,
     MODE_LABELS,
     NOTE_HEADERS,
@@ -131,6 +133,15 @@ class NotesPipeline:
                 tuple(MODE_LABELS.items()),
                 "完整笔记",
                 100,
+            ),
+            (
+                "diagrams_enabled",
+                True,
+                SettingType.BOOL,
+                "生成 TikZ 示意图",
+                (),
+                "完整笔记",
+                105,
             ),
             (
                 "supplement_level",
@@ -654,6 +665,9 @@ class NotesPipeline:
         scope = note_scope(str(self.setting("notes.generation_mode")))
         supplement = supplement_scope(str(self.setting("notes.supplement_level")))
         requirements = f"{scope}\n\n{supplement}"
+        diagrams_enabled = bool(self.setting("notes.diagrams_enabled"))
+        writer_diagram = DIAGRAM_WRITER if diagrams_enabled else DIAGRAMS_DISABLED_WRITER
+        review_diagram = DIAGRAM_REVIEW if diagrams_enabled else DIAGRAMS_DISABLED_REVIEW
         assistant: dict[str, str | int] | None = None
         limit = ctx.quota["llm"] - 1
         if limit > 0:
@@ -661,7 +675,7 @@ class NotesPipeline:
                 "role": "note_assistant",
                 "limit": limit,
                 "system": adapt_prompt_for_visual_only(
-                    f"{ASSISTANT}\n\n{STRUCTURE}\n\n{requirements}\n\n{DIAGRAM_WRITER}",
+                    f"{ASSISTANT}\n\n{STRUCTURE}\n\n{requirements}\n\n{writer_diagram}",
                     visual_only,
                 ),
             }
@@ -671,7 +685,7 @@ class NotesPipeline:
                 "prompt": REVIEW,
                 "role": "note_review",
                 "system": adapt_prompt_for_visual_only(
-                    f"{self.setting('notes.reviewer_prompt')}\n\n{requirements}\n\n{DIAGRAM_REVIEW}",
+                    f"{self.setting('notes.reviewer_prompt')}\n\n{requirements}\n\n{review_diagram}",
                     visual_only,
                 ),
                 "maxRounds": int(self.setting("notes.review_max_rounds")),
@@ -688,7 +702,7 @@ class NotesPipeline:
             FileWorkspace(files, readonly=readonly),
             "note_writer",
             adapt_prompt_for_visual_only(
-                f"{self.setting('notes.system_prompt')}\n\n{requirements}\n\n{DIAGRAM_WRITER}",
+                f"{self.setting('notes.system_prompt')}\n\n{requirements}\n\n{writer_diagram}",
                 visual_only,
             ),
             prompt,
