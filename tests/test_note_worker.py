@@ -158,6 +158,16 @@ def test_writer_failure_closes_session(note_env, tmp_path, error, passed):
         )
         with pytest.raises(RuntimeError):
             pipeline._final(ctx, None)
+    root = tmp_path / "users/student/classes/lecture/phases/note"
+    assert not (root / "note_knowledge.md").exists()
+    saved = root / ".drafts/write/note_knowledge.md"
+    assert "Body" in saved.read_text()
+    with StepWorkspace(tmp_path, "lecture", "note", "write") as retry:
+        retry.persist_draft(tuple(NOTE_HEADERS))
+        assert "Body" in retry.path("note_knowledge.md").read_text()
+        retry.commit(tuple(NOTE_HEADERS))
+    assert not saved.exists()
+    assert "Body" in (root / "note_knowledge.md").read_text()
     assert agent.closed == [agent.sessions[0].id]
     assert not pipeline._active
 

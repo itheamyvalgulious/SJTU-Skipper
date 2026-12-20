@@ -33,7 +33,12 @@ def _diagnostic(tool: str, tail: bytes, work: Path) -> str:
             r"(?m)^l\.(\d{1,10}) ", lambda m: f"l.{max(1, int(m[1]) - offset)} ", text
         )
     text = re.sub(r"/(?:work|tmp)/", "", text).strip()
-    return f"{tool} failed: {text}".encode()[:2048].decode("utf-8", "ignore")
+    # TeX source errors start at the matched line, driver failures end the log.
+    prefix = f"{tool} failed: "
+    budget = 2048 - len(prefix.encode())
+    data = text.encode()
+    excerpt = data[:budget] if match else data[-budget:]
+    return prefix + excerpt.decode("utf-8", "ignore")
 
 
 def _run(

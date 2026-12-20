@@ -931,6 +931,9 @@ class RuntimeClient:
                 if not isinstance(m, Mapping) or not str(m.get("id") or "").strip():
                     raise ValueError(f"Provider {clean_pid} contains an empty model id")
             cleaned_providers[clean_pid] = deepcopy(dict(pdef))
+            # Personal keys are validated above and saved via the credentials service.
+            if pdef.get("apiKey") in ("", None):
+                cleaned_providers[clean_pid].pop("apiKey", None)
 
         cleaned_models = deepcopy(dict(user_models))
         cleaned_models["providers"] = cleaned_providers

@@ -9,7 +9,7 @@ import pytest
 from PIL import Image, ImageChops
 
 from core.render_sandbox import find_tool, run_sandbox
-from plugins.notes.tikz import _white_background, preview_png, render_graph
+from plugins.notes.tikz import _diagnostic, _white_background, preview_png, render_graph
 
 _NEIGHBORHOODS = r"""\usetikzlibrary{arrows.meta}
 \begin{tikzpicture}
@@ -19,6 +19,14 @@ _NEIGHBORHOODS = r"""\usetikzlibrary{arrows.meta}
   \draw[red,thick] (3.4,0) circle (.45) (4.6,0) circle (.45);
   \draw[-{Stealth},thick] (2.6,0) -- (1.4,0);
 \end{tikzpicture}""".encode()
+
+
+def test_driver_error_survives_long_package_log(tmp_path):
+    error = b"xdvipdfmx:fatal: Unrecognized paper format: a4"
+    message = _diagnostic("xelatex", b"loading package\n" * 300 + error, tmp_path)
+    assert message.startswith("xelatex failed: ")
+    assert message.endswith(error.decode())
+    assert len(message.encode()) <= 2048
 
 
 def test_system_tools(tmp_path, monkeypatch):

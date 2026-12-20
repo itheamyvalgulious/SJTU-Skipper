@@ -34,6 +34,7 @@ export interface ReviewOptions {
   role: string;
   system: string;
   maxRounds: number;
+  requireApproval?: boolean;
   targets: string[];
   sources: string[];
   assistant?: { role: string; limit: number; system: string; readonly?: boolean; maxSteps?: number };
@@ -158,6 +159,8 @@ export class ReviewGate {
     if (!latest?.delivery) return false;
     if (this.exhausted()) {
       if (latest.failure) throw latest.failure;
+      if (this.options.requireApproval && (!latest.delivery.passed || latest.operation.isStale()))
+        throw new Error(`已达到审阅上限（${this.rounds} 轮），当前版本未通过审阅，草稿已保留。`);
       return latest.delivery.passed;
     }
     return latest.delivery.passed && !latest.operation.isStale();
@@ -221,7 +224,7 @@ export class ReviewGate {
         this.previous = snapshot;
         operation.onCurrent?.();
       }
-      latest.delivery = this.exhausted()
+      latest.delivery = this.exhausted() && !this.options.requireApproval
         ? { stale, passed: true, ...finalReviewNotice }
         : { stale, passed: !stale && result.correct };
     }

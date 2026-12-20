@@ -39,6 +39,8 @@ def _runtime_mounts(roots: tuple[Path, ...]) -> list[str]:
         "/lib64",
         "/etc/ld.so.cache",
         "/etc/fonts",
+        # xdvipdfmx uses libpaper to resolve named sizes such as A4.
+        "/etc/paperspecs",
         "/etc/texmf",
         "/var/lib/texmf",
         "/var/cache/fontconfig",

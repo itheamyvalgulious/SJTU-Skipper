@@ -1699,6 +1699,8 @@ def create_app(runtime: Runtime) -> FastAPI:
         ):
             raise HTTPException(status_code=404, detail="file not found")
         relative = Path(subpath)
+        if relative.parts[0] == ".drafts":
+            raise HTTPException(404)
         key = {
             "note": "reader.document.read",
             "ask": "ask.question.read",
@@ -1739,6 +1741,13 @@ def create_app(runtime: Runtime) -> FastAPI:
                 )
             except ValueError as exc:
                 raise HTTPException(404) from exc
+            if data is None and graph and scope_kind == "class" and step_id == "write":
+                root = user_scope_dir(runtime.data_dir, scope_kind, class_id, uid)
+                saved = _data_path(
+                    runtime.data_dir, root / "phases/note/.drafts/write" / relative
+                )
+                if saved.is_file():
+                    return FileResponse(saved, media_type="image/svg+xml", headers=headers)
             if data is None:
                 raise HTTPException(status_code=404, detail="draft not found")
             return Response(

@@ -128,12 +128,21 @@ class ReaderPlugin(Plugin):
                     self._document_timing(item, path, phases.get(phase_root.name))
                 result["chunks" if kind == "chunk" else "published"].append(item)
 
+        saved = root / "note" / ".drafts" / "write"
+        persistent = scope.kind == "class" and _directory(saved, self.ctx.data_dir)
+        if persistent:
+            for path in _documents(saved):
+                item = self._document_item(f".drafts/write/{path.name}", "note", "draft")
+                item["step_id"] = "write"
+                result["drafts"].append(item)
         drafts = self.ctx.data_dir / "tmp" / uid / scope.kind / scope.id
         for name in outputs:
             phase_root = drafts / name
             if not _directory(phase_root, self.ctx.data_dir):
                 continue
             for step_root in sorted(phase_root.glob("*-*")):
+                if persistent and name == "note" and step_root.name.startswith("write-"):
+                    continue
                 if not step_root.is_dir(follow_symlinks=False):
                     continue
                 for path in _documents(step_root):
@@ -246,7 +255,7 @@ class ReaderPlugin(Plugin):
         ):
             raise ValueError("Unknown reader document")
         scope_root = user_scope_dir(self.ctx.data_dir, scope.kind, scope.id, uid)
-        if source_kind == "draft":
+        if source_kind == "draft" and not path.startswith(".drafts/write/"):
             resolved = (
                 self.ctx.data_dir / "tmp" / uid / scope.kind / scope.id / phase / path
             )

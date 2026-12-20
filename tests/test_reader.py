@@ -23,6 +23,32 @@ def publish(tmp_path, name, text, phase="note"):
 
 
 @user_context("student")
+def test_saved_draft_survives_cleanup_until_publication(tmp_path, reader):
+    name = "note_knowledge.md"
+    previous = publish(tmp_path, name, "Approved")
+    with StepWorkspace(tmp_path, "lecture", "note", "write") as draft:
+        draft.persist_draft((name, "tikz-graphs"))
+        draft.path(name).write_text("Work in progress")
+        draft.path("tikz-graphs").mkdir()
+        draft.path("tikz-graphs/test.svg").write_text("<svg/>")
+        assert len(reader.list_documents("lecture")["drafts"]) == 1
+    documents = reader.list_documents("lecture")
+    assert previous.read_text() == "Approved"
+    assert [doc["path"] for doc in documents["published"]] == [name]
+    (item,) = documents["drafts"]
+    content = reader.get_content("lecture", "draft", "note", item["path"], step_id="write")
+    assert content["readonly"] and content["markdown"] == "Work in progress"
+    assert "tikz-graphs/test.svg" in content["graph_versions"]
+    with StepWorkspace(tmp_path, "lecture", "note", "write") as retry:
+        retry.persist_draft((name, "tikz-graphs"))
+        assert retry.path(name).read_text() == "Work in progress"
+        retry.path(name).write_text("Revised")
+        retry.commit(("tikz-graphs", name))
+    assert previous.read_text() == "Revised"
+    assert reader.list_documents("lecture")["drafts"] == []
+
+
+@user_context("student")
 def test_reader_lists_published_chunks_and_temporary_drafts(tmp_path, reader):
     publish(tmp_path, "note_knowledge.md", "# Knowledge\nPublished")
     publish(tmp_path, "chunks/0000/note_knowledge.md", "Chunk")

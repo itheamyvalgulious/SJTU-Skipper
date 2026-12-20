@@ -200,9 +200,14 @@ const providerSchema = computed(() => {
     catalog.value.definition_schema.properties?.providers ?? {},
     catalog.value.definition_schema,
   );
-  return labelSchema(
+  const schema = labelSchema(
     typeof providers.additionalProperties === "object" ? providers.additionalProperties : {},
   );
+  if (!props.system && schema.properties) {
+    delete schema.properties.apiKey;
+    schema.required = schema.required?.filter((key) => key !== "apiKey");
+  }
+  return schema;
 });
 const connectionSchema = computed(() => ({
   ...providerSchema.value,

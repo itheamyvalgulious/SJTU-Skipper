@@ -132,6 +132,41 @@ async function reviewFiles(directory: string) {
     await Bun.write(path.join(directory, name), "Original");
 }
 
+test("strict note reviews never promote a rejected or changed final draft", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "note-limit-"));
+  try {
+    await reviewFiles(directory);
+    for (const correct of [false, true]) {
+      const gate = new ReviewGate(new Workspace(directory), {
+        ...reviewScope,
+        prompt: "",
+        system: "",
+        maxRounds: 10,
+        requireApproval: true,
+      });
+      for (let round = 1; round <= 10; round++) {
+        await gate.prepare();
+        const passed = correct && round === 10;
+        const result = gate.takeDelivery({
+          correct: passed,
+          explanation: "test",
+          confidence: 1,
+          findings: [],
+        });
+        expect(result.passed).toBe(passed);
+      }
+      expect(gate.exhausted()).toBe(true);
+      if (correct) {
+        expect(gate.satisfied()).toBe(true);
+        await Bun.write(path.join(directory, "note_knowledge.md"), "Changed");
+      }
+      expect(() => gate.satisfied()).toThrow("审阅上限");
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a message-interrupted wait preserves acceptance and delivers once", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "review-live-"));
   const started = Promise.withResolvers<void>();

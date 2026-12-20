@@ -109,9 +109,9 @@ class NotesPipeline:
             ),
             (
                 "review_max_rounds",
-                0,
+                10,
                 SettingType.INT,
-                "审阅轮数上限（轮）",
+                "审阅轮数上限（1–10，默认 10）",
                 (),
                 "笔记审阅",
                 210,
@@ -637,6 +637,7 @@ class NotesPipeline:
             self._validate(files)
 
     def _final(self, ctx: StepContext, instruction: str | None):
+        ctx.workspace.persist_draft((*NOTE_HEADERS, "tikz-graphs"))
         files = {"lecture_source.md": ctx.workspace.path("lecture_source.md")}
         index = []
         chunk_root = ctx.workspace.path("chunks", phase="prepare")
@@ -681,6 +682,7 @@ class NotesPipeline:
             }
         review = None
         if self.setting("notes.review_enabled"):
+            limit = int(self.setting("notes.review_max_rounds"))
             review = {
                 "prompt": REVIEW,
                 "role": "note_review",
@@ -688,7 +690,8 @@ class NotesPipeline:
                     f"{self.setting('notes.reviewer_prompt')}\n\n{requirements}\n\n{review_diagram}",
                     visual_only,
                 ),
-                "maxRounds": int(self.setting("notes.review_max_rounds")),
+                "maxRounds": limit if 1 <= limit <= 10 else 10,
+                "requireApproval": True,
                 "targets": list(NOTE_HEADERS),
                 "sources": ["lecture_source.md"],
             }

@@ -144,6 +144,7 @@ def test_byok_isolation_during_reconfiguration(tmp_path: Path) -> None:
                                     "baseUrl": base_url,
                                     "api": "openai-completions",
                                     "auth": "apiKey",
+                                    "apiKey": "",
                                     "models": [
                                         {
                                             "id": model_id,

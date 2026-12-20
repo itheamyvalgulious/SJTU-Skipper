@@ -110,6 +110,8 @@ class StepWorkspace:
             user_scope_dir(self.data_dir, scope.kind, scope.id, uid) / "phases" / phase
         )
         self._replace_dirs: set[str] = set()
+        self._draft_outputs: set[str] = set()
+        self._draft_committed = False
         self._prepared = False
         self._admitting = True
 
@@ -163,6 +165,8 @@ class StepWorkspace:
         eff_scope = scope or self.scope
         if eff_scope != self.scope:
             root = self.tmp_dir / "_scopes" / eff_scope.kind / eff_scope.id / phase
+        elif phase == self.phase and rel.split("/", 1)[0] in self._draft_outputs:
+            root = self.phase_dir / ".drafts" / self.step_id
         elif phase == self.phase:
             root = self.tmp_dir
         else:
@@ -219,6 +223,21 @@ class StepWorkspace:
             shutil.copyfile(src, dst)
             shutil.copystat(src, dst)
 
+    def persist_draft(self, outputs: tuple[str, ...]) -> None:
+        """Route selected writer outputs to durable storage until publication."""
+        root = checked_path(self.data_dir, self.phase_dir / ".drafts" / self.step_id)
+        root.mkdir(parents=True, exist_ok=True)
+        for name in outputs:
+            _validate_single_component(name, "Draft output")
+            source = self.path(name)
+            target = checked_path(self.data_dir, root / name)
+            if not target.exists() and source.exists():
+                if source.is_dir():
+                    self._replace_directory(source, target)
+                else:
+                    self._publish_file(source, target)
+            self._draft_outputs.add(name)
+
     def replace_directory_on_commit(self, rel_path: str) -> None:
         """Replace only direct regular files if writes includes this directory."""
         self._replace_dirs.add(normalize_rel_path(rel_path))
@@ -246,6 +265,8 @@ class StepWorkspace:
                         self._publish_file(child, destination)
             elif source.is_file():
                 self._publish_file(source, target)
+        if self._draft_outputs and self._draft_outputs.issubset(writes):
+            self._draft_committed = True
 
     def _replace_directory(self, source: Path, target: Path) -> None:
         target.mkdir(parents=True, exist_ok=True)
@@ -285,6 +306,9 @@ class StepWorkspace:
         except ValueError:
             return
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        if self._draft_committed:
+            root = checked_path(self.data_dir, self.phase_dir / ".drafts" / self.step_id)
+            shutil.rmtree(root, ignore_errors=True)
 
     def __exit__(self, *_: object) -> None:
         self.cleanup()
