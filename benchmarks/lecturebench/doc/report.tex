@@ -1,0 +1,161 @@
+\documentclass[UTF8,a4paper]{ctexart}
+\usepackage[hmargin=2.4cm,vmargin=2.15cm]{geometry}
+\usepackage{amsmath,booktabs}
+\input{results.tex}
+\pagestyle{plain}
+\begin{document}
+\begin{center}
+{\Large SJTU-Skipper 课堂笔记评测}\\[5pt]
+完整笔记质量、同模型消融与插图核查
+\end{center}
+
+\textbf{主要发现。}12 节课中，Skipper 归档稿相对课堂直出平均高 1.99 分，8 胜 4 负，分差主要来自板书细节和拓展。统一模型重跑的 3 节课中，关闭分段后三课正文均降分，但完整 Agent 与课堂直出的正文均分只差 0.08 分，生成费用更高。
+
+\section{NoteBench：完整笔记质量}
+算法设计与分析、复分析、大学物理各取 4 节合并后的完整课。每课比较归档正式知识稿、课堂直出和大纲直出。课堂直出使用讲授与板书转写，大纲直出只给从归档章节概括的主题。两组直出均用 DeepSeek Flash，温度 0，提示词要求相同的讲义结构、拓展和 13,000 至 19,000 个 Markdown 字符，超出范围仍保留。每组每课一稿。
+\begin{center}
+表 1\quad 主实验平均得分（每组 12 节，课次等权）\par
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrrrr}
+\toprule
+方法 & 课堂 /35 & 可靠 /25 & 教学 /20 & 拓展 /12 & 表达 /8 & 文字 /92 & 总分 /100\\
+\midrule
+\QualityRows
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{课堂信息。}每课固定 12 条核心要求、4 条例题或推导、4 条板书细节，三类均值分别乘 15、10、10。充分且正确、部分支持、缺失或冲突分别记 1、0.5、0。部分核心项含学科补充要求，板书内容也可能在语音中出现。
+\begin{center}
+表 2\quad 课堂要求得分率（\%，括号内为每组项目数）\par
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrrr}
+\toprule
+方法 & 核心 (144) & 例题 (48) & 板书 (48) & 前段 (88) & 中段 (69) & 后段 (83)\\
+\midrule
+\RecallRows
+\bottomrule
+\end{tabular}
+\end{center}
+
+后三列以本课最后一条材料的起始时间为终点，将时间等分三段，再按项目汇总。归档稿与课堂直出的板书得分率相差约 7.3 个百分点。例如算法 03 的归档稿保留了板书中的两种顶点排列，课堂直出缺少这两组序列。大纲组未获得课堂材料，课堂细节分低不能直接解释为讲解能力弱。
+
+\textbf{可靠性与教学。}将每稿按行分三段，抽取各段中点附近的正文命题，结合上下文按 0、0.5、1 评准确性及条件与符号，分别折 15、10 分。教学按衔接、推导可复现性、信息密度各评 1 至 5 分，除以 5 后分别乘 8、8、4。课堂、可靠和教学合计为正文分。
+\begin{center}
+表 3\quad 全部 51 份稿件的 153 处抽检问题计数（可重叠）\par
+\small
+\begin{tabular}{rrrrr}
+\toprule
+确认错误 & 推导缺口 & 符号不清 & 前提缺漏 & 课堂归因无依据\\
+\midrule
+\ErrorCounts
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{局限。}归档模型和预算不统一。量表在查看初步结果后确定，同课打乱顺序并隐藏组名，Codex 单评委已接触过样本，未做人工校准。局部抽检不能推算全文错误率。三课消融仅作描述性比较，未测量学生学习效果。
+\newpage
+\section{单课总分与差异来源}
+\textbf{拓展。}单独核查全部 145 个拓展块。准确性 \(a\)、相关性 \(r\)、教学价值 \(v\) 各为 0 至 2 分。教学价值按无有效新增、提供有效联系、可复现例子或推导分级。每块得分 \(7a/2+5(r+v)/4\)，课内取均值，无独立块记零。正文加拓展得到文字分。
+
+\textbf{表达。}每课预选一项板书任务，接受图片、表格、伪代码或文字。覆盖、一致、正确、可读各记 0、0.5、1，分别乘 3、2、2、1。文字分加表达分得到总分。表达与板书要求有重叠，因此也报告文字分。归档稿和课堂直出的表达得分相同。
+\begin{center}
+表 4\quad 主实验的拓展表现（按块统计）\par
+\small
+\begin{tabular}{lrrr}
+\toprule
+方法 & 总块数 & 准确性为 0 & 教学价值为 2\\
+\midrule
+\ExtraRows
+\bottomrule
+\end{tabular}
+
+\medskip
+表 5\quad 逐课总分与配对差（归档稿减课堂直出）\par
+\begin{tabular}{lrrrrr}
+\toprule
+课程编号 & 归档稿 & 课堂直出 & 大纲直出 & 正文差 & 总分差\\
+\midrule
+\ProductRows
+\bottomrule
+\end{tabular}
+
+\medskip
+表 6\quad 配对结果与逐次剔除一课后的总分均差范围\par
+\begin{tabular}{lrrrr}
+\toprule
+比较范围 & 平均分差 & 胜 & 平 & 负\\
+\midrule
+\GapRows
+\bottomrule
+\end{tabular}
+\qquad
+\begin{tabular}{rr}
+\toprule
+最小均差 & 最大均差\\
+\midrule
+\Sensitivity
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{算法 01。}归档稿正文得 \(35+25+16=76\) 分。无向图 DFS 的解释漏写首次扫描条件，递归树求和又把上限写成 \(\lg n\)，使最后一项 \(n/(\lg n-i)\) 分母为零。两块拓展分别得 7.25 和 2.50 分，加上表达 8 分，总分为 \(76+4.875+8=88.875\)。课堂直出的拓展均分为 10.42，贡献了约 5.54 分的差距。
+
+\textbf{复分析 04。}归档稿正文落后 1.25 分，加入拓展后领先 6.67 分。课堂直出把归一化积分取整数误写成被积函数取整数。块数少时单个错误影响较大。表中分差均先配对再舍入，逐次剔除一课只检验对个别课次的敏感性。
+
+\newpage
+\section{AgentBench：同模型消融}
+每门课取编号 01，使用 DeepSeek Flash 重跑原生笔记流程。完整配置每段 600 秒、重叠 60 秒，最多审阅 10 轮。去板书组保留语音，仅大纲组同时关闭分段。五种配置共 15 份，另复用主实验的 6 份同课直出。每组有 36 条核心、12 条例题、12 条板书要求。
+\begin{center}
+表 7\quad 三课质量均值、缺拓展课数与累计用量\par
+\small\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+配置 & 核心\% & 例题\% & 板书\% & 正文 /80 & 文字 /92 & 缺拓展 & 请求 & 元\\
+\midrule
+\NativeRows
+\bottomrule
+\end{tabular}
+
+\medskip
+表 8\quad 正文配对差（完整 Agent 减该组）\par
+\begin{tabular}{lrrrr}
+\toprule
+配置 & 算法 & 复分析 & 物理 & 均差\\
+\midrule
+\NativePairs
+\bottomrule
+\end{tabular}
+\end{center}
+
+移除板书转写的平均降幅最大，主要来自算法课的两道递推式例题。关闭审阅后物理得分反而提高。完整 Agent 的文字均分略低于课堂直出，费用约为其 20 倍。估价按返回用量计算，含重试，部分分段产物复用，未计历史归档和上游转写费用。
+
+\textbf{审阅过程。}32 份快照中 24 份有审阅记录。按课次、配置和会话匹配相邻有效轮次，要求末稿摘要与正式稿一致。每对核查一条学科意见，并追踪一条正确命题。
+\begin{center}
+表 9\quad 11 对相邻版本的局部核查\par
+\small
+\begin{tabular}{rrrr}
+\toprule
+已修复 & 部分修复 & 仅澄清 & 原意见不成立\\
+\midrule
+\ReviewCounts
+\bottomrule
+\end{tabular}
+\end{center}
+对照命题均保留，但有重复。变压器方程改正后曾与脚注冲突，下一轮才同步。部分会话的评语文本相同，无法确认每一处修改都是对应审阅触发的。
+
+\section{ImageBench：归档插图}
+先看渲染图辨认概念，再核对相邻正文。另评公式、箭头与标签等可见细节。表中后三列互斥，独立于前两项，均不额外计入总分。两处明确错误涉及复分析中函数比较式的中心取值和霍尔效应图中的力箭头方向。
+\begin{center}
+表 10\quad 全部 54 张归档 SVG 的逐图核查\par
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+课程 & 张数 & 可识别 & 图文相符 & 未见问题 & 局部疑点 & 明确错误\\
+\midrule
+\ImageRows
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
