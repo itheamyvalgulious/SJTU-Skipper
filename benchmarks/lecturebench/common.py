@@ -28,6 +28,6 @@ def check(condition, label):
         raise ValueError(f"Invalid benchmark data: {label}")
 
 
-def paired(rows, lessons, baseline, other, field="body"):
+def paired(rows, lessons, baseline, other, field="text"):
     diff = [round(rows[k, baseline][field] - rows[k, other][field], 9) for k in lessons]
     return mean(diff), (sum(d > 0 for d in diff), diff.count(0), sum(d < 0 for d in diff))

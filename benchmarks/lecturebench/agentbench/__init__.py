@@ -65,11 +65,11 @@ def tables(data, refs, export=None):
     def avg(m, field):
         return mean(data[k, m][field] for k in SUBSET)
 
-    yield "NativeRows", [(label, *rates(data, refs, m, SUBSET), avg(m, "body"), avg(m, "text"),
+    yield "NativeRows", [(label, *rates(data, refs, m, SUBSET), avg(m, "text"), avg(m, "product"),
                           sum(data[k, m]["blocks"] == 0 for k in SUBSET),
                           sum(int(usage[k, m]["requests"]) for k in SUBSET),
                           sum(float(usage[k, m]["cny"]) for k in SUBSET)) for m, label in CONFIGS.items()]
-    yield "NativePairs", [(label, *(f"{paired(data, [k], 'native', m, 'body')[0]:+.2f}" for k in SUBSET),
-                           f"{paired(data, SUBSET, 'native', m, 'body')[0]:+.2f}")
+    yield "NativePairs", [(label, *(f"{paired(data, [k], 'native', m, 'text')[0]:+.2f}" for k in SUBSET),
+                           f"{paired(data, SUBSET, 'native', m, 'text')[0]:+.2f}")
                           for m, label in CONFIGS.items() if m not in ("native", "outline", "outline_native")]
     yield "ReviewCounts", [tuple(outcomes[s] for s in ("fixed", "partial", "clarify", "unsupported"))]

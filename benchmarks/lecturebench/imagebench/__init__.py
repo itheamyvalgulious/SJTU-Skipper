@@ -30,3 +30,28 @@ def tables(export=None):
                        sum(int(r["aligned"]) for r in part), details["2"], details["1"], details["0"]))
     groups.append(("合计", *map(sum, zip(*(r[1:] for r in groups)))))
     yield "ImageRows", groups
+
+
+def evidence(notes):
+    tasks = read("imagebench/tasks.csv")
+    check(len({(r["lesson"], r["item"]) for r in tasks}) == len(tasks) == 36, "visual tasks")
+    check(Counter(r["lesson"] for r in tasks) == {k: 3 for k in LESSONS}, "task coverage")
+    anchors = {(r["lesson"], r["item"]) for r in read("notebench/anchors.csv")}
+    check(all((r["lesson"], r["item"]) in anchors and r["task"] for r in tasks), "anchors")
+    result = {}
+    for r in read("imagebench/evidence.csv"):
+        key = r["lesson"], r["method"]
+        lines = list(map(int, r["lines"].split()))
+        check(key in notes and key not in result and len(lines) == 3, key)
+        code = r["scores"]
+        check(len(code) == 12 and set(code) <= set("012"), key)
+        total = 0
+        for j, n in enumerate(lines):
+            v = list(map(int, code[4*j:4*j+4]))
+            check(n >= 0 and bool(n) == bool(v[0]) == any(v), key)
+            if n and "source" in notes[key]:
+                check(notes[key]["source"].splitlines()[n-1].strip(), key)
+            total += sum(x*w for x, w in zip(v, (5, 4, 3, 3)))
+        result[key] = total/6
+    check(result.keys() == notes.keys(), "visual evidence")
+    return result
