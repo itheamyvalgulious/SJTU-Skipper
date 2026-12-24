@@ -7,7 +7,7 @@ from statistics import mean
 ROOT = Path(__file__).parent
 COURSES = {"algorithms": "算法设计与分析", "complex": "复分析", "physics": "大学物理"}
 LESSONS = tuple(f"{course}_{i:02}" for course in COURSES for i in range(1, 5))
-METHODS = {"archive": "Skipper 归档稿", "direct": "课堂直出", "outline": "大纲直出"}
+METHODS = {"archive": "Skipper 归档正式笔记", "direct": "课堂直出", "outline": "大纲直出"}
 SUBSET = tuple(f"{course}_01" for course in COURSES)
 ARMS = {
     "native": "完整 Agent",

@@ -33,13 +33,28 @@ def candidates(text):
         yield n
 
 
-def sample(text, fingerprint, skips=(0,)*10):
+# Ten positional strata. Risk cues describe the content, never the grade.
+CUES = (
+    r"当且仅当|仅当|必要|充分|除非|假设|前提|满足|任意|所有|必然|恒有|存在|唯一|若|不能",
+    r"证明|反证|归纳|推导|因此|于是|从而|故|可得|推出|代入|化简|等价|\\(?:implies|iff|Rightarrow)",
+    r"边界|极限|特例|反例|退化|收敛|无穷|最[大小优坏短]|临界|不等式|例外|趋于|\\(?:lim|infty)",
+    r"\\(?:int|oint|sum|prod|frac|partial|nabla|sqrt)|[∫∑∇]",
+)
+
+
+def risk(line):
+    relations = len(re.findall(r"[=<>≤≥]|\\(?:ge|le|ne|sim|to)\b", line))
+    return sum(bool(re.search(c, line)) for c in CUES) + int(relations >= 2)
+
+
+def sample(text, fingerprint):
+    """Yield (stratum, size, ordinary lines, stress line). Lines are one-based."""
     pool = list(candidates(text))
-    if len(pool) < 10 or len(skips) != 10:
-        raise ValueError("not enough claim windows or bad skip list")
-    for j, skip in enumerate(skips):
+    if len(pool) < 40:
+        raise ValueError("need four distinct windows per stratum")
+    lines = text.splitlines()
+    for j in range(10):
         part = pool[j*len(pool)//10:(j+1)*len(pool)//10]
         random.Random(f"31027/{fingerprint}/{j}").shuffle(part)
-        if not 0 <= skip < len(part):
-            raise ValueError("invalid replacement")
-        yield part[skip], len(part)
+        stress = max(part[3:], key=lambda n: risk(lines[n-1]))
+        yield j+1, len(part), tuple(part[:3]), stress

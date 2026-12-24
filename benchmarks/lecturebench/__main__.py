@@ -7,8 +7,8 @@ from . import agentbench, imagebench, notebench
 from .common import ROOT, check
 
 
-def tables(export=None, *, verbose=False):
-    data, refs = notebench.evaluate(export)
+def tables(export=None, *, frozen=None, verbose=False):
+    data, refs = notebench.evaluate(export, frozen)
     groups = dict(notebench.tables(data, refs))
     groups.update(agentbench.tables(data, refs, export))
     groups.update(imagebench.tables(export))
@@ -29,9 +29,10 @@ def tables(export=None, *, verbose=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify", type=Path, metavar="FULL3", help="Verify private sources")
+    parser.add_argument("--frozen", type=Path, metavar="ZIP", help="Verify the original official archive")
     parser.add_argument("--write", action="store_true", help="Regenerate doc/results.tex")
     args = parser.parse_args()
-    result = tables(args.verify, verbose=True)
+    result = tables(args.verify, frozen=args.frozen, verbose=True)
     path = ROOT / "doc/results.tex"
     if args.write:
         path.write_text(result, encoding="utf-8", newline="\n")
